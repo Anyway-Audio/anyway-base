@@ -494,7 +494,7 @@ fn a_response_sent_by_unicast_is_not_browsed() {
         .unwrap();
     socket.set_multicast_if_v4(&Ipv4Addr::LOCALHOST).unwrap();
     socket.set_multicast_ttl_v4(0).unwrap();
-    socket.set_ttl(1).unwrap();
+    socket.set_ttl_v4(1).unwrap();
     let received_before = browser.stats().unwrap().received;
     let direct = SockAddr::from(SocketAddrV4::new(Ipv4Addr::LOCALHOST, network.port));
     for bytes in &sent {

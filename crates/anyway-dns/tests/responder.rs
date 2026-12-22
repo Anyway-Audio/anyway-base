@@ -512,6 +512,62 @@ fn legacy_unicast_ttl10() {
     assert_eq!(drain(&mut r, later)[0].to, group());
 }
 
+/// RFC 6762 §18.14: in a reply to a legacy query, the name inside an
+/// SRV record is written in full, as a unicast DNS server writes it
+/// (RFC 2782): a resolver that is not multicast DNS need not follow a
+/// compression pointer there. In multicast, it is compressed.
+#[test]
+fn legacy_unicast_srv_target_is_not_compressed() {
+    let full = |target: &Name| -> Vec<u8> {
+        let mut wire = Vec::new();
+        for label in target.to_string().trim_end_matches('.').split('.') {
+            wire.push(label.len() as u8);
+            wire.extend_from_slice(label.as_bytes());
+        }
+        wire.push(0);
+        wire
+    };
+    let holds = |packet: &[u8], wire: &[u8]| packet.windows(wire.len()).any(|w| w == wire);
+    let target_of = |message: &Message| {
+        message
+            .answers
+            .iter()
+            .chain(&message.additionals)
+            .find_map(|r| match &r.data {
+                RecordData::Srv { target, .. } => Some(target.clone()),
+                _ => None,
+            })
+            .expect("an SRV record")
+    };
+    let (mut r, now) = live(50);
+    // A legacy resolver asks for the pointer: the SRV comes with it.
+    let mut message = Message::query(vec![Question::new(name("_oca._tcp.local"), TYPE_PTR)]);
+    message.id = 7;
+    r.handle(IF, asker(40000), &message.write().unwrap(), now);
+    let sent = drain(&mut r, now);
+    assert_eq!(sent.len(), 1);
+    let reply = parse(&sent[0]);
+    let target = target_of(&reply);
+    assert!(
+        holds(&sent[0].bytes, &full(&target)),
+        "the SRV target {target} is compressed in a legacy reply"
+    );
+    // And it reads back the same.
+    assert_eq!(reply.id, 7);
+    // By multicast the same record is compressed (§18.14 asks it).
+    let later = now + 5_000;
+    r.handle(
+        IF,
+        asker(5353),
+        &query(vec![Question::new(name("_oca._tcp.local"), TYPE_PTR)]),
+        later,
+    );
+    let sent = drain(&mut r, later + 200);
+    assert_eq!(sent.len(), 1);
+    assert_eq!(target_of(&parse(&sent[0])), target);
+    assert!(!holds(&sent[0].bytes, &full(&target)));
+}
+
 /// RFC 6762 §6.2 and §14: on each interface, only the addresses of
 /// that interface.
 #[test]
@@ -1007,6 +1063,18 @@ fn registration_is_checked_and_bounded() {
         r.register(ServiceSpec::new("Mix", sctp, 1), 0),
         Err(ResponderError::BadServiceType)
     );
+    // RFC 6763 §4.1.1: no ASCII control characters (0x00 to 0x1F, 0x7F)
+    // in an instance name. Any other text is a name: spaces, dots,
+    // UTF-8.
+    for bad in ["Mix\n", "\tMix", "Mi\0x", "Mix\u{7f}", "\u{1b}[31mMix"] {
+        assert_eq!(
+            r.register(ServiceSpec::new(bad, oca(), 1), 0),
+            Err(ResponderError::BadInstance),
+            "{bad:?}"
+        );
+    }
+    let fine = r.register(ServiceSpec::new("Caf\u{e9} mix, no. 2", oca(), 1), 0);
+    assert!(r.withdraw(fine.unwrap(), 0));
     let udp = ServiceType::new("_oca._UDP", "local").unwrap();
     assert!(r.register(ServiceSpec::new("Mix", udp, 1), 0).is_ok());
     let id = r.services().next().unwrap();

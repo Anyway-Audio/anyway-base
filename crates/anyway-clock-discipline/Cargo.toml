@@ -1,0 +1,33 @@
+[package]
+name = "anyway-clock-discipline"
+description = "The system clock kept in step with a reference (a PHC, a PTP follower, NTP, a PPS) through an anyway-ptp-servo servo, with no I/O at its core; the leap-second table; Linux's clock_adjtime."
+# 2021, as it was written in Anyway Stream (see the workspace manifest).
+edition = "2021"
+license.workspace = true
+version.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+homepage.workspace = true
+keywords = ["aes67", "audio", "aoip", "ptp", "ntp"]
+categories = ["multimedia::audio", "network-programming"]
+# For Anyway Stream (whose phc_tools re-export it) and Anyway Clock's NTP
+# daemon.
+readme = "README.md"
+# Until the owner has made its first publish on crates.io by hand; then
+# this line goes, and the publish workflow takes over.
+publish = false
+
+# How settled the API is (README.md, "Versions and stability").
+[package.metadata.anyway]
+stability = "settling"
+
+[features]
+default = ["std"]
+# Everything the crate has, for now (see the crate's documentation).
+std = ["anyway-ptp-servo/std"]
+
+[dependencies]
+anyway-ptp-servo = { workspace = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
