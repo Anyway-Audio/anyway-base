@@ -12,6 +12,11 @@ repository and are in
 
 ## Unreleased
 
+- Releasing: `publish.yml` has a new input, `ref`, for a dry run before
+  the tag exists: the full id of a commit on main, checked in place of
+  the tag's code. A run that publishes refuses it.
+  `scripts/check-release-tag.sh` takes the commit as a second argument.
+
 - `anyway-conformance`, statements: a CI step in a job with one
   condition now counts as evidence, the one that keeps a job from running
   for a draft pull request or one of dependabot's:
