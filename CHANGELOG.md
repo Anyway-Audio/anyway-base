@@ -12,6 +12,17 @@ repository and are in
 
 ## Unreleased
 
+- `anyway-conformance`, statements: a CI step in a job with one
+  condition now counts as evidence, the one that keeps a job from running
+  for a draft pull request or one of dependabot's:
+  `if: ${{ github.event_name != 'pull_request' || (!github.event.pull_request.draft && github.event.pull_request.user.login != 'dependabot[bot]') }}`,
+  word for word. Every other condition on a job, and any on a step but
+  `${{ !cancelled() }}`, still fails the check. A statement that rests
+  on such a step says so in its head, in a new line "When the evidence
+  runs", so a product whose workflows take the condition makes its
+  statements again. The generator does not read `on:`: when the
+  workflow runs outside pull requests is not in the statement.
+
 ## 0.1.0-beta.10
 
 Eight crates. Two are new: `anyway-http` and `anyway-trust`.
