@@ -24,6 +24,32 @@ repository and are in
 - `anyway-conformance`: `ptp.foreign-window-floor` switches by itself; it
   no longer goes with `aes67.announce-interval` and
   `aes67.announce-timeout`, which go with `aes67.priority1`.
+- `anyway-conformance`, statements: a CI step in a job with one
+  condition now counts as evidence, the one that keeps a job from running
+  for a draft pull request or one of dependabot's:
+  `if: ${{ github.event_name != 'pull_request' || (!github.event.pull_request.draft && github.event.pull_request.user.login != 'dependabot[bot]') }}`,
+  word for word. Every other condition on a job, and any on a step but
+  `${{ !cancelled() }}`, still fails the check. A statement that rests
+  on such a step says so in its head, in a new line "When the evidence
+  runs", so a product whose workflows take the condition makes its
+  statements again. The generator does not read `on:`: when the
+  workflow runs outside pull requests is not in the statement. The line
+  also says that a change merged from one of dependabot's own pull
+  requests was not tested by such a step before the merge.
+- `anyway-conformance`, statements, stricter: a CI step counts only in
+  a job whose every key is known not to keep the job from running:
+  `name`, `runs-on`, `permissions`, `timeout-minutes`, `env`,
+  `container`, `defaults` that only set `shell: bash`, and a `strategy`
+  of `fail-fast` and a `matrix` of plain lists (`name: [a, b]`). Until
+  now only `if` and `continue-on-error` were judged, so a step in a job
+  with `needs:`, a job-level `uses:`, or a matrix with everything
+  excluded counted as evidence. A workflow's own `defaults:` are judged
+  the same way. No statement made so far rested on such a job.
+- `anyway-conformance`, statements, stricter: a step name that is in
+  more than one workflow file is refused as evidence. Evidence names a
+  step without its workflow, so a namesake in a workflow that runs at
+  other times, or never, could stand in for the one meant. The same
+  name in two jobs of one workflow is as before.
 
 ## 0.1.0-beta.10
 
