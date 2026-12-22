@@ -123,6 +123,9 @@ pub struct SysConfig {
     /// Locked: the last [`SysConfig::locked_count`] offsets within this,
     /// ns, and the servo locked.
     pub locked_within_ns: f64,
+    /// The most that noisy readings ([`SysSync::set_noise`]) may widen
+    /// [`SysConfig::locked_within_ns`] to, ns.
+    pub locked_within_max_ns: f64,
     /// See [`SysConfig::locked_within_ns`].
     pub locked_count: usize,
     /// Readings failing for this long, counted from the first that failed,
@@ -151,6 +154,7 @@ impl Default for SysConfig {
             },
             interval_s: 1.0,
             locked_within_ns: 2_000.0,
+            locked_within_max_ns: 2_000.0,
             locked_count: 4,
             holdover_after_s: 3.0,
             source: StampSource::Hardware,
@@ -164,7 +168,8 @@ impl SysConfig {
     /// system clock's own timescale (UTC), software stamps, the servo set
     /// for NTP's polls ([`Tuning::Ntp`]), a step only on the first
     /// decision and only past 125 ms (NTP's step threshold, RFC 5905
-    /// section 11.2.3 `STEPT`), locked within 1 ms, and holdover at the
+    /// section 11.2.3 `STEPT`), locked within 1 ms (up to
+    /// 5 when the readings are noisy), and holdover at the
     /// third poll in a row without an answer, whatever the interval
     /// becomes ([`SysSync::set_interval`]).
     pub fn ntp(poll_s: f64) -> SysConfig {
@@ -178,6 +183,7 @@ impl SysConfig {
             },
             interval_s: poll_s,
             locked_within_ns: 1_000_000.0,
+            locked_within_max_ns: 5_000_000.0,
             // The third is two polls after the first; half a poll of
             // slack for when it is noticed.
             holdover_after_s: 1.5 * poll_s,
@@ -322,7 +328,7 @@ impl SysSync {
         self.offset_ns = Some(offset as f64);
         self.recent.push(after);
         let n = self.cfg.locked_count;
-        let within = self.cfg.locked_within_ns.max(3.0 * self.noise_ns);
+        let within = self.lock_window_ns();
         let tight = self.recent.len() >= n && self.recent.last(n).all(|o| o.abs() <= within);
         self.state = if tight && d.state == ServoState::Locked {
             SysState::Locked
@@ -421,11 +427,21 @@ impl SysSync {
         self.servo.set_interval(interval_s);
     }
 
+    /// How close to the reference the last offsets have to be for "locked",
+    /// ns: three standard deviations of the readings' noise, but at least
+    /// [`SysConfig::locked_within_ns`] and at most
+    /// [`SysConfig::locked_within_max_ns`].
+    pub fn lock_window_ns(&self) -> f64 {
+        let least = self.cfg.locked_within_ns;
+        let most = self.cfg.locked_within_max_ns.max(least);
+        (3.0 * self.noise_ns).clamp(least, most)
+    }
+
     /// How noisy the readings are, one standard deviation in ns, as the
     /// caller measures it: an NTP client's jitter, say. The servo starts
-    /// from what it is told before the first reading and then learns for
-    /// itself; "locked" is judged by the last figure (within three of
-    /// them, or [`SysConfig::locked_within_ns`] when that is more).
+    /// from what it is told before the first reading (and again after a
+    /// reset) and then learns for itself; the last figure also sets
+    /// [`SysSync::lock_window_ns`].
     pub fn set_noise(&mut self, std_ns: f64) {
         if std_ns.is_finite() && std_ns >= 0.0 {
             self.noise_ns = std_ns;
@@ -563,6 +579,63 @@ mod tests {
             assert!(c < 3.0, "{ppm} ppm: {c} ms");
             assert!(b < 3.0, "{ppm} ppm: {b} ms");
         }
+    }
+
+    /// Run C as it went, the old servo steering: seconds, the offset the
+    /// servers gave, and the filters' jitter, µs. The clock was 18 ms off
+    /// at the end.
+    const RUN_C: [(i32, i32, i32); 21] = [
+        (0, 4316, 2912),
+        (64, 4271, 2595),
+        (128, 444, 6575),
+        (192, 3088, 6365),
+        (256, 7127, 6683),
+        (320, 5716, 6489),
+        (384, 5876, 6469),
+        (448, 7544, 6752),
+        (640, 11252, 8144),
+        (768, 8171, 3713),
+        (896, 13347, 3836),
+        (1025, 14128, 4543),
+        (1153, 10987, 9667),
+        (1280, 8352, 9619),
+        (1408, 8881, 9622),
+        (1536, 8715, 9013),
+        (1664, 10981, 8932),
+        (1920, 20560, 10493),
+        (2176, 20772, 11834),
+        (2432, 24006, 12545),
+        (2688, 24318, 10778),
+    ];
+
+    /// Noise may widen "locked", not without end: a clock that far off is
+    /// not in step, however noisy the readings are said to be.
+    #[test]
+    fn noise_never_makes_a_clock_milliseconds_off_locked() {
+        let mut sync = SysSync::new(SysConfig::ntp(64.0), 0.0);
+        for (at, off_us, jitter_us) in RUN_C {
+            sync.set_noise(f64::from(jitter_us) * 1e3);
+            sync.reading(ntp_reading(f64::from(at), -i64::from(off_us) * 1000));
+            if off_us > 5_000 {
+                assert_ne!(
+                    sync.status().state,
+                    SysState::Locked,
+                    "at {at} s: {off_us} us"
+                );
+            }
+        }
+        // A clock within the noise of a public pool is.
+        let mut sync = SysSync::new(SysConfig::ntp(64.0), 0.0);
+        sync.set_noise(2e6);
+        for k in 0..8 {
+            let off = if k % 2 == 0 { 3_000_000 } else { -3_000_000 };
+            sync.reading(ntp_reading(f64::from(k) * 64.0, off));
+        }
+        assert_eq!(sync.status().state, SysState::Locked);
+        // PTP's window is what it was, whatever noise is told.
+        let mut sync = SysSync::new(SysConfig::default(), 0.0);
+        sync.set_noise(1e6);
+        assert_eq!(sync.lock_window_ns(), 2_000.0);
     }
 
     /// Microseconds for two days, and then milliseconds: it finds out by

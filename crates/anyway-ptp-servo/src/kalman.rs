@@ -75,12 +75,43 @@ pub struct KalmanConfig {
     pub steer_intervals: f64,
     /// The uncertainty of the frequency before the first estimate, ppb.
     pub initial_freq_std_ppb: f64,
-    /// Learn the measurement noise from samples outside the gate too (each
-    /// held to the gate). Without it a servo that starts with too little
-    /// noise throws out every sample there is and never finds out.
-    /// For samples whose noise is not known beforehand (NTP's: microseconds
-    /// on a LAN, milliseconds from a public server).
-    pub learn_from_outliers: bool,
+    /// The samples' noise is not known beforehand (NTP's: microseconds on
+    /// a LAN, milliseconds from a public server), so learn it both ways,
+    /// quickly:
+    ///
+    /// * from samples outside the gate too, each held to the gate. Without
+    ///   this a servo that assumes too little throws out sample after
+    ///   sample and never finds out why.
+    /// * down as well: when the samples come much closer to the prediction
+    ///   than the noise assumed would have them (over about
+    ///   `QUIET_SAMPLES`), it is halved. A noise once told or learnt too
+    ///   large would otherwise make it sluggish for hundreds of samples.
+    ///
+    /// Off for PTP and a PHC, whose stamps' noise is known well enough:
+    /// there it makes the servo slower after a real change.
+    pub unknown_noise: bool,
+}
+
+impl KalmanConfig {
+    /// The settings for an NTP client: polls of 16 s to 1024 s, and noise
+    /// not known beforehand. The oscillator model is the caller's to set,
+    /// and [`Servo::set_measurement_std`] is worth calling with the jitter
+    /// of the first burst.
+    ///
+    /// What it cannot do: tell a lie that never changes from the truth. If
+    /// every sample is 10 ms off from some moment, it follows within
+    /// some ten samples, as any servo must. Samples that are 10 ms off one time
+    /// in ten are thrown out, but raise the noise it assumes: at 1024 s
+    /// polls the error grows from 0.21 to 0.44 ms RMS, at 64 s from 23 to
+    /// 28 µs (simulated). Choosing whom to believe is the NTP client's
+    /// work, before the servo.
+    pub fn ntp() -> Self {
+        KalmanConfig {
+            steer_intervals: 2.0,
+            unknown_noise: true,
+            ..KalmanConfig::default()
+        }
+    }
 }
 
 impl Default for KalmanConfig {
@@ -95,7 +126,7 @@ impl Default for KalmanConfig {
             change_threshold: 28.0,
             steer_intervals: 4.0,
             initial_freq_std_ppb: 100_000.0,
-            learn_from_outliers: false,
+            unknown_noise: false,
         }
     }
 }
@@ -105,6 +136,13 @@ const R_FLOOR: f64 = 0.25;
 /// The most the process noise is raised to, as a multiple of the
 /// configured.
 const Q_SCALE_MAX: f64 = 1e4;
+/// With `unknown_noise`: the noise is halved when the squared prediction
+/// error, over what it is expected to be, averages less than this ...
+const QUIET_SHARE: f64 = 0.5;
+/// ... over about this many samples.
+/// Over 8 it halves too readily when the noise has heavy tails, and then
+/// states less uncertainty than it has.
+const QUIET_SAMPLES: f64 = 16.0;
 /// The CUSUM's slack, in standard deviations.
 const CUSUM_SLACK: f64 = 0.5;
 
@@ -132,6 +170,10 @@ pub struct KalmanServo {
     hi_len: u32,
     lo_len: u32,
     bias: f64,
+    /// The average that [`QUIET_SHARE`] is held against; 1 is as expected.
+    share: f64,
+    /// The noise the caller measured, one standard deviation, ns.
+    told: Option<f64>,
     gated: u64,
     rejected: u64,
     /// The measurement variance it started from, ns²: the floor of the
@@ -167,6 +209,8 @@ impl KalmanServo {
             hi_len: 0,
             lo_len: 0,
             bias: 0.0,
+            share: 1.0,
+            told: None,
             gated: 0,
             rejected: 0,
             r_config: Self::default_r(&cfg, source),
@@ -181,6 +225,12 @@ impl KalmanServo {
             StampSource::Software | StampSource::Unknown => 5_000.0,
         });
         (sd * sd).max(R_FLOOR)
+    }
+
+    /// The measurement variance to start from: what the caller measured, or
+    /// the stamp source's.
+    fn first_r(&self) -> f64 {
+        self.told.map_or(self.r_config, |sd| sq(sd).max(R_FLOOR))
     }
 
     /// The measurement noise it believes now, one standard deviation, ns.
@@ -292,8 +342,8 @@ impl Servo for KalmanServo {
         }
         if s.source != self.source && self.count == 0 {
             self.source = s.source;
-            self.r = Self::default_r(&self.cfg, s.source);
-            self.r_config = self.r;
+            self.r_config = Self::default_r(&self.cfg, s.source);
+            self.r = self.first_r();
         }
         if !self.started {
             self.start(s);
@@ -380,7 +430,7 @@ impl Servo for KalmanServo {
             self.q_scale = 1.0 + (self.q_scale - 1.0) * (1.0 - 1.0 / 512.0);
         }
 
-        if (use_it || self.cfg.learn_from_outliers) && !confirmed_change && self.count > 3 {
+        if (use_it || self.cfg.unknown_noise) && !confirmed_change && self.count > 3 {
             // Measurement noise from the innovations.
             // At most 1/16 per sample at first (one small innovation
             // must not set R to its floor and gate the good samples
@@ -391,6 +441,13 @@ impl Servo for KalmanServo {
             // rogue sample.
             let r_obs = (nu * nu).min(g * g * sv) - p_prior;
             self.r = ((1.0 - alpha) * self.r + alpha * r_obs).max(self.r_floor());
+            if self.cfg.unknown_noise {
+                self.share += ((nu * nu / sv).min(4.0) - self.share) / QUIET_SAMPLES;
+                if self.share < QUIET_SHARE {
+                    self.r = (self.r / 2.0).max(self.r_floor());
+                    self.share = (self.share * 2.0).min(1.0);
+                }
+            }
         }
         if use_it {
             self.update(nu);
@@ -441,10 +498,12 @@ impl Servo for KalmanServo {
 
     fn set_measurement_std(&mut self, std_ns: f64) {
         // What the caller measured is where to start; from then on the
-        // innovations say.
-        if !self.started && std_ns.is_finite() && std_ns > 0.0 {
-            self.r = sq(std_ns).max(R_FLOOR);
-            self.r_config = self.r;
+        // innovations say. It is no floor.
+        if std_ns.is_finite() && std_ns > 0.0 {
+            self.told = Some(std_ns);
+            if !self.started {
+                self.r = self.first_r();
+            }
         }
     }
 
@@ -452,8 +511,9 @@ impl Servo for KalmanServo {
         self.started = false;
         self.count = 0;
         self.q_scale = 1.0;
-        self.r = Self::default_r(&self.cfg, self.source);
-        self.r_config = self.r;
+        self.r_config = Self::default_r(&self.cfg, self.source);
+        self.r = self.first_r();
+        self.share = 1.0;
     }
 
     fn freq_ppb(&self) -> f64 {
@@ -718,5 +778,72 @@ mod tests {
         let d = k.sample(&s(1_000_000_000, 1e6));
         assert_eq!(d.state, ServoState::Jump);
         assert!((d.step_ns + 1e6).abs() < 100.0, "{}", d.step_ns);
+    }
+
+    /// A clock 15 ppm off, read every 64 s with noise of `noise(k)` ns:
+    /// the RMS error over the readings from `from` on, ns.
+    fn ntp_rms(k: &mut KalmanServo, noise: impl Fn(u32) -> f64, n: u32, from: u32) -> f64 {
+        k.set_interval(64.0);
+        let mut x = 12_345u32;
+        let (mut clock, mut sum) = (0.0f64, 0.0);
+        for i in 0..n {
+            // Twelve uniform numbers, near enough a Gaussian.
+            let mut g = -6.0;
+            for _ in 0..12 {
+                x = x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                g += f64::from(x >> 8) / f64::from(1u32 << 24);
+            }
+            let d = k.sample(&Sample {
+                local_ns: i64::from(i) * 64_000_000_000,
+                offset_ns: clock + g * noise(i),
+                delay_ns: None,
+                source: StampSource::Software,
+            });
+            clock += d.step_ns + (d.freq_ppb + 15_000.0) * 64.0;
+            if i >= from {
+                sum += clock * clock;
+            }
+        }
+        (sum / f64::from(n - from)).sqrt()
+    }
+
+    #[test]
+    fn a_noise_told_too_large_is_unlearnt() {
+        let servo = || KalmanServo::new(KalmanConfig::ntp(), StampSource::Software, 0.0);
+        let mut right = servo();
+        right.set_measurement_std(30_000.0);
+        let want = ntp_rms(&mut right, |_| 30_000.0, 400, 100);
+        let mut wrong = servo();
+        wrong.set_measurement_std(3_000_000.0);
+        let got = ntp_rms(&mut wrong, |_| 30_000.0, 400, 100);
+        assert!(got < 1.2 * want, "{got} ns, {want} told right");
+        assert!(
+            wrong.measurement_std_ns() < 60_000.0,
+            "{}",
+            wrong.measurement_std_ns()
+        );
+    }
+
+    #[test]
+    fn the_noise_told_outlives_a_reset_and_another_source() {
+        let mut k = KalmanServo::new(KalmanConfig::ntp(), StampSource::Hardware, 0.0);
+        k.set_measurement_std(2_000_000.0);
+        let s = |i: i64| Sample {
+            local_ns: i * 64_000_000_000,
+            offset_ns: 0.0,
+            delay_ns: None,
+            source: StampSource::Software,
+        };
+        k.sample(&s(0));
+        assert_eq!(k.measurement_std_ns(), 2_000_000.0);
+        for i in 1..40 {
+            k.sample(&s(i));
+        }
+        assert!(k.measurement_std_ns() < 1_000_000.0, "it learns");
+        // The last figure told is the one to start again from.
+        k.set_measurement_std(1_500_000.0);
+        assert!(k.measurement_std_ns() < 1_000_000.0, "only a start");
+        k.reset();
+        assert_eq!(k.measurement_std_ns(), 1_500_000.0);
     }
 }
