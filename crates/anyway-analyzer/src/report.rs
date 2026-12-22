@@ -25,6 +25,13 @@ use crate::verdict::{Judgement, Level, Outcome, Verdict};
 /// meaning or goes away (fields may be added without it).
 pub const SCHEMA: u32 = 1;
 
+/// The entry of [`Report::checks_not_made`] that every report of a
+/// capture with a stream in it has: a stream is seen to have stopped
+/// only once no packet of it came for 1 s
+/// ([`crate::ENDED_EARLY_NS`]), so a stop in the capture's last second
+/// is not seen, and "good" does not say there was none.
+pub const LAST_SECOND: &str = "the last 1 s of the capture: ended_early (a stream that stopped in it is not seen to have stopped: a stop is seen once no packet came for 1 s)";
+
 /// What the frames given were.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[non_exhaustive]
@@ -384,6 +391,10 @@ impl Report {
                 }
             }
         }
+        if !self.streams.is_empty() {
+            // What no capture shows, said beside the word "good".
+            not_made.push(LAST_SECOND.to_string());
+        }
         self.worst = most;
         self.outcome = judgement.outcome();
         self.not_judged = not_judged;
@@ -740,7 +751,12 @@ impl fmt::Display for Report {
         if !self.checks_not_made.is_empty() {
             writeln!(f, "Checks not made:")?;
             for which in &self.checks_not_made {
-                writeln!(f, "  {}", shown(which))?;
+                match which == LAST_SECOND {
+                    // This tool's own words, whole.
+                    true => writeln!(f, "  {which}")?,
+                    // A stream's name is the sender's: cut and cleaned.
+                    false => writeln!(f, "  {}", shown(which))?,
+                }
             }
         }
         if !self.descriptions_unmatched.is_empty() {

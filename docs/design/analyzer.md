@@ -457,7 +457,13 @@ no capture and no privilege.
   comes late), so it is not shown yet and the outcome is "not judged"
   for as long: never good. A stream or a leg that stopped less than
   1 s before the run ended has not been seen to stop: that bound is
-  the one that says "stopped".
+  the one that says "stopped". Every report says so beside the word,
+  as a check not made (`LIVE_LAST_SECOND`; of a capture,
+  `LAST_SECOND`), in text and JSON. `LiveAnalyzer::outcome` gives the
+  outcome alone, for a caller that asks at every poll: the report
+  costs more (measured on an x86-64 desktop, release build, two legs
+  at 1 ms and a 10 s window: a poll 16 to 37 µs on average, at most
+  about 100 µs; a report about 18 µs).
 - Two legs are to carry the same packets. Where they do not in a
   window, the window fails when a description says they are one
   stream sent twice (`described_pair`), and is not judged when

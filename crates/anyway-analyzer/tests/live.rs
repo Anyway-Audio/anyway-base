@@ -1257,8 +1257,15 @@ fn a_good_live_report_lists_the_checks_not_made() {
         "{line}"
     );
     assert!(text.contains("Checks not made"), "{text}");
+    // And what no run shows: a stream or a leg that stopped in its
+    // last second. Beside the word, in text and JSON.
+    let last = "the last 1 s of the run: live_silence (a stream or a leg that stopped in it is not seen to have stopped: a stop is seen once no packet came for 1 s)";
+    assert!(text.contains(last), "{text}");
     let json = serde_json::to_value(&report).unwrap();
-    assert!(!json["checks_not_made"].as_array().unwrap().is_empty());
+    let listed = json["checks_not_made"].as_array().unwrap();
+    assert_eq!(listed.last().unwrap(), last);
+    // The outcome alone, without the report, is the same word.
+    assert_eq!(live.outcome(), report.outcome);
 }
 
 /// A small generator of numbers, the same on every run.

@@ -2494,10 +2494,15 @@ fn good_says_which_checks_were_not_made() {
     let text = report.to_string();
     let outcome = text.lines().find(|l| l.starts_with("Outcome:")).unwrap();
     assert!(outcome.contains("good"), "{outcome}");
-    assert!(outcome.contains("2 check(s) were not made"), "{outcome}");
+    // Those two, and what no capture shows: a stream that stopped in
+    // its last second. It is said beside the word, in text and JSON.
+    assert!(outcome.contains("3 check(s) were not made"), "{outcome}");
     assert!(text.contains("Checks not made:"), "{text}");
+    let last = "the last 1 s of the capture: ended_early (a stream that stopped in it is not seen to have stopped: a stop is seen once no packet came for 1 s)";
+    assert!(text.contains(last), "{text}");
     let json: serde_json::Value = serde_json::to_value(&report).unwrap();
-    assert_eq!(json["checks_not_made"].as_array().unwrap().len(), 2);
+    assert_eq!(json["checks_not_made"].as_array().unwrap().len(), 3);
+    assert_eq!(json["checks_not_made"][2], last);
     assert_eq!(json["not_judged"].as_array().unwrap().len(), 0);
     // With a leader in the capture those two are made, and the line
     // counts what is left.

@@ -83,8 +83,8 @@ pub use checks::{
 pub use frame::{Datagram, FrameBuilder, LinkType};
 pub use ptp::PtpDomainReport;
 pub use report::{
-    CaptureReport, DescriptionReport, FormatGuess, Leg, RedundantReport, ReferenceKind, Report,
-    SCHEMA, SenderTiming, StreamReport, TimeReference,
+    CaptureReport, DescriptionReport, FormatGuess, LAST_SECOND, Leg, RedundantReport,
+    ReferenceKind, Report, SCHEMA, SenderTiming, StreamReport, TimeReference,
 };
 pub use sequence::SequenceReport;
 pub use series::{JUMP_MOVED, JUMPS_MAX, Jump, LEVEL_SAMPLES, Point, SERIES_POINTS, SeriesReport};

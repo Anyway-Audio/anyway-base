@@ -98,7 +98,10 @@ repository and are in
   second in the windows not yet judged), so a run that ends just
   after a fault is not good; two legs that do not carry the same
   packets fail when described as a pair and are otherwise not judged
-  (`live_pair`); `LiveReport` has `not_judged` and `checks_not_made`.
+  (`live_pair`); `LiveReport` has `not_judged` and `checks_not_made`;
+  `LiveAnalyzer::outcome` gives the outcome without the report; and
+  every report says beside "good" that a stop in its last second is
+  not seen (`LAST_SECOND`, `LIVE_LAST_SECOND`).
   PTP path delay is kept
   as a series for each requester, with a new verdict,
   `ptp_path_delay_jumps`. A measurement of senders that send 2 or 4

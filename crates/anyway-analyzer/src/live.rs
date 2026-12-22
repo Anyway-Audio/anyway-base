@@ -61,6 +61,11 @@ pub const LIVE_SILENCE: &str = "live_silence";
 /// The check, of a window, that the stream's source identifier did not
 /// change on a leg.
 pub const LIVE_SOURCE: &str = "live_source_changed";
+/// The entry of [`LiveReport::checks_not_made`] that every live report
+/// has: a leg is silent once no packet of a stream came for 1 s, so a
+/// stop in the run's last second is not seen, and "good" does not say
+/// there was none.
+pub const LIVE_LAST_SECOND: &str = "the last 1 s of the run: live_silence (a stream or a leg that stopped in it is not seen to have stopped: a stop is seen once no packet came for 1 s)";
 /// The check, of a window, that two legs carry the same packets.
 pub const LIVE_PAIR: &str = "live_pair";
 /// The packets of a stream each of two legs must have had in the
@@ -481,9 +486,9 @@ impl fmt::Display for LiveReport {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let t = &self.totals;
         let made = match self.checks_not_made.len() {
-            0 => "every check made in the last window judged".to_string(),
+            0 => "every check made".to_string(),
             n => format!(
-                "of the checks that were made; {n} check(s) were not made in the last window judged, listed below"
+                "of the checks that were made; {n} check(s) were not made, listed below (those of the last window judged, and what no run shows)"
             ),
         };
         match self.outcome {
@@ -1195,10 +1200,8 @@ impl LiveAnalyzer {
     /// not shown yet, and [`LiveAnalyzer::report`] says "not judged"
     /// for as long.
     fn look(&mut self, now_ns: i64) {
-        for (n, leg) in self.legs.iter().enumerate() {
-            if self.leg(n, leg).verdict.level == Level::Fail {
-                self.shown.saw(Level::Fail);
-            }
+        if (0..self.legs.len()).any(|n| self.leg_fails(n)) {
+            self.shown.saw(Level::Fail);
         }
         let mut current = self.current.report();
         Self::settle(&mut current, &self.legs, |n| {
@@ -1270,11 +1273,52 @@ impl LiveAnalyzer {
             None => (None, self.current.report()),
         };
         let mut totals = self.totals;
-        // The whole, judged in the one place: by all it was ever shown
-        // (every judged window, every window not judged, a silent leg,
-        // a change of source, and what stood in the windows not yet
-        // judged), and by what those windows show now and has not yet
-        // stood: that is not judged yet.
+        let (judgement, not_judged) = self.whole();
+        for (report, counted) in [
+            (closing.as_ref(), true),
+            (Some(&current), self.unjudged.is_none()),
+        ] {
+            let Some(report) = report.filter(|_| counted) else {
+                continue;
+            };
+            let sums = Sums::of(report);
+            totals.lost += sums.lost;
+            totals.reordered += sums.reordered;
+            totals.duplicates += sums.duplicates;
+            totals.discontinuities += sums.discontinuities;
+            totals.ts_df_max_ns = totals.ts_df_max_ns.max(sums.ts_df_max_ns);
+            // Of a window not yet judged only a failure is taken into
+            // the worst level: what is not yet measured says nothing.
+            if report.worst == Level::Fail {
+                totals.worst = Level::Fail;
+            }
+        }
+        let legs: Vec<LegReport> = self
+            .legs
+            .iter()
+            .enumerate()
+            .map(|(n, leg)| self.leg(n, leg))
+            .collect();
+        if legs.iter().any(|leg| leg.verdict.level == Level::Fail) {
+            totals.worst = Level::Fail;
+        }
+        self.finish(current, totals, legs, judgement, not_judged)
+    }
+
+    /// What the whole comes to as of the last [`LiveAnalyzer::poll`]:
+    /// [`LiveReport::outcome`] without the report, for a caller that
+    /// asks at every poll.
+    pub fn outcome(&self) -> Outcome {
+        self.whole().0.outcome()
+    }
+
+    /// The whole, judged in the one place: by all it was ever shown
+    /// (every judged window, every window not judged, a silent leg, a
+    /// change of source, and what stood in the windows not yet judged),
+    /// and by what those windows show now and has not yet stood: that
+    /// is not judged yet. With it, why it is not judged if it is not.
+    fn whole(&self) -> (Judgement, Vec<String>) {
+        let totals = &self.totals;
         let mut judgement = Judgement::new();
         judgement.all(&self.shown);
         let mut not_judged = Vec::new();
@@ -1301,45 +1345,33 @@ impl LiveAnalyzer {
                 "a window still open shows a warning or a failure that has not yet stood for the half second a late packet is waited for: not judged until it has".to_string(),
             );
         }
-        for (report, counted) in [
-            (closing.as_ref(), true),
-            (Some(&current), self.unjudged.is_none()),
-        ] {
-            let Some(report) = report.filter(|_| counted) else {
-                continue;
-            };
-            let sums = Sums::of(report);
-            totals.lost += sums.lost;
-            totals.reordered += sums.reordered;
-            totals.duplicates += sums.duplicates;
-            totals.discontinuities += sums.discontinuities;
-            totals.ts_df_max_ns = totals.ts_df_max_ns.max(sums.ts_df_max_ns);
-            // Of a window not yet judged only a failure is taken into
-            // the worst level: what is not yet measured says nothing.
-            if report.worst == Level::Fail {
-                totals.worst = Level::Fail;
-            }
-        }
-        let legs: Vec<LegReport> = self
-            .legs
-            .iter()
-            .enumerate()
-            .map(|(n, leg)| self.leg(n, leg))
-            .collect();
-        for leg in &legs {
-            if leg.verdict.level == Level::Fail {
-                totals.worst = Level::Fail;
-                judgement.saw(Level::Fail);
-            }
+        if (0..self.legs.len()).any(|n| self.leg_fails(n)) {
+            judgement.saw(Level::Fail);
         }
         if judgement.outcome() == Outcome::NotJudged && totals.windows == 0 {
             not_judged.push("no whole window has been judged yet".to_string());
         }
-        let checks_not_made = self
+        (judgement, not_judged)
+    }
+
+    /// The report, from its parts.
+    fn finish(
+        &self,
+        current: Report,
+        totals: LiveTotals,
+        legs: Vec<LegReport>,
+        judgement: Judgement,
+        not_judged: Vec<String>,
+    ) -> LiveReport {
+        let mut checks_not_made: Vec<String> = self
             .last
             .as_ref()
             .map(|window| window.checks_not_made.clone())
             .unwrap_or_default();
+        // A window's report is made as a capture's is, and says this
+        // of its own last second; of a run it is the run's that counts.
+        checks_not_made.retain(|which| which != crate::report::LAST_SECOND);
+        checks_not_made.push(LIVE_LAST_SECOND.to_string());
         let mut not_seen = vec![
             "PTP messages: the receiver's socket gets only the stream's packets, so no leader, path delay or other host's PTP is measured; RTP timestamps are held against the receiver's own clock, and only when it is said to be PTP time.".to_string(),
             "VLAN tags: a socket does not show them.".to_string(),
@@ -1400,6 +1432,14 @@ impl LiveAnalyzer {
     }
 
     /// Leg `n` as of the last poll.
+    /// Whether leg `n` fails now: no packet of a stream for over 1 s,
+    /// or none in the first second. As [`LiveAnalyzer::leg`] finds, and
+    /// without its words: asked at every poll.
+    fn leg_fails(&self, n: usize) -> bool {
+        let since = self.state[n].heard_ns.or(self.started_ns);
+        since.is_some_and(|since| self.now_ns.saturating_sub(since) > SILENCE_NS)
+    }
+
     fn leg(&self, n: usize, leg: &LiveLeg) -> LegReport {
         let seconds = |ns: i64| ns as f64 / 1e9;
         let state = &self.state[n];
@@ -1448,6 +1488,7 @@ impl LiveAnalyzer {
                 format!("No packet of a stream has come on this leg yet.{no_stream}"),
             ),
         };
+        debug_assert_eq!(level == Level::Fail, self.leg_fails(n));
         let mut verdict = Verdict::new(LIVE_ARRIVAL, level, &[], text);
         verdict.own_bound = true;
         LegReport {

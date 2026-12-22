@@ -118,7 +118,9 @@ fn live(mode: u8, mut rest: &[u8]) {
     taken += analyzer.poll(now_ns) as u64;
     // The outcome never turns back: once a failure always one, and a
     // warning never less.
-    let rank = |analyzer: &LiveAnalyzer| match analyzer.report().outcome {
+    // (By `outcome`, not `report`: a whole report at every poll was
+    // most of this target's time.)
+    let rank = |analyzer: &LiveAnalyzer| match analyzer.outcome() {
         anyway_analyzer::Outcome::Fail => 3,
         anyway_analyzer::Outcome::Warn => 2,
         _ => 0,
@@ -190,6 +192,9 @@ fn live(mode: u8, mut rest: &[u8]) {
         );
         assert_eq!(worst, 0);
         assert!(report.not_judged.is_empty());
+    }
+    assert_eq!(report.outcome, analyzer.outcome());
+    {
         assert!(report
             .legs
             .iter()
