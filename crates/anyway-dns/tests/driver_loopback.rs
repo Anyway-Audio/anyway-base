@@ -22,14 +22,16 @@
 #[path = "support/env_alias.rs"]
 mod env_alias;
 
-use std::net::{IpAddr, Ipv4Addr, SocketAddrV4};
+#[cfg(not(target_os = "macos"))]
+use std::net::SocketAddrV4;
+use std::net::{IpAddr, Ipv4Addr};
 use std::time::{Duration, Instant};
 
 use anyway_dns::browser::{BrowseEvent, ServiceInfo};
 use anyway_dns::driver::{list_interfaces, BrowseHandle, Mdns, MdnsConfig, TestNetwork};
-use anyway_dns::responder::{Responder, ResponderEvent, ResponderLimits, ServiceSpec};
+use anyway_dns::responder::{ResponderEvent, ServiceSpec};
 use anyway_dns::sd::{IfIndex, ServiceType};
-use anyway_dns::{Message, Name, Txt};
+use anyway_dns::{Name, Txt};
 
 fn enabled() -> bool {
     let on = env_alias::var("ANYWAY_STREAM_MDNS_TESTS").is_ok_and(|v| v == "1");
@@ -430,7 +432,11 @@ fn a_slow_consumer_does_not_stall_the_thread() {
 
 /// The announcements a responder for `instance` on the address `at`
 /// sends (state machine only, time simulated, nothing on a socket).
+#[cfg(not(target_os = "macos"))]
 fn announcements(instance: &str, at: Ipv4Addr) -> Vec<Vec<u8>> {
+    use anyway_dns::responder::{Responder, ResponderLimits};
+    use anyway_dns::Message;
+
     let mut responder = Responder::new(
         Name::new("gamma-test.local").unwrap(),
         8,

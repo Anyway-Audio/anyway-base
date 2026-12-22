@@ -12,7 +12,9 @@ repository and are in
 
 ## Unreleased
 
-To be released as `0.1.0-beta.8`, the first release from this repository.
+## 0.1.0-beta.8
+
+The first release from this repository.
 
 - `anyway-ptp-servo`: an adaptive servo (`adaptive`, a bank of Kalman
   filters that needs no oscillator model), a model of a system clock read
