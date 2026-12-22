@@ -32,6 +32,11 @@
 //!   smallest is followed. This is the textbook choice between models by
 //!   their prediction error; the clock's wander may change, and the
 //!   choice follows it within tens of seconds.
+//! * Warned that the clock's rate is about to move
+//!   ([`Servo::expect_change`], from the width of a reading's bracket:
+//!   [`crate::bracket`]), it follows a filter of at least
+//!   `warned_rwfm_adev_1s` for `warned_for_s`, without waiting for the
+//!   prediction errors to show it.
 //! * The reading noise is estimated from the unsteered phase's second
 //!   differences, which wander does not reach at these intervals, so the
 //!   filters' gains do not depend on a stated noise.
@@ -60,6 +65,12 @@ pub struct AdaptiveConfig {
     /// The time over which each filter's prediction error is averaged, s
     /// (an exponential average with this time constant).
     pub select_time_s: f64,
+    /// After a warning that the clock's rate is about to move
+    /// ([`Servo::expect_change`]), no filter with less random-walk frequency
+    /// noise than this (Allan deviation at 1 s) is followed ...
+    pub warned_rwfm_adev_1s: f64,
+    /// ... for this long, s.
+    pub warned_for_s: f64,
     /// The time over which an offset is steered out, in intervals.
     pub steer_intervals: f64,
     /// Readings beyond this many standard deviations are not used ...
@@ -78,6 +89,8 @@ impl Default for AdaptiveConfig {
             steps: StepPolicy::default(),
             rwfm_min_adev_1s: 1e-11,
             select_time_s: 32.0,
+            warned_rwfm_adev_1s: 1e-8,
+            warned_for_s: 10.0,
             steer_intervals: 1.0,
             gate_sigma: 6.0,
             gate_max_run: 3,
@@ -164,6 +177,8 @@ pub struct AdaptiveServo {
     u1: f64,
     u2: f64,
     dt1: f64,
+    /// How long a warning still holds, s.
+    warned_s: f64,
     gated_run: u32,
     gated: u64,
     rejected: u64,
@@ -193,6 +208,7 @@ impl AdaptiveServo {
             u1: 0.0,
             u2: 0.0,
             dt1: 0.0,
+            warned_s: 0.0,
             gated_run: 0,
             gated: 0,
             rejected: 0,
@@ -348,8 +364,15 @@ impl Servo for AdaptiveServo {
                     best = i;
                 }
             }
+            if self.warned_s > 0.0 {
+                let q = 3.0 * sq(1e9 * self.cfg.warned_rwfm_adev_1s);
+                while best + 1 < FILTERS && self.filters[best].q < q {
+                    best += 1;
+                }
+            }
             self.chosen = best;
         }
+        self.warned_s = (self.warned_s - dt).max(0.0);
         let f = self.filters[self.chosen];
         let mut offset = f.theta + self.control;
 
@@ -384,8 +407,13 @@ impl Servo for AdaptiveServo {
         }
     }
 
+    fn expect_change(&mut self) {
+        self.warned_s = self.cfg.warned_for_s;
+    }
+
     fn reset(&mut self) {
         self.count = 0;
+        self.warned_s = 0.0;
         self.r = Self::default_r(&self.cfg, self.source);
     }
 
@@ -535,6 +563,39 @@ mod tests {
             out(&mut s, i, 2_000.0, &mut theta);
         }
         assert!((theta + 2_000.0).abs() < 60.0, "{theta}");
+    }
+
+    /// A rate that moves 80 ppb over six seconds: followed more closely with
+    /// the warning than without, and no differently before it.
+    #[test]
+    fn a_warning_makes_it_follow_a_change_of_rate_sooner() {
+        let worst = |warn: bool| {
+            let mut s = servo();
+            let mut rng = Rng::new(11);
+            let (mut theta, mut y) = (0.0_f64, 0.0);
+            let mut worst = 0.0_f64;
+            for i in 0..330 {
+                if warn && (300..305).contains(&i) {
+                    s.expect_change();
+                }
+                let d = s.sample(&Sample {
+                    local_ns: i * 1_000_000_000,
+                    offset_ns: theta + 18.0 * rng.gauss(),
+                    delay_ns: None,
+                    source: StampSource::Hardware,
+                });
+                if (302..308).contains(&i) {
+                    y -= 80.0 / 6.0;
+                }
+                theta += y + d.freq_ppb;
+                if i >= 300 {
+                    worst = worst.max(theta.abs());
+                }
+            }
+            worst
+        };
+        let (warned, not) = (worst(true), worst(false));
+        assert!(warned < 0.75 * not, "warned {warned}, not {not}");
     }
 
     #[test]

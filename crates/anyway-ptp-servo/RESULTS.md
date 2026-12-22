@@ -209,20 +209,17 @@ phc2sys's 17/60. Why, and what can do better:
   at 1 s (TDEV rising as τ^1.5 from 8 s).
   `bench::ClockModel::PI5_SYSTEM_CLOCK` is that model; PI on it has an
   RMS of 19.6 ns, on the recorded phc2sys run 20.5.
-- **What makes the tail: sudden changes of the clock's frequency.** Four
-  times in the four `anyway phc sys` runs (set 1 A1 at 296 s and A2 at
-  432 s; set 2 A1 at the start and A2 at 47 s) the judge's bracket is
-  about 55 ns narrower for some five readings. In the three where a
-  steady stretch comes before, the unsteered clock slows by several tens
-  of ppb within those seconds. The largest errors of every servo in set
-  1's two runs are at those moments. Something in the machine changes
-  state then; the logs do not say what (temperature and CPU clock were
-  not recorded). phc2sys's two runs had no such episode, so the recorded
-  A-B-A was not a fair comparison of tails, in either direction.
+- **What makes the tail: moments when the clock's rate moves.** In each
+  of the four `anyway phc sys` runs the judge's bracket is about 55 ns
+  narrower for some five readings (set 1 A1 at 296 s and A2 at 432 s; set
+  2 A1 at the start and A2 at 47 s), and where there is a steady stretch
+  before to compare, the clock's rate moves. The largest errors of every
+  servo in set 1's two runs are at those moments. phc2sys's two runs had
+  none, so the recorded A-B-A was not a fair comparison of tails, in
+  either direction. See "The episodes" below.
 - **Why the Kalman servo with one fixed model was worse there:** it took
   the change for noise. Its p99 against the 16 s stand-in for the truth
   is 130 and 160 ns in those two runs where PI's is 92 and 59.
-  `AdaptiveServo` follows such a change about as fast as PI.
 
 An earlier version of this section said that the errors had no outliers,
 that all unusual brackets were at the start, and that the two bad runs
@@ -262,6 +259,50 @@ the servo that recorded it gives back its recorded figures (23.4 ns RMS);
 and PI replayed on phc2sys's run gives back phc2sys's (20.5). Three of
 the logs are in `tests/data`, and `tests/replay.rs` holds the adaptive
 servo's RMS at or under PI's on them and its p99 within 5 %.
+
+The table is of the adaptive servo without the warning described next.
+
+### The episodes, and a warning before them
+
+A second session (2026-12-22, the same Pi 5, 12 runs of 900 s) had runs
+that read the clock 8 times a second and took the mean of 24 brackets,
+a few ns of noise. They show what an episode is. The free clock's rate
+starts to move about when the bracket narrows, is about 75 ppb slower
+some six seconds later, and has come half to most of the way back a
+minute on. It is a real change, not a false step of the reading: the
+phase it leaves, over 1 µs, never comes back. It looks like a short load
+that warms the crystal; temperature and CPU clock were not recorded, so
+that is a guess.
+
+At one reading a second the servo sees 18 ns of noise and needs some
+seconds to be sure. The narrow bracket comes first, so it is used as a
+warning (`bracket::BracketWatch`, `Servo::expect_change`): for ten
+seconds no filter quieter than 10⁻⁸ at 1 s is followed. Doubting the
+step instead, by holding to a quieter filter, was tried and makes the
+tail worse.
+
+Scored on that session's three runs of `anyway phc sys` at 1 Hz, against
+the judge's own readings (the mean of 24 brackets; no stand-in and no
+smoothing), after 120 s. All rows are on the same noise:
+
+| Servo | RMS | p99 | p99.9 | largest in each run |
+|---|---:|---:|---:|---|
+| as recorded live: adaptive, no warning | 14.7 | 40.6 | 107 | 107 / 131 / 109 |
+| adaptive, no warning (replayed) | 14.7 | 40.6 | 107 | 107 / 131 / 109 |
+| PI (replayed) | 19.7 | 43.0 | 75 | 74 / 75 / 81 |
+| adaptive, warned (replayed) | 13.4 | 36.5 | 67 | 68 / 67 / 68 |
+| adaptive, doubting the step (replayed) | 18.9 | 73.3 | 163 | 162 / 163 / 164 |
+
+The replay gives back the live figures, so the others can be trusted as
+what would have been. **The warning was tuned on these runs and the six
+above**, so this is no evidence that it works elsewhere: the next bench
+run is (docs/phc-perf-protocol.md in Anyway Stream, set H2).
+
+One caution about the tables made with a stand-in for the truth: a line
+fitted over 16 s cannot follow an episode, and errs by up to 100 ns in
+one (the 8 Hz runs, within 12 ns by the judge, show 105 to 111 ns
+against it, and 41 against the 8 s one). Their largest errors are partly
+the stand-in's.
 
 ### Modelled: read rate and reading noise
 

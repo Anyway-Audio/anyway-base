@@ -58,6 +58,7 @@
 #![warn(missing_docs)]
 
 pub mod adaptive;
+pub mod bracket;
 pub mod kalman;
 pub mod math;
 pub mod pi;
@@ -74,6 +75,7 @@ pub mod report;
 pub mod sim;
 
 pub use adaptive::{AdaptiveConfig, AdaptiveServo};
+pub use bracket::BracketWatch;
 pub use kalman::{KalmanConfig, KalmanServo};
 pub use pi::{PiConfig, PiServo};
 
@@ -272,6 +274,10 @@ pub trait Servo {
     fn enter_holdover(&mut self) -> f64 {
         self.holdover_freq_ppb()
     }
+    /// Something outside the samples says that the clock's rate is about to
+    /// move (see [`bracket::BracketWatch`]): call it before the sample it
+    /// came with. By default it does nothing.
+    fn expect_change(&mut self) {}
     /// The servo's belief about the clock after the last sample, if it has
     /// had one.
     fn estimate(&self) -> Option<Estimate>;

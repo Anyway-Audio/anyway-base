@@ -72,6 +72,10 @@ pub struct LogSample {
     pub freq_ppb: f64,
     /// The path delay printed, ns, if any.
     pub delay_ns: Option<f64>,
+    /// The width of the reading's bracket, ns, where the program reads a
+    /// clock against another and prints it (`anyway phc sys`'s `window_ns`,
+    /// phc2sys's `delay`).
+    pub window_ns: Option<i64>,
 }
 
 /// A parsed log.
@@ -132,6 +136,7 @@ fn parse_anyway(line: &str) -> Option<(LogSample, u64)> {
             state: 2,
             freq_ppb: -freq_set,
             delay_ns: None,
+            window_ns: field(line, "window_ns").and_then(|v| v.parse().ok()),
         },
         steps,
     ))
@@ -189,6 +194,9 @@ pub fn parse_line(line: &str) -> Option<LogSample> {
         state,
         freq_ppb,
         delay_ns,
+        window_ns: delay_ns
+            .filter(|_| program == Program::Phc2sys)
+            .map(|d| d as i64),
     })
 }
 
@@ -265,6 +273,8 @@ pub struct FreeRun {
     pub offset_ns: Vec<f64>,
     /// The delay printed, ns.
     pub delay_ns: Vec<Option<f64>>,
+    /// The width of each reading's bracket, ns, where printed.
+    pub window_ns: Vec<Option<i64>>,
     /// The offsets as recorded (under linuxptp's steering), ns.
     pub recorded_ns: Vec<f64>,
     /// The interval used, seconds.
@@ -343,6 +353,7 @@ pub fn reconstruct(log: &Log, cfg: &ReplayConfig) -> FreeRun {
         out.recorded_ns.push(x.offset_ns);
         out.offset_ns.push(x.offset_ns - control);
         out.delay_ns.push(x.delay_ns);
+        out.window_ns.push(x.window_ns);
         if !free_running {
             match x.state {
                 1 => {
@@ -431,6 +442,7 @@ pub fn replay(free: &FreeRun, servo: &mut dyn Servo, source: StampSource) -> Rep
     servo.set_interval(free.interval_s);
     let start_freq = servo.freq_ppb();
     let mut run = ReplayRun::default();
+    let mut watch = crate::bracket::BracketWatch::default();
     let mut control = 0.0;
     let mut stepped = 0.0;
     let mut applied = start_freq;
@@ -441,6 +453,11 @@ pub fn replay(free: &FreeRun, servo: &mut dyn Servo, source: StampSource) -> Rep
         let offset = free.offset_ns[k] + control;
         run.error_ns.push(free.reference_ns[k] + control);
         let local_ns = (free.t_s[k] * 1e9 + stepped) as i64;
+        // As `anyway phc sys` does.
+        let window = free.window_ns.get(k).copied().flatten();
+        if window.is_some_and(|w| watch.warns(w)) {
+            servo.expect_change();
+        }
         let d = servo.sample(&Sample {
             local_ns,
             offset_ns: offset,

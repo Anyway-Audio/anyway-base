@@ -19,8 +19,8 @@
 //! the four `anyway phc sys` runs it changes frequency by several tens of
 //! ppb within seconds, once a run, as the reading's bracket narrows from
 //! 1055 to 1000 ns for about five seconds (cause not known). The largest
-//! errors of set 1's runs are there, and the model has no such event: its
-//! p99.9 and maximum are for a quiet clock.
+//! errors of set 1's runs are there (RESULTS.md, "The episodes"), and the
+//! model has no such event: its p99.9 and maximum are for a quiet clock.
 //!
 //! [`synthetic`] makes a [`FreeRun`] from the model at any read rate,
 //! with the true offset as its reference, so [`replay::replay`] gives

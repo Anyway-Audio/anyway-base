@@ -20,6 +20,8 @@ use it.
   wander to a hot Raspberry Pi's, steering from whichever has lately
   predicted the readings best: no oscillator model to give. `anyway phc
   sys`'s default.
+- `BracketWatch`: from the width of a reading's bracket, a warning that
+  the clock's rate is about to move, for `Servo::expect_change`.
 - `PiServo`: a proportional-integral servo. It is meant to behave as
   linuxptp's `pi` servo does with its defaults. It is written from that
   servo's documented options (ptp4l(8)), not from its code, and is the
