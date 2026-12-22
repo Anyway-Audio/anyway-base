@@ -44,7 +44,7 @@ env:
 jobs:
   linux:
     name: Linux
-    runs-on: warp-ubuntu-latest-x64-4x
+    runs-on: warp-ubuntu-2604-x64-4x
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -160,7 +160,7 @@ jobs:
   # network.
   fuzz:
     name: Fuzz targets (${{ github.event_name == 'pull_request' && '10' || '60' }} s each)
-    runs-on: warp-ubuntu-latest-x64-4x
+    runs-on: warp-ubuntu-2604-x64-4x
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -203,7 +203,7 @@ jobs:
   sign-off:
     name: Commits are signed off
     if: github.event_name == 'pull_request'
-    runs-on: warp-ubuntu-latest-x64-2x
+    runs-on: warp-ubuntu-2604-x64-2x
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -246,7 +246,7 @@ jobs:
   cla:
     name: CLA signatures
     if: github.event_name == 'pull_request'
-    runs-on: warp-ubuntu-latest-x64-4x
+    runs-on: warp-ubuntu-2604-x64-4x
     permissions:
       contents: read
       pull-requests: read
@@ -283,7 +283,7 @@ jobs:
   # other checks of the tree that need no build.
   privacy:
     name: Privacy scan and licence notices
-    runs-on: warp-ubuntu-latest-x64-4x
+    runs-on: warp-ubuntu-2604-x64-4x
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -322,7 +322,7 @@ jobs:
   # is.
   msrv:
     name: MSRV
-    runs-on: warp-ubuntu-latest-x64-4x
+    runs-on: warp-ubuntu-2604-x64-4x
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -353,7 +353,7 @@ jobs:
   # can turn it red with no change here.
   deny:
     name: Dependency audit (cargo-deny)
-    runs-on: warp-ubuntu-latest-x64-4x
+    runs-on: warp-ubuntu-2604-x64-4x
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -380,7 +380,7 @@ jobs:
   # name, so a crate that becomes frozen leaves the ruleset as it is.
   semver:
     name: Semver
-    runs-on: warp-ubuntu-latest-x64-4x
+    runs-on: warp-ubuntu-2604-x64-4x
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -408,7 +408,7 @@ jobs:
     # by an ordinary requirement (not by path, not with `=`), which each
     # does once its switch to Anyway Base has merged.
     if: github.event_name != 'pull_request' && vars.DOWNSTREAM_CHECK == 'on'
-    runs-on: warp-ubuntu-latest-x64-4x
+    runs-on: warp-ubuntu-2604-x64-4x
     # Pinned by digest (the tag is for people; the digest is what is pulled).
     container: fedora:45@sha256:a7d72ba2745b100a3351087472e5ee7b2450af7cf331e7673007e3817612839c
     strategy:
