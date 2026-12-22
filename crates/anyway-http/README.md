@@ -175,6 +175,14 @@ rate hold the places for as long as their files last.
   A small device lowers `SeatLimits::total` to what it has: 16 seats
   are about 8 MiB by the same sum.
 
+How the API listener's rule for newcomers does (measured on loopback,
+8 seats, 4 an address; each hostile address keeps 4 silent connections
+and opens a new one 2 ms after one is closed). Of 60 newcomers that ask
+50 ms after they connect, against 2 or 4 hostile addresses 56 and 58 were
+served, and none without the rule; against 8 or more, as many as there
+are seats, none either way. A client with one kept-alive connection was
+answered 60 times of 60 in every case.
+
 ## Two readers
 
 There are two readers of a request head in this crate: `head::parse_head`
