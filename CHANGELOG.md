@@ -12,6 +12,11 @@ repository and are in
 
 ## Unreleased
 
+- `anyway-dns` (`std` feature): the socket driver is built on `socket2`
+  0.6 (was 0.5) and, on Windows, `windows-sys` 0.101 (was 0.61).
+  Neither is part of the crate's API. A program that also uses `socket2`
+  0.5 or `windows-sys` 0.61 itself builds both versions until it moves.
+
 ## 0.1.0-beta.8
 
 The first release from this repository.
