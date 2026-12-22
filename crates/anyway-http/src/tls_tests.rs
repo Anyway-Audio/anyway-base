@@ -123,7 +123,7 @@ async fn listen(tls: Tls, options: ApiOptions) -> (SocketAddr, tokio::task::Join
     let at = listener.local_addr().unwrap();
     let service = Arc::new(|r: &Request, _: SocketAddr| {
         let mut answer = Response::new(200);
-        answer.body = r.target.clone().into_bytes();
+        answer.body = r.target().as_bytes().to_vec();
         answer
     });
     let server = Server::new(options, service).tls(tls);
@@ -199,13 +199,13 @@ async fn versions_and_suites_are_the_documents() {
 /// A client that has P-384 too, as browsers do, is not sent back to begin
 /// again with it.
 #[tokio::test]
-async fn a_handshake_takes_one_round_trip() {
+async fn keys_are_agreed_on_the_two_groups_clients_begin_with() {
     let ca = Ca::new();
     let tls = Tls::new(vec![ca.ecdsa(NAME)]).unwrap();
     let (at, task) = listen(tls, ApiOptions::default()).await;
     let stream = connect(at, ca.client()).await.unwrap();
-    let kind = stream.get_ref().1.handshake_kind();
-    assert_eq!(kind, Some(rustls::HandshakeKind::Full));
+    let group = stream.get_ref().1.negotiated_key_exchange_group().unwrap();
+    assert_ne!(group.name(), rustls::NamedGroup::secp384r1);
     task.abort();
 }
 

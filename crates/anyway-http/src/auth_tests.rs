@@ -404,7 +404,7 @@ async fn where_a_token_may_be() {
     let mut upgrade = request("GET", &in_query, None);
     upgrade.websocket_key = Some("dGhlIHNhbXBsZSBub25jZQ==".into());
     let seen = outcome(&authorizer, upgrade.clone(), &cors).await.unwrap();
-    assert_eq!(seen.target, format!("{SENDER}?a=1"));
+    assert_eq!(seen.target(), format!("{SENDER}?a=1"));
     assert_eq!(seen.access().unwrap().client, "a-controller");
     // Of anything else: not taken.
     let plain = request("GET", &in_query, None);
@@ -429,7 +429,7 @@ async fn where_a_token_may_be() {
         r.authorization = Some(Secret::new(value));
         let got = outcome(&authorizer, r, &cors).await;
         if let Ok(seen) = &got {
-            assert_eq!(seen.authorization, None);
+            assert_eq!(seen.authorization(), None);
         }
         assert_eq!(got.map(drop), want);
     }
@@ -524,7 +524,7 @@ async fn mock(ca: &Ca) -> (String, Arc<Mock>, tokio::task::JoinHandle<()>) {
     let service = Arc::new(move |r: &Request, _: SocketAddr| {
         of.asked.fetch_add(1, Ordering::Relaxed);
         let mut answer = Response::new(200);
-        answer.body = match r.target.as_str() {
+        answer.body = match r.target() {
             "/.well-known/oauth-authorization-server/x-nmos/auth/v1.0" => json!({
                 "issuer": *of.issuer.lock().unwrap(),
                 "jwks_uri": format!("https://localhost:{port}/jwks"),
@@ -618,7 +618,7 @@ async fn a_server_that_asks_for_tokens() {
     let count = asked.clone();
     let service = Arc::new(move |r: &Request, _: SocketAddr| {
         count.fetch_add(1, Ordering::Relaxed);
-        assert!(r.access().is_some() && r.authorization.is_none());
+        assert!(r.access().is_some() && r.authorization().is_none());
         Response::new(200)
     });
     let options = ApiOptions {

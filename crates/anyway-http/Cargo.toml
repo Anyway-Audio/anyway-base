@@ -10,9 +10,6 @@ homepage.workspace = true
 keywords = ["http", "cors", "no-std", "embedded", "audio"]
 categories = ["network-programming", "web-programming::http-server", "no-std"]
 readme = "README.md"
-# Until the owner has made its first publish on crates.io by hand; then
-# this line goes, and the publish workflow takes over.
-publish = false
 
 # How settled the API is (README.md, "Versions and stability").
 [package.metadata.anyway]
@@ -23,6 +20,7 @@ semver-features = ["tokio", "tls", "self-signed", "auth"]
 # Reads the request head. MIT OR Apache-2.0. Builds with no standard
 # library.
 httparse = { version = "1.10.1", default-features = false }
+# "rt" for the tasks of api::serve (one for each connection).
 tokio = { version = "1.44", default-features = false, features = ["io-util", "net", "rt", "time"], optional = true }
 # TLS (feature tls), with ring, the one cryptography library here: the
 # same two, with the same features, as Anyway Control's secure transport.

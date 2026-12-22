@@ -2374,3 +2374,31 @@ async fn a_file_and_an_upgraded_stream_are_written_in_pieces() {
     assert_eq!(upgraded.inner.taken, 1 << 20);
     assert_eq!(upgraded.inner.largest, MAX_WRITE_BYTES);
 }
+
+/// A page listener whose host said nothing of its reach (the default is
+/// the LAN's) and bound loopback: a page behind a hostile `.local` name
+/// is neither served nor upgraded.
+#[tokio::test]
+async fn a_loopback_connection_is_narrow_on_a_page_listener_left_at_its_default() {
+    let o = options();
+    assert_eq!(o.reach, Reach::Lan);
+    let (addr, mut upgrades, task) = listen(o).await;
+    for host in ["evil.local", "evil.local:65080", "10.0.0.7"] {
+        let mut c = TcpStream::connect(addr).await.unwrap();
+        let head = String::from_utf8(upgrade("/", "")).unwrap();
+        let head = head.replacen("Host: 127.0.0.1:65080", &format!("Host: {host}"), 1);
+        assert!(head.contains(host), "the helper's Host line changed");
+        c.write_all(head.as_bytes()).await.unwrap();
+        let got = timeout(Duration::from_secs(2), rest(c))
+            .await
+            .expect("an upgrade behind a hostile name was handed over");
+        assert_eq!(parse_answer(&got).status, 403, "upgrade, {host}");
+        let mut c = TcpStream::connect(addr).await.unwrap();
+        c.write_all(format!("GET / HTTP/1.1\r\nHost: {host}\r\n\r\n").as_bytes())
+            .await
+            .unwrap();
+        assert_eq!(parse_answer(&rest(c).await).status, 403, "file, {host}");
+    }
+    assert!(upgrades.try_recv().is_err());
+    task.abort();
+}

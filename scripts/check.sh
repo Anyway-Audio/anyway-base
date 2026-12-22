@@ -46,7 +46,8 @@ step "Tests"
 cargo test --workspace -- "${skips[@]}"
 cargo test -p anyway-conformance --features statement
 cargo test -p anyway-http --all-features
-# Each feature by itself: the dev-dependencies turn on more than it asks for.
+# As a dependant builds it: each feature alone, and none of what the
+# tests turn on in tokio.
 for feature in tokio tls self-signed auth; do
   cargo build -p anyway-http --features "$feature"
 done

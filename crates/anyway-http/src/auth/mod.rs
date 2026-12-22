@@ -285,11 +285,11 @@ impl Authorizer {
         let decided = self
             .decide(&request, cors, time, &mut token, &mut verified)
             .await;
-        let path = request.target.split('?').next().unwrap_or("");
+        let path = request.target().split('?').next().unwrap_or("");
         (self.log)(&Audit {
             time,
             peer,
-            method: &request.method,
+            method: request.method(),
             path,
             refused: decided.as_ref().err().copied(),
             claims: token.as_ref().map(Unverified::claimed),
@@ -309,21 +309,21 @@ impl Authorizer {
         token: &mut Option<Unverified>,
         verified: &mut bool,
     ) -> Result<Option<Access>, Reason> {
-        let (path, query) = match request.target.split_once('?') {
+        let (path, query) = match request.target().split_once('?') {
             Some((path, query)) => (path, query),
-            None => (request.target.as_str(), ""),
+            None => (request.target(), ""),
         };
         if !is_plain(path) {
             return Err(Reason::Path);
         }
-        let need = self.need(&request.method, path);
+        let need = self.need(request.method(), path);
         if matches!(need, Need::Nothing) {
             return Ok(None);
         }
-        let listed = |o: &String| cors.allows(o, "GET").is_some();
-        if request.method == "OPTIONS"
-            && request.authorization.is_none()
-            && request.origin.as_ref().is_some_and(listed)
+        let listed = |o: &str| cors.allows(o, "GET").is_some();
+        if request.method() == "OPTIONS"
+            && request.authorization().is_none()
+            && request.origin().is_some_and(listed)
         {
             return Ok(None);
         }
@@ -398,8 +398,8 @@ fn denied(why: Reason, request: &Request, cors: &Cors) -> Denied {
         headers.push(("Retry-After", RETRY_AFTER.as_secs().to_string()));
     }
     // So that a page that may use the API can read why it was refused.
-    if let Some(origin) = &request.origin
-        && let Some(allowed) = cors.allows(origin, &request.method)
+    if let Some(origin) = request.origin()
+        && let Some(allowed) = cors.allows(origin, request.method())
     {
         headers.push(("Access-Control-Allow-Origin", allowed));
         headers.push(("Access-Control-Expose-Headers", "WWW-Authenticate".into()));
@@ -418,10 +418,10 @@ fn credentials(request: &Request, query: &str) -> Result<String, Reason> {
         .split('&')
         .filter(|p| crate::head::is_token_parameter(p));
     let from_query = in_query.next();
-    if in_query.next().is_some() || (from_query.is_some() && request.authorization.is_some()) {
+    if in_query.next().is_some() || (from_query.is_some() && request.authorization().is_some()) {
         return Err(Reason::TwoTokens);
     }
-    if let Some(header) = &request.authorization {
+    if let Some(header) = request.authorization() {
         let (scheme, token) = header.expose().split_once(' ').ok_or(Reason::NoToken)?;
         if !scheme.eq_ignore_ascii_case("Bearer") {
             return Err(Reason::NoToken);
@@ -431,7 +431,7 @@ fn credentials(request: &Request, query: &str) -> Result<String, Reason> {
     // In a URL a token ends in histories and logs: only where a browser
     // has no other way (IS-10, "Operation with WebSocket").
     match from_query.and_then(|p| p.split_once('=')) {
-        Some((_, token)) if request.websocket_key.is_some() => Ok(token.to_string()),
+        Some((_, token)) if request.websocket_key().is_some() => Ok(token.to_string()),
         _ => Err(Reason::NoToken),
     }
 }

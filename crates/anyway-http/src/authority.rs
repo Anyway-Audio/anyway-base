@@ -98,6 +98,19 @@ pub fn host_allowed(text: &str, by: &HostRule<'_>) -> bool {
         listed,
         local: connected_to,
     } = *by;
+    // Who the listener is for is decided for each connection: one that
+    // came in on a loopback address is for this computer, whatever the
+    // listener was told. A wildcard bind is reached on 127.0.0.1 too,
+    // and a program may forget to say that its page is local; a hostile
+    // `.local` name must find neither.
+    let on_loopback = match connected_to {
+        Some(IpAddr::V4(local)) => local.is_loopback(),
+        Some(IpAddr::V6(local)) => {
+            local.is_loopback() || local.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback())
+        }
+        None => false,
+    };
+    let reach = if on_loopback { Reach::Narrow } else { reach };
     let own = match (&a.host, connected_to) {
         (Key::V4(ip), Some(IpAddr::V4(local))) => *ip == local,
         (Key::V4(ip), Some(IpAddr::V6(local))) => local.to_ipv4_mapped() == Some(*ip),
@@ -495,5 +508,33 @@ mod tests {
         let narrow = HostRule::narrow(&none).at(ip("100.64.0.1"));
         assert!(!host_allowed("device.local", &narrow));
         assert!(!host_allowed("10.0.0.7", &narrow));
+    }
+
+    /// Decided for each connection, whatever the listener was told: one
+    /// that came in on a loopback address is for this computer, and gets
+    /// the narrow rule. A wildcard bind is reached on 127.0.0.1 too, and
+    /// a host of this crate may forget to say that its page is local.
+    #[test]
+    fn a_connection_that_came_in_on_loopback_is_narrow_whatever_the_rule_says() {
+        let listed = [String::from("studio.example")];
+        for local in ["127.0.0.1", "127.8.9.10", "::1", "::ffff:127.0.0.1"] {
+            let rule = HostRule::lan(&listed).at(local.parse().unwrap());
+            for refused in [
+                "evil.local",
+                "device.local:9100",
+                "10.0.0.7",
+                "192.168.1.20:80",
+            ] {
+                assert!(!host_allowed(refused, &rule), "{refused} at {local}");
+            }
+            for served in ["localhost", "127.0.0.1:9100", "[::1]", "studio.example"] {
+                assert!(host_allowed(served, &rule), "{served} at {local}");
+            }
+        }
+        // A connection that came in on a LAN address keeps the LAN rule.
+        let rule = HostRule::lan(&listed).at("192.168.1.20".parse().unwrap());
+        assert!(host_allowed("device.local", &rule));
+        // And one whose address is not known keeps what it was told.
+        assert!(host_allowed("device.local", &HostRule::lan(&listed)));
     }
 }

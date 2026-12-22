@@ -24,10 +24,10 @@ use anyway_http::tls::{Hsts, Identity, Tls, meets_the_mandatory_suite};
 type Failure = Box<dyn std::error::Error>;
 
 fn answer(request: &Request, _: SocketAddr) -> Response {
-    if request.method != "GET" && request.method != "HEAD" {
+    if request.method() != "GET" && request.method() != "HEAD" {
         return Response::error(405);
     }
-    let mut answer = match request.target.trim_end_matches('/') {
+    let mut answer = match request.target().trim_end_matches('/') {
         "" => Response::new(200),
         _ => return Response::error(404),
     };
@@ -35,7 +35,7 @@ fn answer(request: &Request, _: SocketAddr) -> Response {
         .headers
         .push(("Content-Type", "application/json".into()));
     answer.body = b"[\"x-nmos/\"]".to_vec();
-    answer.send_body = request.method != "HEAD";
+    answer.send_body = request.method() != "HEAD";
     answer
 }
 

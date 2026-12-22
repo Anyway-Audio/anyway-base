@@ -33,9 +33,11 @@
 //! another way; this is the way that forgets none of them. [`Server`] is
 //! the same with more to say: TLS, and access tokens.
 //!
-//! **Who the listener is for** is worked out, not asked: a listener
-//! bound to a loopback address, or whose peer filter leaves out the
-//! local subnets, is [`Reach::Narrow`] (it takes `localhost`, loopback
+//! **Who a connection is for** is worked out, not asked, and for each
+//! connection: one that came in on a loopback address (a listener bound
+//! to loopback, or a wildcard listener reached on 127.0.0.1), and every
+//! connection of a listener whose peer filter leaves out the local
+//! subnets, is [`Reach::Narrow`] (it takes `localhost`, loopback
 //! literals and the listed hosts, and no `.local` name); any other is
 //! [`Reach::Lan`].
 
@@ -266,8 +268,10 @@ impl<S: Service> Server<S> {
     /// ends with it.
     pub async fn serve(self, listener: TcpListener) {
         let mut ctx = self.ctx;
-        let narrow = listener.local_addr().is_ok_and(|a| a.ip().is_loopback())
-            || !ctx.options.peers.local_subnets;
+        // For named peers: narrow. A connection that comes in on a loopback
+        // address is narrow whatever is said here (`host_allowed` decides
+        // that for each connection, from its local address).
+        let narrow = !ctx.options.peers.local_subnets;
         ctx.reach = if narrow { Reach::Narrow } else { Reach::Lan };
         #[cfg(feature = "tls")]
         let handshakes = Arc::new(Mutex::new(Handshakes::default()));
@@ -480,7 +484,7 @@ async fn requests<S: Service>(
                 }
             },
         };
-        if request.websocket_key.is_some() {
+        if request.websocket_key().is_some() {
             return Some((request, carry));
         }
         let answer = ctx.service.answer(&request, peer);

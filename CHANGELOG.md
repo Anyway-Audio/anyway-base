@@ -12,15 +12,48 @@ repository and are in
 
 ## Unreleased
 
+- **Breaking** `anyway-http`: an upgrade is handed over on a `conn::Conn`,
+  which may be under TLS, where it was a `TcpStream`: in `api::Upgrade`
+  (`Pieces<Conn>`) and `page::Upgraded`. `UncheckedRequest` has a new
+  field, `authorization`; its `Debug` shows neither that nor an
+  `access_token` in the target. Two `Authorization` headers are 400.
+- `anyway-http`: HTTPS as AMWA BCP-003-01 asks (feature `tls`:
+  `api::Server::tls`, `page::Pool::with_tls`), certificates changed with
+  no restart (`Tls::replace`), and a device's own certificate (feature
+  `self-signed`). A connection holds no seat before its handshake is
+  done. Off by default.
+- `anyway-http`: access tokens, the resource server's side of AMWA IS-10
+  (feature `auth`: `auth::Authorizer`, `api::Server::tls_and_tokens`).
+  Over HTTPS only. Off by default.
+
+## 0.1.0-beta.10
+
+Eight crates. Two are new: `anyway-http` and `anyway-trust`.
+`anyway-dns`, `anyway-stream-proto` and `anyway-ptp-servo` are as they
+were in 0.1.0-beta.9, under the new number.
+
+Moving from 0.1.0-beta.9:
+
+- `anyway-conformance` has a new departure, `aes67.late-burst`. A
+  product that takes this version must carry the row out (turn it off
+  under strict) or show it as residual. Until it does one of them its
+  own check of unknown rows fails, on purpose: Anyway Stream's test
+  `a_row_this_program_does_not_know_is_residual` does.
+- Nothing else needs a change: no API of 0.1.0-beta.9 breaks.
+  `anyway-clock-discipline` and `anyway-link-core` have additions and a
+  fix each.
+- `anyway-http` and `anyway-trust` have no earlier release to move from.
+
+### `anyway-conformance`
+
 - `anyway-conformance`: a new departure, `aes67.late-burst` (AES67-2023
   7.5; Stream and Route, on by default, off under strict). A sender woken
   late sends every packet that is due, up to 100 ms late; the clause's
   limit is 17 packet times, or 17 ms if less. A product that takes this
   version must carry the row out, or show it as residual.
-- `anyway-link-core`: a link's delay no longer begins to grow for a round
-  trip that was long for a moment. The rule is that too little of the delay
-  was left for ten seconds, and the round trip was judged only as it was at
-  the end of them.
+
+### `anyway-clock-discipline`
+
 - `anyway-clock-discipline`: `SysStatus::estimated_error_ns` is how far
   off the clock is estimated to be, to be said beside "locked" (none
   with the PI servo, which has no model of its error); with
@@ -33,10 +66,17 @@ repository and are in
   `linux::SystemClock::set_errors` tells the kernel how good the clock
   is, or that it has no time.
 
+### `anyway-link-core`
+
+- `anyway-link-core`: a link's delay no longer begins to grow for a round
+  trip that was long for a moment. The rule is that too little of the delay
+  was left for ten seconds, and the round trip was judged only as it was at
+  the end of them.
+
 ### `anyway-http` (new)
 
-- New crate `anyway-http` (settling, not on crates.io until its first
-  publish by hand): HTTP/1.1 for a device on a LAN, serving only. It is
+- New crate `anyway-http` (settling; a new name, so the owner publishes
+  its first version by hand: RELEASING.md, "A new crate"): HTTP/1.1 for a device on a LAN, serving only. It is
   the listener parts of two crates of Anyway Control made one: the page
   listener of `anyway-control-net` (`web.rs`) and the API listener of
   `anyway-control-nmos-net` with the guard of `anyway-control-nmos`.
@@ -90,22 +130,34 @@ repository and are in
   400. Every accepted stream is written at most 64 KiB at a time
   (`io::Pieces`). A control character above 0x7f in a request target is
   refused (found by the fuzzer).
+- `anyway-http`, second round: a connection that came in on a loopback
+  address gets the narrow `Host` rule whatever its listener was told (a
+  page listener left at its default, a wildcard bind reached on
+  127.0.0.1). `guard::Request` no longer derefs to `UncheckedRequest`;
+  it has methods, and `read_only()` says that its page may read and not
+  write, for what a service takes on a WebSocket. The `tokio`
+  feature turns on tokio's `rt`, which `api::serve` needs: with that
+  feature alone the crate did not build outside this workspace.
 
-- **Breaking** `anyway-http`: an upgrade is handed over on a `conn::Conn`,
-  which may be under TLS, where it was a `TcpStream`: in `api::Upgrade`
-  (`Pieces<Conn>`) and `page::Upgraded`. `UncheckedRequest` has a new
-  field, `authorization`; its `Debug` shows neither that nor an
-  `access_token` in the target. Two `Authorization` headers are 400.
-- `anyway-http`: HTTPS as AMWA BCP-003-01 asks (feature `tls`:
-  `api::Server::tls`, `page::Pool::with_tls`), certificates changed with
-  no restart (`Tls::replace`), and a device's own certificate (feature
-  `self-signed`). A connection holds no seat before its handshake is
-  done. Off by default.
-- `anyway-http`: access tokens, the resource server's side of AMWA IS-10
-  (feature `auth`: `auth::Authorizer`, `api::Server::tls_and_tokens`).
-  Over HTTPS only. Off by default.
-- `anyway-http`: the feature `tokio` builds by itself (it lacked tokio's
-  `rt`).
+### `anyway-trust` (new)
+
+- **New crate `anyway-trust`** (settling), from Anyway Control before its
+  first release: a device's identity key, pairing by six digits and by a
+  pasted line, the store of approved peers, removal, and changing a key
+  without pairing again; `no_std` with `alloc`, no I/O. The design is
+  `docs/design/pairing.md`. Against the crate as it was in Anyway Control,
+  the roles, the mode and the device lock are gone from it: `PeerBook<T,
+  S>` takes them as the host's own types (`Use::Control(T)`, `settings:
+  S`), and the file has them under `settings`. The store does not rely on
+  those types being strict: what they would not write back as it was is not
+  known, and what would not read back is refused (`BookError::HostPart`;
+  `to_json` gives a `Result`). A chain of key changes that comes to a key
+  twice is refused; it damaged the store.
+  What is read as a host's type is checked on every read (written again
+  and compared, with no field twice), so a loose type of the host's
+  cannot let more through than the file says; and `to_json` can refuse.
+  A new name: the owner publishes its first version by hand
+  (RELEASING.md, "A new crate").
 
 ## 0.1.0-beta.9
 
