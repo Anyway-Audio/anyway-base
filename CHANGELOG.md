@@ -12,6 +12,30 @@ repository and are in
 
 ## Unreleased
 
+## 0.1.0-beta.9
+
+Six crates: `anyway-dns`, `anyway-stream-proto` and `anyway-ptp-servo`,
+and three new ones, `anyway-conformance`, `anyway-clock-discipline` and
+`anyway-link-core`.
+
+Moving from 0.1.0-beta.8:
+
+- `anyway-dns` and `anyway-stream-proto` (frozen): nothing to change in
+  code that builds today. Three behaviours differ. `Responder::register`
+  and `Txt::push` now refuse names and keys the RFCs forbid, where they
+  took them before, so handle the error if such input can reach them. A
+  description with no `a=ptime` at 44.1 kHz or 88.2 kHz is read as 48 or
+  96 frames a packet, not 44 or 88. With the `std` feature, `anyway-dns`
+  brings `socket2` 0.6 and, on Windows, `windows-sys` 0.101.
+- `anyway-ptp-servo` (settling) has three breaks, each marked below. Add
+  a `_` arm to any `match` on `ServoKind`, `ServoState`, `StampSource`,
+  `replay::Program`, `sim::Mode`, `sim::Pdv` or `sim::Event`. End any
+  `KalmanConfig { .. }` literal with `..KalmanConfig::default()`. A
+  crate with that `_` arm should require `anyway-ptp-servo` as
+  `"0.1.0-beta.9"`: against 0.1.0-beta.8 the arm is an unreachable
+  pattern.
+- The three new crates have no earlier release to move from.
+
 ### `anyway-dns`
 
 - `anyway-dns`: a reply to a legacy query (a resolver not on port 5353)
@@ -50,6 +74,13 @@ repository and are in
   `sim::Pdv` and `sim::Event` are `#[non_exhaustive]`: a `match` on any
   of them outside the crate needs a `_` arm. Each of them is expected to
   grow, and a new variant is then no break.
+- `anyway-ptp-servo`: `Servo::set_measurement_std` (does nothing by
+  default), `KalmanConfig::unknown_noise` (off by default) and
+  `KalmanConfig::ntp()`, whose documentation says which false servers no
+  servo can see through. PTP's settings behave as they did.
+- **Breaking** (`anyway-ptp-servo`, settling): `KalmanConfig` has the
+  new field `unknown_noise`, so a `KalmanConfig` literal without
+  `..KalmanConfig::default()` no longer builds.
 
 ### `anyway-conformance` (new)
 
@@ -97,7 +128,7 @@ repository and are in
   reading near a leap second for a reference on UTC as it does for one
   on TAI; `SysConfig`, `SysStatus`, `SysState`, `sys::Method`,
   `OffsetSource`, `Action` and `Tuning` are `#[non_exhaustive]`; no type
-  of `libc` is in the API. `publish = false` until its first publish.
+  of `libc` is in the API.
   Its `steerers` module, from Anyway Stream's `phc_tools::linux`, finds
   another program that already steers the clock. Since Anyway Stream's:
   it says so when it runs in a container, which sees its own processes
@@ -115,14 +146,7 @@ repository and are in
   changes later and for a first figure that was wrong. "Locked" allows
   for the noise, up to 5 ms off and no more
   (`SysConfig::locked_within_max_ns`).
-- `anyway-ptp-servo`: `Servo::set_measurement_std` (does nothing by
-  default), `KalmanConfig::unknown_noise` (off by default) and
-  `KalmanConfig::ntp()`, whose documentation says which false servers no
-  servo can see through. PTP's settings behave as they did.
-  **Breaking**: a `KalmanConfig` literal without
-  `..KalmanConfig::default()` no longer builds.
-- `anyway-clock-discipline`: published from this release
-  (`publish = false` is gone). `make_servo_tuned` panics for a
+- `anyway-clock-discipline`: `make_servo_tuned` panics for a
   `ServoKind` it does not know, now that the enum can grow, and never
   makes another servo in its place.
 
