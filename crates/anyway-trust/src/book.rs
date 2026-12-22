@@ -5,11 +5,13 @@
 //! file format it is kept in.
 
 use crate::key::Fingerprint;
-use crate::rotation::{MAX_CHAIN, Rotation, RotationError};
+use crate::rotation::{MAX_CHAIN, RotationError, links};
+use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde_json::value::{RawValue, to_raw_value};
 
 /// The most peers one device approves.
 pub const MAX_PEERS: usize = 64;
@@ -25,6 +27,7 @@ const VERSION: u32 = 1;
 /// What an approved controller may do.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
+#[non_exhaustive]
 pub enum Role {
     /// Reads.
     Viewer,
@@ -38,6 +41,7 @@ pub enum Role {
 /// has no say over the controls.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase", tag = "for", deny_unknown_fields)]
+#[non_exhaustive]
 pub enum Use {
     /// It controls this device, with a role.
     Control {
@@ -48,11 +52,16 @@ pub enum Use {
     Device {},
     /// It is the other end of an audio link.
     Link {},
+    /// Something this version does not know, written by a newer one: it
+    /// gives nothing. Kept as it was written, for the newer one.
+    #[serde(skip)]
+    Unknown {},
 }
 
 /// Who may change a device.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
+#[non_exhaustive]
 pub enum Mode {
     /// Everyone who can reach it, as before secure control.
     #[default]
@@ -63,22 +72,79 @@ pub enum Mode {
     SecureStrict,
 }
 
+/// Who made a change: to show and to log, never to decide by. A peer's name
+/// is its own claim, so who it is stands beside it, never in the text: a
+/// controller that calls itself "this computer" is still a
+/// [`By::Peer`].
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case", tag = "as")]
+#[non_exhaustive]
+pub enum By {
+    /// The device's own machine: its program, or a session from it.
+    ThisMachine,
+    /// An approved peer.
+    Peer {
+        /// Its name, as it was then.
+        name: String,
+        /// Its key then.
+        #[serde(with = "hex")]
+        key: Fingerprint,
+    },
+    /// Anyone else, as the host or the network names them.
+    Other {
+        /// An address, or the host's name for it.
+        name: String,
+    },
+    /// Written by a newer version.
+    #[serde(other)]
+    Unknown,
+}
+
+impl By {
+    fn sound(&self) -> bool {
+        match self {
+            By::Peer { name, .. } | By::Other { name } => crate::name_ok(name),
+            By::ThisMachine | By::Unknown => true,
+        }
+    }
+}
+
+/// For people: a peer's name always has its key beside it, and nothing else
+/// has one.
+impl fmt::Display for By {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            By::ThisMachine => f.write_str("this computer"),
+            By::Peer { name, key } => write!(f, "\"{name}\" ({})", key.short()),
+            By::Other { name } => write!(f, "\"{name}\""),
+            By::Unknown => f.write_str("unknown"),
+        }
+    }
+}
+
 /// A device lock: operators change nothing until an admin takes it off.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[non_exhaustive]
 pub struct DeviceLock {
     /// Who set it, to show.
-    pub by: String,
+    pub by: By,
     /// When, in seconds since 1970 by this device's clock, to show only.
     pub at: u64,
 }
 
+impl DeviceLock {
+    /// A lock set by `by`, at `at`.
+    pub fn new(by: By, at: u64) -> DeviceLock {
+        DeviceLock { by, at }
+    }
+}
+
 /// One approved peer.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Peer {
     /// Its key now.
-    #[serde(with = "hex")]
     pub key: Fingerprint,
     /// Its name.
     pub name: String,
@@ -88,15 +154,91 @@ pub struct Peer {
     /// to show, never to decide.
     pub added: u64,
     /// Who approved it, to show.
-    pub added_by: String,
+    pub added_by: By,
     /// The keys it had before, oldest first.
-    #[serde(default, skip_serializing_if = "Vec::is_empty", with = "hex_list")]
     pub was: Vec<Fingerprint>,
+    /// For [`Use::Unknown`], the use as it was written.
+    raw: Option<String>,
+}
+
+impl Peer {
+    /// A peer newly approved: see the fields.
+    pub fn new(
+        key: Fingerprint,
+        name: impl Into<String>,
+        r#use: Use,
+        added: u64,
+        added_by: By,
+    ) -> Peer {
+        Peer {
+            key,
+            name: name.into(),
+            r#use,
+            added,
+            added_by,
+            was: Vec::new(),
+            raw: None,
+        }
+    }
+}
+
+/// A peer as written. What it is approved for is read apart from the rest:
+/// one that this version does not know, or not in every detail, gives that
+/// peer nothing and leaves the others as they are.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PeerEntry {
+    #[serde(with = "hex")]
+    key: Fingerprint,
+    name: String,
+    r#use: Box<RawValue>,
+    added: u64,
+    added_by: By,
+    #[serde(default, skip_serializing_if = "Vec::is_empty", with = "hex_list")]
+    was: Vec<Fingerprint>,
+}
+
+impl From<PeerEntry> for Peer {
+    fn from(e: PeerEntry) -> Peer {
+        let text = e.r#use.get();
+        let (r#use, raw) = match serde_json::from_str(text) {
+            Ok(known) => (known, None),
+            Err(_) => (Use::Unknown {}, Some(String::from(text))),
+        };
+        Peer {
+            key: e.key,
+            name: e.name,
+            r#use,
+            added: e.added,
+            added_by: e.added_by,
+            was: e.was,
+            raw,
+        }
+    }
+}
+
+impl From<&Peer> for PeerEntry {
+    fn from(p: &Peer) -> PeerEntry {
+        let r#use = match &p.raw {
+            Some(text) => RawValue::from_string(text.clone()),
+            None => to_raw_value(&p.r#use),
+        };
+        PeerEntry {
+            key: p.key,
+            name: p.name.clone(),
+            // Text that was read as JSON, or a plain enum.
+            r#use: r#use.expect("a use has a JSON form"),
+            added: p.added,
+            added_by: p.added_by.clone(),
+            was: p.was.clone(),
+        }
+    }
 }
 
 /// A removed key, remembered so that an admin sees it when it asks again.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[non_exhaustive]
 pub struct Removed {
     /// The key.
     #[serde(with = "hex")]
@@ -157,7 +299,7 @@ struct File {
     mode: Mode,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     lock: Option<DeviceLock>,
-    peers: Vec<Peer>,
+    peers: Vec<PeerEntry>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     removed: Vec<Removed>,
 }
@@ -215,8 +357,11 @@ impl PeerBook {
     /// takes the new name and role; a removed one is no longer remembered
     /// as removed.
     pub fn approve(&mut self, peer: Peer) -> Result<(), BookError> {
-        if !crate::name_ok(&peer.name) || !crate::name_ok(&peer.added_by) {
+        if !crate::name_ok(&peer.name) || !peer.added_by.sound() {
             return Err(BookError::BadName);
+        }
+        if peer.r#use == (Use::Unknown {}) {
+            return Err(BookError::Taken);
         }
         let held = self
             .peers
@@ -238,6 +383,7 @@ impl PeerBook {
                 self.removed.retain(|r| r.key != peer.key);
                 self.peers.push(Peer {
                     was: Vec::new(),
+                    raw: None,
                     ..peer
                 });
             }
@@ -274,30 +420,28 @@ impl PeerBook {
         Some(peer)
     }
 
-    /// Follows a peer's key changes, shown in a session in which the other
-    /// end proved the key `session`: the chain must end there. The old key
-    /// is a stranger's from then on. The peer's key after it. Already
-    /// followed: no change.
-    pub fn rotate(
-        &mut self,
-        session: &Fingerprint,
-        chain: &[Rotation],
-    ) -> Result<(), RotationError> {
-        if chain.is_empty() || chain.len() > MAX_CHAIN {
-            return Err(RotationError::Chain);
-        }
-        if chain.windows(2).any(|w| w[0].new_key() != w[1].old()) {
-            return Err(RotationError::Chain);
-        }
-        if chain.last().map(Rotation::new_key) != Some(*session) {
+    /// Follows a peer's key changes (a chain of [`crate::Rotation`]s, oldest
+    /// first, end to end), shown in a session in which the other end proved
+    /// the key `session`: the chain must end there, and somewhere in it
+    /// start at a peer's key. The old key is a stranger's from then on.
+    /// Already followed: no change.
+    ///
+    /// Anyone may show one, so no signature is looked at until the chain is
+    /// known to lead from an approved key to this session's, and then only
+    /// from there on, up to the first that is wrong.
+    pub fn rotate(&mut self, session: &Fingerprint, chain: &[u8]) -> Result<(), RotationError> {
+        let links = links(chain)?;
+        let old: Vec<Fingerprint> = links.iter().map(|l| l.old()).collect();
+        if links.last().map(|l| l.new_key()) != Some(*session) {
             return Err(RotationError::NotTheSession);
         }
-        let held = |k: &Fingerprint| self.peers.iter().position(|p| p.key == *k);
-        if held(session).is_some() {
+        // One approved for something unknown is not moved: what a move
+        // would mean for it is unknown too.
+        let known = |p: &Peer| p.r#use != Use::Unknown {};
+        let held = |k: &Fingerprint| self.peers.iter().position(|p| p.key == *k && known(p));
+        if let Some(p) = self.get(session) {
             // Its own already, or another peer's: only the first is fine.
-            let own = self
-                .get(session)
-                .is_some_and(|p| chain.iter().any(|r| p.was.contains(&r.old())));
+            let own = old.iter().any(|k| p.was.contains(k));
             return if own {
                 Ok(())
             } else {
@@ -305,23 +449,23 @@ impl PeerBook {
             };
         }
         // The latest link that starts at a peer's key.
-        let (from, i) = chain
+        let (from, i) = old
             .iter()
             .enumerate()
             .rev()
-            .find_map(|(n, r)| Some((n, held(&r.old())?)))
+            .find_map(|(n, k)| Some((n, held(k)?)))
             .ok_or(RotationError::Unknown)?;
-        let followed = &chain[from..];
         let used = |k: &Fingerprint| {
             self.removed_at(k).is_some() || self.peers.iter().any(|p| p.was.contains(k))
         };
-        if followed.iter().any(|r| used(&r.new_key())) {
+        if links[from..].iter().any(|l| used(&l.new_key())) {
             return Err(RotationError::Taken);
         }
-        let peer = &mut self.peers[i];
-        for r in followed {
-            peer.was.push(r.old());
+        for link in &links[from..] {
+            link.verify()?;
         }
+        let peer = &mut self.peers[i];
+        peer.was.extend_from_slice(&old[from..]);
         let over = peer.was.len().saturating_sub(MAX_CHAIN);
         peer.was.drain(..over);
         peer.key = *session;
@@ -334,7 +478,7 @@ impl PeerBook {
             anyway_trust: VERSION,
             mode: self.mode,
             lock: self.lock.clone(),
-            peers: self.peers.clone(),
+            peers: self.peers.iter().map(PeerEntry::from).collect(),
             removed: self.removed.clone(),
         };
         let mut s = serde_json::to_string_pretty(&file).expect("plain data has a JSON form");
@@ -342,8 +486,12 @@ impl PeerBook {
         s
     }
 
-    /// Reads the file, strictly: an unknown field, an unknown role, a key
-    /// twice or a list too long is [`BookError::Damaged`], never skipped.
+    /// Reads the file, strictly: an unknown field, a key twice or a list too
+    /// long is [`BookError::Damaged`], never skipped. One exception, so that
+    /// going back to an older version costs one peer and not all: what a
+    /// peer is approved for, when this version does not know it in every
+    /// detail (a new use, a new role, a new condition), is
+    /// [`Use::Unknown`], which gives that peer nothing.
     pub fn from_json(bytes: &[u8]) -> Result<PeerBook, BookError> {
         if bytes.len() > MAX_BOOK_BYTES {
             return Err(BookError::Damaged);
@@ -358,7 +506,7 @@ impl PeerBook {
         let book = PeerBook {
             mode: file.mode,
             lock: file.lock,
-            peers: file.peers,
+            peers: file.peers.into_iter().map(Peer::from).collect(),
             removed: file.removed,
         };
         if book.sound() {
@@ -372,9 +520,8 @@ impl PeerBook {
         let names = self
             .peers
             .iter()
-            .flat_map(|p| [&p.name, &p.added_by])
-            .chain(self.lock.iter().map(|l| &l.by))
-            .all(|n| crate::name_ok(n));
+            .all(|p| crate::name_ok(&p.name) && p.added_by.sound())
+            && self.lock.iter().all(|l| l.by.sound());
         let mut keys: Vec<&Fingerprint> = self
             .peers
             .iter()

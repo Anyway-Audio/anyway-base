@@ -37,7 +37,22 @@ impl core::error::Error for KeyError {}
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Fingerprint(pub [u8; 32]);
 
+/// A P-256 SubjectPublicKeyInfo up to its point (RFC 5480), which follows
+/// uncompressed, 65 bytes.
+const SPKI_HEAD: [u8; 26] = [
+    0x30, 0x59, 0x30, 0x13, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01, 0x06, 0x08, 0x2a,
+    0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07, 0x03, 0x42, 0x00,
+];
+
 impl Fingerprint {
+    /// The fingerprint a key with this uncompressed point has. Two hashes'
+    /// work and no curve arithmetic: whether it is a point at all is not
+    /// looked at.
+    pub(crate) fn of_point(point: &[u8; 65]) -> Fingerprint {
+        let hash = Sha256::new().chain_update(SPKI_HEAD).chain_update(point);
+        Fingerprint(hash.finalize().into())
+    }
+
     /// The first 16 hex digits in four groups, for people:
     /// `1a2b 3c4d 5e6f 7081`. To recognise a device in a list, never to
     /// decide trust.

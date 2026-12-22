@@ -2,19 +2,22 @@
   "anyway_trust": 1,
   "mode": "secure",
   "lock": {
-    "by": "FOH",
+    "by": {
+      "as": "peer",
+      "name": "FOH",
+      "key": "40f5ccec4350fd377f2d52ac92cac8cd175a3cef278890c33803812304b5a3e1"
+    },
     "at": 3
   },
   "peers": [
     {
       "key": "40f5ccec4350fd377f2d52ac92cac8cd175a3cef278890c33803812304b5a3e1",
       "name": "FOH",
-      "use": {
-        "for": "control",
-        "role": "admin"
-      },
+      "use": {"for":"control","role":"admin"},
       "added": 1,
-      "added_by": "me",
+      "added_by": {
+        "as": "this-machine"
+      },
       "was": [
         "8bd006f9f5e9e8c61301e62dbce66ed7d11a28eacc64ce2428819c763e89ce15",
         "ce97ec20d43661a19b215cb2e376a698d0b4aa2aa5b4c7854e916bd05082fcee"
@@ -23,11 +26,11 @@
     {
       "key": "0202020202020202020202020202020202020202020202020202020202020202",
       "name": "FOH",
-      "use": {
-        "for": "device"
-      },
+      "use": {"for":"device"},
       "added": 1,
-      "added_by": "me"
+      "added_by": {
+        "as": "this-machine"
+      }
     }
   ],
   "removed": [

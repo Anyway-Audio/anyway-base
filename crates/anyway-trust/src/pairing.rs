@@ -19,6 +19,7 @@
 //! cannot search for a pair that agrees: each try is one draw in a million.
 //! The number of tries is held down by the limits of [`Approver`].
 
+use crate::book::{By, Peer, Role, Use};
 use crate::hash::{hash, mac, mac_ok};
 use crate::invite::{Address, Invite};
 use crate::key::Fingerprint;
@@ -40,6 +41,8 @@ pub const MAX_PENDING: usize = 4;
 /// Wrong codes typed in a row before every request is dropped and pairing
 /// pauses.
 pub const MAX_WRONG_CODES: u32 = 3;
+/// A wrong code this long after the one before it starts the count anew.
+pub const WRONG_CODE_MEMORY_MS: u64 = 600_000;
 /// How long pairing pauses then.
 pub const WRONG_CODE_PAUSE_MS: u64 = 60_000;
 /// Requests taken from strangers (no pairing line) in one burst. With one
@@ -285,6 +288,7 @@ pub enum Outcome {
 /// The last message, approver to requester: the outcome and the device's
 /// name.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Decision {
     /// How the request stands.
     pub outcome: Outcome,
@@ -293,6 +297,14 @@ pub struct Decision {
 }
 
 impl Decision {
+    /// `outcome`, said by the device called `name`.
+    pub fn new(outcome: Outcome, name: impl Into<String>) -> Decision {
+        Decision {
+            outcome,
+            name: name.into(),
+        }
+    }
+
     /// The bytes to send. A name that may not be stored is sent as
     /// `Device`.
     pub fn encode(&self) -> Vec<u8> {
@@ -417,6 +429,7 @@ struct Open {
 /// A request waiting for its digits, to show to an admin. It never carries
 /// the digits: the admin reads them off the other device.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Request {
     /// Its number.
     pub id: RequestId,
@@ -432,11 +445,31 @@ pub struct Request {
 
 /// A request whose digits were typed right.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Approval {
     /// The request.
     pub request: Request,
     /// The channel it came by.
     pub channel: Channel,
+}
+
+impl Approval {
+    /// The peer to keep: approved for what it asked for and nothing else,
+    /// so `role` counts for control only. `added` and `by`: as
+    /// [`Peer::added`] and [`Peer::added_by`].
+    pub fn peer(&self, role: Role, added: u64, by: By) -> Peer {
+        let r#use = match self.request.purpose {
+            Purpose::Control => Use::Control { role },
+            Purpose::Link => Use::Link {},
+        };
+        Peer::new(
+            self.request.fingerprint,
+            self.request.name.clone(),
+            r#use,
+            added,
+            by,
+        )
+    }
 }
 
 /// Why typed digits approved nothing.
@@ -479,7 +512,9 @@ pub struct Approver {
     next: u32,
     tokens: u32,
     refilled: u64,
+    /// Wrong codes in a row, and when the last was typed.
     wrong: u32,
+    wrong_at: u64,
     paused_until: u64,
 }
 
@@ -508,6 +543,7 @@ impl Approver {
             tokens: REQUEST_BURST,
             refilled: 0,
             wrong: 0,
+            wrong_at: 0,
             paused_until: 0,
         }
     }
@@ -705,6 +741,10 @@ impl Approver {
                 channel: p.channel,
             });
         }
+        if now.saturating_sub(self.wrong_at) >= WRONG_CODE_MEMORY_MS {
+            self.wrong = 0;
+        }
+        self.wrong_at = now;
         self.wrong += 1;
         let left = MAX_WRONG_CODES.saturating_sub(self.wrong);
         if left == 0 {

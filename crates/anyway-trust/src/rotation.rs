@@ -105,44 +105,89 @@ impl Rotation {
     /// Reads one and checks both signatures: a value of this type is
     /// always properly signed.
     pub fn decode(bytes: &[u8]) -> Result<Rotation, RotationError> {
+        let bytes = bytes
+            .try_into()
+            .map_err(|_| RotationError::Wire(WireError::Length))?;
+        Link::read(bytes)?.verify()
+    }
+
+    /// Reads a chain, oldest first, and checks every signature in it: whole
+    /// rotations end to end, each starting at the key the one before ended
+    /// at, [`MAX_CHAIN`] at most. For a chain of one's own; one that
+    /// someone shows goes to [`crate::PeerBook::rotate`], which first looks
+    /// whether it is worth the checking.
+    pub fn decode_chain(bytes: &[u8]) -> Result<Vec<Rotation>, RotationError> {
+        links(bytes)?.iter().map(Link::verify).collect()
+    }
+}
+
+/// One rotation as sent, its signatures not checked yet.
+pub(crate) struct Link<'a> {
+    old: &'a [u8; 65],
+    new: &'a [u8; 65],
+    by_old: &'a [u8; 64],
+    by_new: &'a [u8; 64],
+}
+
+impl<'a> Link<'a> {
+    fn read(bytes: &'a [u8; ROTATION_BYTES]) -> Result<Link<'a>, RotationError> {
         let mut r = Reader(bytes);
-        let mut read = || -> Result<_, WireError> {
-            r.head(KIND)?;
-            Ok((r.array::<65>()?, r.array::<65>()?, r.array()?, r.array()?))
-        };
-        let (old, new, by_old, by_new) = read().map_err(RotationError::Wire)?;
-        r.end().map_err(RotationError::Wire)?;
+        r.head(KIND).map_err(RotationError::Wire)?;
+        fn field<'a, const N: usize>(r: &mut Reader<'a>) -> Result<&'a [u8; N], RotationError> {
+            let bytes = r.take(N).map_err(RotationError::Wire)?;
+            bytes
+                .try_into()
+                .map_err(|_| RotationError::Wire(WireError::Length))
+        }
+        Ok(Link {
+            old: field(&mut r)?,
+            new: field(&mut r)?,
+            by_old: field(&mut r)?,
+            by_new: field(&mut r)?,
+        })
+    }
+
+    /// The key it says is replaced.
+    pub(crate) fn old(&self) -> Fingerprint {
+        Fingerprint::of_point(self.old)
+    }
+
+    /// The key it says replaces it.
+    pub(crate) fn new_key(&self) -> Fingerprint {
+        Fingerprint::of_point(self.new)
+    }
+
+    /// Checks both signatures, the old key's first.
+    pub(crate) fn verify(&self) -> Result<Rotation, RotationError> {
         let key = |p| PublicKey::from_point(p).map_err(|_| RotationError::Wire(WireError::Value));
-        let (old, new) = (key(&old)?, key(&new)?);
+        let (old, new) = (key(self.old)?, key(self.new)?);
         let signed = old != new
-            && old.verify(&said(FROM, &old, &new), &by_old)
-            && new.verify(&said(TO, &old, &new), &by_new);
+            && old.verify(&said(FROM, &old, &new), self.by_old)
+            && new.verify(&said(TO, &old, &new), self.by_new);
         if !signed {
             return Err(RotationError::Signature);
         }
         Ok(Rotation {
             old,
             new,
-            by_old,
-            by_new,
+            by_old: *self.by_old,
+            by_new: *self.by_new,
         })
     }
+}
 
-    /// Reads a chain, oldest first: whole rotations end to end, each
-    /// starting at the key the one before ended at, [`MAX_CHAIN`] at most.
-    pub fn decode_chain(bytes: &[u8]) -> Result<Vec<Rotation>, RotationError> {
-        // Counted before any signature is checked.
-        let (whole, rest) = bytes.as_chunks::<ROTATION_BYTES>();
-        if whole.is_empty() || !rest.is_empty() || whole.len() > MAX_CHAIN {
-            return Err(RotationError::Chain);
-        }
-        let chain = whole
-            .iter()
-            .map(|r| Rotation::decode(r))
-            .collect::<Result<Vec<_>, _>>()?;
-        if chain.windows(2).any(|w| w[0].new != w[1].old) {
-            return Err(RotationError::Chain);
-        }
-        Ok(chain)
+/// The links of a chain, looked at for their count, form and order only.
+pub(crate) fn links(bytes: &[u8]) -> Result<Vec<Link<'_>>, RotationError> {
+    let (whole, rest) = bytes.as_chunks::<ROTATION_BYTES>();
+    if whole.is_empty() || !rest.is_empty() || whole.len() > MAX_CHAIN {
+        return Err(RotationError::Chain);
     }
+    let links = whole
+        .iter()
+        .map(Link::read)
+        .collect::<Result<Vec<_>, _>>()?;
+    if links.windows(2).any(|w| w[0].new != w[1].old) {
+        return Err(RotationError::Chain);
+    }
+    Ok(links)
 }

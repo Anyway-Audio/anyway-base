@@ -35,15 +35,8 @@ fn pair(rng: &mut impl rand_core::CryptoRng) -> Option<()> {
     let approval = approver.approve(5_000, &digits.parse().ok()?).ok()?;
 
     let mut book = PeerBook::new();
-    book.approve(Peer {
-        key: approval.request.fingerprint,
-        name: approval.request.name,
-        r#use: Use::Control { role: Role::Operator },
-        added: 1_766_400_000,
-        added_by: "this computer".into(),
-        was: Vec::new(),
-    })
-    .ok()?;
+    book.approve(approval.peer(Role::Operator, 1_766_400_000, By::ThisMachine))
+        .ok()?;
     assert_eq!(book.role(&p), Some(Role::Operator));
     Some(())
 }
@@ -61,7 +54,8 @@ that never goes back. Let only someone who may approve call
 `Approver::approve`. Ask the person at the requesting end whether the other
 end said yes before `Pairing::confirm`. Keep the private key where only the
 program can read it. Save the store before acting on a change, and treat one
-that does not read as approving nobody.
+that does not read as approving nobody. Show who did something with `By`'s
+`Display`: a peer's name is its own claim.
 
 **The algorithms** are RustCrypto's: ECDSA P-256 with RFC 6979 (`p256`),
 SHA-256 (`sha2`), HMAC (`hmac`), constant-time comparison (`subtle`).

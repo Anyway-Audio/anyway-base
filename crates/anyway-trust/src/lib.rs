@@ -19,8 +19,8 @@ mod tests;
 mod wire;
 
 pub use book::{
-    BookError, DeviceLock, MAX_BOOK_BYTES, MAX_PEERS, MAX_REMOVED, Mode, Peer, PeerBook, Removed,
-    Role, Use,
+    BookError, By, DeviceLock, MAX_BOOK_BYTES, MAX_PEERS, MAX_REMOVED, Mode, Peer, PeerBook,
+    Removed, Role, Use,
 };
 pub use invite::{Address, Invite, InviteError, MAX_ADDRESSES, MAX_INVITE_CHARS};
 pub use key::{DeviceKey, Fingerprint, KeyError, PublicKey};
@@ -28,7 +28,7 @@ pub use pairing::{
     Approval, ApproveError, Approver, CODE_LIFE_MS, Challenge, Channel, Code, Decision, Hello,
     INVITE_LIFE_MS, InviteId, MAX_MESSAGE_BYTES, MAX_PENDING, MAX_WRONG_CODES, Outcome, Pairing,
     PairingError, Purpose, REQUEST_BURST, REQUEST_REFILL_MS, Request, RequestId, Requester, Reveal,
-    ShownCode, WRONG_CODE_PAUSE_MS,
+    ShownCode, WRONG_CODE_MEMORY_MS, WRONG_CODE_PAUSE_MS,
 };
 pub use rotation::{MAX_CHAIN, ROTATION_BYTES, Rotation, RotationError};
 pub use wire::WireError;

@@ -55,6 +55,7 @@ impl core::error::Error for InviteError {}
 
 /// Where a device may be reached.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Address {
     /// An IP address and port.
     Ip(IpAddr, u16),

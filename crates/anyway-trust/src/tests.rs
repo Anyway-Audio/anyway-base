@@ -239,19 +239,13 @@ fn a_pairing_end_to_end() {
         (request.name.as_str(), request.fingerprint, request.age_ms),
         ("Kitchen phone", fp(2), 5_000)
     );
-    let waiting = Decision {
-        outcome: Outcome::Waiting,
-        name: "Hall".into(),
-    };
+    let waiting = Decision::new(Outcome::Waiting, "Hall");
     assert!(shown.decision(5_000, &waiting).unwrap().is_none());
     // As a person types it.
     let typed = shown.code(5_000).unwrap().to_string();
     let ok = a.approve(5_000, &typed.parse().unwrap()).unwrap();
     assert_eq!(ok.channel.peer, fp(2));
-    let said = Decision {
-        outcome: Outcome::Approved,
-        name: "Hall".into(),
-    };
+    let said = Decision::new(Outcome::Approved, "Hall");
     let said = Decision::decode(&said.encode()).unwrap();
     let pairing = shown.decision(6_000, &said).unwrap().unwrap();
     assert_eq!(pairing.name(), "Hall");
@@ -377,6 +371,19 @@ fn wrong_codes_pause_pairing() {
     assert!(a.approve(later, &shown.code(later).unwrap()).is_ok());
 }
 
+/// F3: slips made long ago do not add up with one made today.
+#[test]
+fn old_slips_are_forgotten() {
+    let (mut a, mut rng) = (Approver::new(), Seeded::new(14));
+    let month = 30 * 24 * 3_600_000;
+    for now in [0, month] {
+        let shown = stranger(&mut a, now, 2, &mut rng).unwrap();
+        let wrong = other(shown.code(now).unwrap());
+        assert_eq!(a.approve(now, &wrong), Err(ApproveError::Wrong { left: 2 }));
+        assert_eq!(a.approve(now, &wrong), Err(ApproveError::Wrong { left: 1 }));
+    }
+}
+
 #[test]
 fn a_slip_does_not_cost_the_request() {
     let (mut a, mut rng) = (Approver::new(), Seeded::new(5));
@@ -396,10 +403,7 @@ fn codes_lapse_on_both_sides() {
         a.approve(CODE_LIFE_MS, &code),
         Err(ApproveError::NothingAsks)
     );
-    let said = Decision {
-        outcome: Outcome::Approved,
-        name: "Hall".into(),
-    };
+    let said = Decision::new(Outcome::Approved, "Hall");
     assert_eq!(
         shown.decision(CODE_LIFE_MS, &said).unwrap_err(),
         PairingError::Lapsed
@@ -664,14 +668,7 @@ fn a_line_has_somewhere_to_call() {
 // ---- The store ----
 
 fn peer(key: Fingerprint, r#use: Use) -> Peer {
-    Peer {
-        key,
-        name: "FOH laptop".into(),
-        r#use,
-        added: 1_766_400_000,
-        added_by: "this computer".into(),
-        was: Vec::new(),
-    }
+    Peer::new(key, "FOH laptop", r#use, 1_766_400_000, By::ThisMachine)
 }
 
 fn control(role: Role) -> Use {
@@ -688,7 +685,10 @@ fn the_store_file() {
     b.remove(&fp(0x22), 1_766_400_001).unwrap();
     b.mode = Mode::SecureStrict;
     b.lock = Some(DeviceLock {
-        by: "FOH laptop".into(),
+        by: By::Peer {
+            name: "FOH laptop".into(),
+            key: fp(0x11),
+        },
         at: 5,
     });
     // Pinned: a file written today reads in every later version.
@@ -696,28 +696,31 @@ fn the_store_file() {
   "anyway_trust": 1,
   "mode": "secure-strict",
   "lock": {
-    "by": "FOH laptop",
+    "by": {
+      "as": "peer",
+      "name": "FOH laptop",
+      "key": "1111111111111111111111111111111111111111111111111111111111111111"
+    },
     "at": 5
   },
   "peers": [
     {
       "key": "1111111111111111111111111111111111111111111111111111111111111111",
       "name": "FOH laptop",
-      "use": {
-        "for": "control",
-        "role": "admin"
-      },
+      "use": {"for":"control","role":"admin"},
       "added": 1766400000,
-      "added_by": "this computer"
+      "added_by": {
+        "as": "this-machine"
+      }
     },
     {
       "key": "3333333333333333333333333333333333333333333333333333333333333333",
       "name": "FOH laptop",
-      "use": {
-        "for": "device"
-      },
+      "use": {"for":"device"},
       "added": 1766400000,
-      "added_by": "this computer"
+      "added_by": {
+        "as": "this-machine"
+      }
     }
   ],
   "removed": [
@@ -733,13 +736,7 @@ fn the_store_file() {
 
     // Nothing doubtful is skipped or taken for less.
     for (from, to) in [
-        ("\"admin\"", "\"owner\""),
-        (
-            "\"role\": \"admin\"",
-            "\"role\": \"admin\", \"role\": \"viewer\"",
-        ),
-        ("\"role\": \"admin\"", "\"role\": \"admin\", \"extra\": 1"),
-        ("\"control\"", "\"everything\""),
+        ("\"control\",", "\"control\"; "),
         ("\"secure-strict\"", "\"off\""),
         (
             "3333333333333333333333333333333333333333333333333333333333333333",
@@ -751,7 +748,11 @@ fn the_store_file() {
         ),
         ("3333333333", "333333333"),
         ("\"at\": 5", "\"at\": -5"),
-        ("\"added_by\": \"this computer\"", "\"added_by\": \"\""),
+        (
+            "\"name\": \"FOH laptop\",\n      \"use\"",
+            "\"name\": \"\",\n      \"use\"",
+        ),
+        ("\"added\"", "\"until\": 1, \"added\""),
         ("\"anyway_trust\": 1", "\"anyway_trust\": 0"),
         ("  \"mode\": \"secure-strict\",\n", ""),
     ] {
@@ -771,6 +772,109 @@ fn the_store_file() {
     assert_eq!(PeerBook::from_json(b""), Err(BookError::Damaged));
     let huge = alloc::vec![b' '; MAX_BOOK_BYTES + 1];
     assert_eq!(PeerBook::from_json(&huge), Err(BookError::Damaged));
+}
+
+/// An older version reads a newer one's store: what a peer is approved for
+/// that it does not know in every detail gives that peer nothing, leaves
+/// the others alone, and is written back as it was.
+#[test]
+fn an_unknown_use_fails_closed_for_that_peer_only() {
+    let mut b = PeerBook::new();
+    b.approve(peer(fp(1), control(Role::Admin))).unwrap();
+    b.approve(peer(fp(2), control(Role::Admin))).unwrap();
+    let file = b.to_json();
+    let known = r#"{"for":"control","role":"admin"}"#;
+    for newer in [
+        r#"{"for":"intercom","rooms":[1,2]}"#,
+        r#"{"for":"control","role":"steward"}"#,
+        r#"{"for":"control","role":"admin","until":9}"#,
+        r#"{"for":"control","role":"admin","role":"viewer"}"#,
+        r#""control""#,
+    ] {
+        let file = file.replacen(known, newer, 1);
+        let mut b = PeerBook::from_json(file.as_bytes()).expect(newer);
+        assert_eq!(b.get(&fp(1)).unwrap().r#use, Use::Unknown {});
+        assert_eq!((b.role(&fp(1)), b.role(&fp(2))), (None, Some(Role::Admin)));
+        assert_eq!(b.to_json(), file);
+        // Not turned into something known by the way; removed like any.
+        assert!(!b.set_role(&fp(1), Role::Admin));
+        assert_eq!(
+            b.approve(peer(fp(1), control(Role::Admin))),
+            Err(BookError::Taken)
+        );
+        b.remove(&fp(2), 1);
+        assert!(!b.has_admin());
+        assert!(b.remove(&fp(1), 1).is_some());
+    }
+    // Who did it, unknown: nothing hangs on it.
+    let by = r#""as": "this-machine""#;
+    let file = file.replacen(by, r#""as": "robot", "arm": 2"#, 1);
+    let b = PeerBook::from_json(file.as_bytes()).unwrap();
+    assert_eq!(b.peers()[0].added_by, By::Unknown);
+    assert_eq!(b.role(&fp(1)), Some(Role::Admin));
+}
+
+/// F8: a controller may call itself "this computer", and is still shown and
+/// kept as the controller it is.
+#[test]
+fn nobody_passes_for_this_machine_by_name() {
+    let mallory = By::Peer {
+        name: "this computer".into(),
+        key: fp(0x11),
+    };
+    assert_ne!(mallory, By::ThisMachine);
+    assert_eq!(By::ThisMachine.to_string(), "this computer");
+    assert_eq!(
+        mallory.to_string(),
+        "\"this computer\" (1111 1111 1111 1111)"
+    );
+    let named = By::Other {
+        name: "this computer".into(),
+    };
+    assert_eq!(named.to_string(), "\"this computer\"");
+}
+
+/// F7: a pairing for a link gives a link, whatever role is typed with it.
+#[test]
+fn an_approval_is_for_what_was_asked() {
+    let (mut a, mut rng) = (Approver::new(), Seeded::new(15));
+    let at = alloc::vec![Address::Name("studio.example".into(), 5000)];
+    for (purpose, want) in [
+        (Purpose::Link, Use::Link {}),
+        (Purpose::Control, control(Role::Admin)),
+    ] {
+        let (_, line) = a
+            .open_line(0, purpose, fp(1), at.clone(), 1000, &mut rng)
+            .unwrap();
+        let c = channel(fp(1), fp(2), 1);
+        let shown = ask(&mut a, 0, &c, purpose, Some(&line), &mut rng).unwrap();
+        let ok = a.approve(0, &shown.code(0).unwrap()).unwrap();
+        assert_eq!(ok.peer(Role::Admin, 7, By::ThisMachine).r#use, want);
+    }
+}
+
+/// F1: a chain from nobody approved here is refused before any signature is
+/// looked at (these are not signatures at all), and one that is wrong
+/// changes nothing.
+#[test]
+fn signatures_are_checked_last() {
+    let mut rng = Seeded::new(16);
+    let k: Vec<DeviceKey> = (0..3).map(|_| DeviceKey::generate(&mut rng)).collect();
+    let mut chain = [
+        Rotation::sign(&k[0], &k[1]).encode(),
+        Rotation::sign(&k[1], &k[2]).encode(),
+    ]
+    .concat();
+    // The second link's, by the old key.
+    chain[ROTATION_BYTES + 132..][..64].fill(0);
+    let last = k[2].fingerprint();
+    let mut b = PeerBook::new();
+    assert_eq!(b.rotate(&last, &chain), Err(RotationError::Unknown));
+    b.approve(peer(k[0].fingerprint(), control(Role::Admin)))
+        .unwrap();
+    let before = b.clone();
+    assert_eq!(b.rotate(&last, &chain), Err(RotationError::Signature));
+    assert_eq!(b, before);
 }
 
 #[test]
@@ -819,7 +923,8 @@ fn a_key_change_is_followed_and_a_removed_key_is_not() {
     b.approve(peer(f(0), control(Role::Admin))).unwrap();
 
     let bytes = [step(0, 1).encode(), step(1, 2).encode()].concat();
-    let chain = Rotation::decode_chain(&bytes).unwrap();
+    let chain = bytes;
+    assert_eq!(Rotation::decode_chain(&chain).unwrap().len(), 2);
     // Only in a session that proves the last key.
     assert_eq!(b.rotate(&f(1), &chain), Err(RotationError::NotTheSession));
     assert_eq!(b.rotate(&f(0), &chain), Err(RotationError::NotTheSession));
@@ -831,18 +936,27 @@ fn a_key_change_is_followed_and_a_removed_key_is_not() {
     // Shown again: nothing to do. A longer one: from where it left off.
     b.rotate(&f(2), &chain).unwrap();
     // A branch off a key already replaced (a thief with an old backup).
-    assert_eq!(b.rotate(&f(3), &[step(0, 3)]), Err(RotationError::Unknown));
+    assert_eq!(
+        b.rotate(&f(3), &step(0, 3).encode()),
+        Err(RotationError::Unknown)
+    );
     // Removed by an old key: the new one is out too, and stays out.
     assert!(b.remove(&f(0), 1).is_some());
     assert_eq!(b.role(&f(2)), None);
     assert_eq!(b.rotate(&f(2), &chain), Err(RotationError::Unknown));
-    assert_eq!(b.rotate(&f(3), &[step(2, 3)]), Err(RotationError::Unknown));
+    assert_eq!(
+        b.rotate(&f(3), &step(2, 3).encode()),
+        Err(RotationError::Unknown)
+    );
 
     // Never onto another peer's key.
     let mut b = PeerBook::new();
     b.approve(peer(f(0), control(Role::Admin))).unwrap();
     b.approve(peer(f(1), control(Role::Viewer))).unwrap();
-    assert_eq!(b.rotate(&f(1), &[step(0, 1)]), Err(RotationError::Taken));
+    assert_eq!(
+        b.rotate(&f(1), &step(0, 1).encode()),
+        Err(RotationError::Taken)
+    );
 }
 
 #[test]
