@@ -10,6 +10,7 @@ use anyway_analyzer::{
     CaptureClock, CaptureError, Level, Options, RateFrom, ReferenceKind, Report, SenderTiming,
     Verdict, analyze_capture,
 };
+use anyway_stream_proto::ptp::{self, Header, Message};
 use anyway_stream_proto::sdp::RefClock;
 use common::*;
 
@@ -1242,4 +1243,127 @@ fn descriptions_that_do_not_read_or_have_no_room_are_said() {
             .to_string()
             .contains("104 session description(s) were left out")
     );
+}
+
+#[test]
+fn the_path_delay_is_a_series_and_a_level_that_moves_is_a_jump() {
+    // 100 us each way for 40 s, then 400 us: the path changed.
+    let mut capture = Capture::default();
+    let near = Leader {
+        capture_minus_ptp_ns: 3 * MS,
+        ..Leader::default()
+    };
+    near.run(&mut capture, START, 40 * SECOND);
+    let report = analyze(&capture, &[]);
+    let p = &report.ptp[0];
+    assert_eq!(p.path_delays.len(), 1);
+    let path = &p.path_delays[0];
+    assert_eq!(path.requester, format!("{}-1", clock(0x20)));
+    assert_eq!(path.delay.spread.count, 40);
+    assert_eq!(
+        (path.delay.spread.min_ns, path.delay.spread.max_ns),
+        (100_000, 100_000)
+    );
+    assert_eq!(path.delay.points.len(), 40);
+    assert_eq!(level(&p.verdicts, "ptp_path_delay_jumps"), Level::Pass);
+
+    let far = Leader {
+        path_ns: 400_000,
+        ..near.clone()
+    };
+    far.run_numbered(&mut capture, START + 40 * SECOND, 40 * SECOND, 1000);
+    let report = analyze(&capture, &[]);
+    let p = &report.ptp[0];
+    let path = &p.path_delays[0];
+    assert_eq!(path.delay.spread.count, 80);
+    assert_eq!(path.delay.jump_count, 1, "{:?}", path.delay.jumps);
+    let jump = path.delay.jumps[0];
+    assert_eq!((jump.from_ns, jump.to_ns), (100_000, 400_000));
+    assert_eq!(jump.at_ns, START + 40 * SECOND + 50 * MS + 800_000);
+    let v = verdict(&p.verdicts, "ptp_path_delay_jumps");
+    assert_eq!(v.level, Level::Warn);
+    assert!(
+        v.text.contains("100.0 µs") && v.text.contains("400.0 µs"),
+        "{}",
+        v.text
+    );
+
+    // Too few exchanges to say.
+    let mut short = Capture::default();
+    near.run(&mut short, START, 5 * SECOND);
+    let report = analyze(&short, &[]);
+    assert_eq!(
+        level(&report.ptp[0].verdicts, "ptp_path_delay_jumps"),
+        Level::NotMeasured
+    );
+}
+
+#[test]
+fn peer_delay_exchanges_give_a_series_for_each_requester() {
+    let mut capture = Capture::default();
+    Leader::default().run(&mut capture, START, 5 * SECOND);
+    let requester = port(0x30);
+    let responder = port(0x31);
+    for n in 0..20u16 {
+        let asked = START + i64::from(n) * SECOND / 4;
+        // The link is 2 us each way until the 12th exchange, then 9 us;
+        // the responder turns each request round in 50 us (one step:
+        // the turnaround is in the correction field).
+        let link = if n < 12 { 2_000 } else { 9_000 };
+        let header = |source, correction_ns: i64| Header {
+            message_type: 0,
+            domain: DOMAIN,
+            flags: 0,
+            correction: correction_ns << 16,
+            source,
+            sequence_id: n,
+            log_interval: 0x7f,
+        };
+        let request = ptp::write(&header(requester, 0), &Message::PdelayReq { origin_ns: 0 });
+        capture.udp(
+            asked,
+            FOLLOWER_ADDRESS,
+            ptp::PDELAY_MULTICAST,
+            ptp::EVENT_PORT,
+            46,
+            &request.expect("a body"),
+        );
+        let response = ptp::write(
+            &header(responder, 50_000),
+            &Message::PdelayResp {
+                request_receipt_ns: 0,
+                requesting: requester,
+            },
+        );
+        capture.udp(
+            asked + 50_000 + 2 * link,
+            LEADER_ADDRESS,
+            ptp::PDELAY_MULTICAST,
+            ptp::EVENT_PORT,
+            46,
+            &response.expect("a body"),
+        );
+    }
+    let report = analyze(&capture, &[]);
+    let p = &report.ptp[0];
+    let path = p
+        .path_delays
+        .iter()
+        .find(|d| d.requester == format!("{}-1", clock(0x30)))
+        .expect("the requester's series");
+    assert_eq!(
+        path.mechanism,
+        anyway_analyzer::ptp::DelayMechanism::PeerToPeer
+    );
+    assert_eq!(path.delay.spread.count, 20);
+    assert_eq!(
+        (path.delay.spread.min_ns, path.delay.spread.max_ns),
+        (2_000, 9_000)
+    );
+    assert_eq!(path.delay.jump_count, 1);
+    assert_eq!(
+        (path.delay.jumps[0].from_ns, path.delay.jumps[0].to_ns),
+        (2_000, 9_000)
+    );
+    assert_eq!(level(&p.verdicts, "ptp_path_delay_jumps"), Level::Warn);
 }

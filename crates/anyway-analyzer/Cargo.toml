@@ -46,3 +46,7 @@ required-features = ["pcap"]
 [[test]]
 name = "loopback_capture"
 required-features = ["pcap"]
+
+[[test]]
+name = "burst_capture"
+required-features = ["pcap"]

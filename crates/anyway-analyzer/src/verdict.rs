@@ -82,7 +82,7 @@ impl Verdict {
 /// 1 ms of a step; 1.5 times the stated Sync rate; three changes of
 /// leader in ten minutes; and the rest). [`Verdict::own_bound`] is set
 /// on each, and its text says what the bound is.
-pub const OWN_BOUNDS: [&str; 11] = [
+pub const OWN_BOUNDS: [&str; 12] = [
     "sequence",
     "continuity",
     "rtp_timestamp",
@@ -92,6 +92,7 @@ pub const OWN_BOUNDS: [&str; 11] = [
     "ptp_delay_responses",
     "ptp_leader_changes",
     "ptp_master_contested",
+    "ptp_path_delay_jumps",
     "ptp_time_steps",
     "st2022_7_recovery",
 ];

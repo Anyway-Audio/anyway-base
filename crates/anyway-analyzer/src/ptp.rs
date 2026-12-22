@@ -29,6 +29,7 @@ use anyway_stream_proto::ptp::{self, Announce, ClockIdentity, Message, PortIdent
 use serde::{Deserialize, Serialize};
 
 use crate::frame::Datagram;
+use crate::series::{Series, SeriesReport};
 use crate::stats::{Acc, Counted, Spread, Tally};
 use crate::verdict::{Level, Verdict};
 
@@ -49,6 +50,15 @@ pub const THRASHING_SPAN_NS: i64 = 600_000_000_000;
 pub const THRASHING_CHANGES: usize = 3;
 /// Changes and steps kept one by one; the counts cover them all.
 const EVENTS_MAX: usize = 256;
+/// Requesters whose path delay is kept as a series, the first seen.
+pub const PATHS_MAX: usize = 64;
+/// The least move of a path delay's level that is called a jump (1 µs;
+/// it must also be over three times the scatter before it). The tool's
+/// own bound: no standard gives one.
+pub const PATH_JUMP_NS: i64 = 1_000;
+/// The samples a path delay's series must hold before the absence of a
+/// jump is a pass: two levels' worth.
+pub const PATH_SAMPLES_MIN: u64 = 16;
 /// The newest delay exchanges the capture clock's offset is taken from.
 const EXCHANGES: usize = 16;
 /// The intervals a port must show before the share of them within 30 %
@@ -218,6 +228,26 @@ pub struct ProfileGuess {
     pub from: String,
 }
 
+/// The path delay one requester's exchanges show, sample by sample.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct PathDelayReport {
+    /// The port that asked: its Delay_Reqs or Pdelay_Reqs.
+    pub requester: String,
+    /// The mechanism: end to end (to the leader) or peer to peer (to
+    /// the port at the other end of the link).
+    pub mechanism: DelayMechanism,
+    /// The samples: for end to end, half of (the capture time of the
+    /// leader's last Sync less its origin time, plus the time the leader
+    /// received the Delay_Req less its capture time); for peer to peer,
+    /// half of (the capture time of the response less that of the
+    /// request, less the responder's turnaround). Each is the delay
+    /// between the capture point and the far port, which is the
+    /// requester's own path delay when the capture was made on the
+    /// requester or beside it.
+    pub delay: SeriesReport,
+}
+
 /// One PTP domain as the capture shows it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
@@ -261,6 +291,9 @@ pub struct PtpDomainReport {
     /// The link delay the peer delay messages give, measured at the
     /// capture point.
     pub peer_delay: Option<Spread>,
+    /// The path delay over time, by requester: the first 64 requesters.
+    #[serde(default)]
+    pub path_delays: Vec<PathDelayReport>,
     /// Delay_Reqs that no Delay_Resp answered.
     pub delay_requests_unanswered: u64,
     /// The DSCPs of the event messages (Sync, Delay_Req and the peer
@@ -345,6 +378,9 @@ struct Domain {
     /// correction).
     peer_requests: PortMap<PeerRequest>,
     peer_delay: Acc,
+    /// Each requester's path delay series, and whether it is the peer
+    /// delay mechanism's; in the order first sampled.
+    paths: Vec<(PortIdentity, bool, Series)>,
     dscp_event: Tally,
     dscp_general: Tally,
 }
@@ -586,6 +622,7 @@ impl Ptp {
                             }
                             p.exchanges.push_back((path, out / 2 - back / 2));
                             p.path_min = Some(p.path_min.map_or(path, |m| m.min(path)));
+                            domain.path(requesting, false, now, path);
                         }
                     }
                 }
@@ -618,6 +655,7 @@ impl Ptp {
                         let delay = (now - *asked).saturating_sub(header.correction_ns()) / 2;
                         domain.peer_delay.add(delay);
                         domain.peer_requests.remove(&requesting);
+                        domain.path(requesting, true, now, delay);
                     }
                 }
             }
@@ -640,6 +678,7 @@ impl Ptp {
                         / 2;
                     domain.peer_delay.add(delay);
                     domain.peer_requests.remove(&requesting);
+                    domain.path(requesting, true, answered, delay);
                 }
             }
             _ => match header.message_type {
@@ -741,6 +780,24 @@ impl Domain {
 
     /// A Sync of `sender`, seen at `seen`, whose time is `offset` behind
     /// the capture clock.
+    /// One sample of the path delay `requester`'s exchange showed.
+    fn path(&mut self, requester: PortIdentity, peer: bool, at_ns: i64, delay_ns: i64) {
+        let at = self
+            .paths
+            .iter()
+            .position(|(port, p, _)| *port == requester && *p == peer);
+        let at = match at {
+            Some(at) => at,
+            None if self.paths.len() < PATHS_MAX => {
+                self.paths
+                    .push((requester, peer, Series::new(PATH_JUMP_NS)));
+                self.paths.len() - 1
+            }
+            None => return,
+        };
+        self.paths[at].2.add(at_ns, delay_ns);
+    }
+
     fn origin(&mut self, sender: PortIdentity, seen: i64, offset: i64) {
         let leads = self.leader == Some(sender);
         let Some(p) = self.ports.get_mut(&sender) else {
@@ -857,6 +914,19 @@ impl Domain {
             offset_method: offset.map(|(_, m, _)| m),
             path_delay_ns: offset.and_then(|(_, _, d)| d),
             peer_delay: (self.peer_delay.count() > 0).then(|| self.peer_delay.spread()),
+            path_delays: self
+                .paths
+                .iter()
+                .map(|(port, peer, series)| PathDelayReport {
+                    requester: port_text(port),
+                    mechanism: if *peer {
+                        DelayMechanism::PeerToPeer
+                    } else {
+                        DelayMechanism::EndToEnd
+                    },
+                    delay: series.report(),
+                })
+                .collect(),
             delay_requests_unanswered: unanswered,
             dscp_event: self.dscp_event.counts(),
             dscp_general: self.dscp_general.counts(),
@@ -1106,6 +1176,51 @@ impl Domain {
                     .unwrap_or_default()
             ),
         ));
+
+        let jumps: u64 = r.path_delays.iter().map(|p| p.delay.jump_count).sum();
+        let most = self.paths.iter().map(|(_, _, s)| s.count()).max();
+        let clauses = ["IEEE 1588-2019 11.3", "IEEE 1588-2019 11.4"];
+        out.push(if jumps > 0 {
+            let first = r
+                .path_delays
+                .iter()
+                .find(|p| p.delay.jump_count > 0)
+                .map(|p| {
+                    let jump = p.delay.jumps[0];
+                    format!(
+                        " The first, for requester {}: from {} to {}.",
+                        p.requester,
+                        ms(jump.from_ns as f64),
+                        ms(jump.to_ns as f64)
+                    )
+                })
+                .unwrap_or_default();
+            Verdict::new(
+                "ptp_path_delay_jumps",
+                Level::Warn,
+                &clauses,
+                format!(
+                    "The path delay's level moved and stayed {jumps} time(s): the path changed (another route, a link renegotiated, a switch that began or stopped correcting), and a follower's offset moves by half the change until it has measured the new delay.{first} A jump is a move of over 1 µs and over three times the scatter before it: that bound is this tool's own."
+                ),
+            )
+        } else if most.is_some_and(|n| n >= PATH_SAMPLES_MIN) {
+            Verdict::new(
+                "ptp_path_delay_jumps",
+                Level::Pass,
+                &clauses,
+                format!(
+                    "The path delay kept its level over {} exchange(s) of the requester with the most.",
+                    most.unwrap_or(0)
+                ),
+            )
+        } else {
+            Verdict::new(
+                "ptp_path_delay_jumps",
+                Level::NotMeasured,
+                &clauses,
+                format!("Fewer than {PATH_SAMPLES_MIN} delay exchanges of any one requester were seen."),
+            )
+        });
 
         out.push(match (r.path_delay_ns, &r.peer_delay) {
             (Some(delay), _) => Verdict::new(

@@ -21,6 +21,14 @@ repository and are in
   `pcap` feature. Settling: the report's types may still change. The
   `anyway analyze` command stays in Anyway Stream. Design:
   `docs/design/analyzer.md`.
+- `anyway-analyzer`: `live`, measuring a stream as a program receives
+  it: a lock-free tap of packet records (`tap`, `TapWriter`,
+  `TapReader`) and `LiveAnalyzer`, which gives a rolling report in
+  windows and says what this way does not see. PTP path delay is kept
+  as a series for each requester, with a new verdict,
+  `ptp_path_delay_jumps`. A measurement of senders that send 2 or 4
+  packets a wake (`tests/burst_capture.rs`; the answer is in the
+  design document, "Packets sent in bursts").
 
 ## 0.1.0-beta.8
 

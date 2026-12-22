@@ -50,7 +50,7 @@ and the two values must be equal.
 | `ptp` | `ptp::parse` | `ptp::write` (not `Message::Other`) |
 | `rtsp` | `rtsp::Response::parse` | none (no writer) |
 | `pcm_decode` | `pcm::Encoding::whole_frames` and `decode_f32_counted`, any encoding, channel count and payload | `encode_f32_counted` |
-| `analyzer` | `anyway_analyzer::analyze_capture` on a capture file's bytes (pcap, pcapng), and `Analyzer::frame` of frames of any link type at any times, with and without a session description; then `report` and its text | none; every frame given is counted once (the capture's counts add up) |
+| `analyzer` | `anyway_analyzer::analyze_capture` on a capture file's bytes (pcap, pcapng), and `Analyzer::frame` of frames of any link type at any times, with and without a session description; then `report` and its text. Also records through a `live::tap` into a `LiveAnalyzer` | none; every frame given is counted once (the capture's counts add up); every record is measured or counted as missed |
 | `dns_wire` | `dns::Message::parse_counting_skipped` (anyway-dns `wire`) | `Message::write` |
 | `dns_message` | `anyway_dns::Message::parse` | `Message::write` |
 

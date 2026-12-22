@@ -31,6 +31,10 @@ fuzz_target!(|data: &[u8]| {
         }
         return;
     }
+    if mode & 4 != 0 {
+        live(*mode, rest);
+        return;
+    }
     // Frames: two bytes of time step (signed, in units of 31.25 µs), one
     // of link type, two of length, then the frame.
     let mut analyzer = Analyzer::new(Options::default());
@@ -68,3 +72,66 @@ fuzz_target!(|data: &[u8]| {
     );
     let _ = report.to_string();
 });
+
+/// Records through a small tap into a live analyzer: 12 bytes each
+/// (time step, leg and flags, sequence, timestamp, payload type, payload
+/// length, a byte of the source), polled now and then. The totals add
+/// up: every record is measured or counted as missed.
+fn live(mode: u8, mut rest: &[u8]) {
+    use anyway_analyzer::live::{tap, Leg, LiveAnalyzer, LiveOptions, Record, Stamp};
+    use core::net::{IpAddr, Ipv4Addr};
+    let leg = |last| Leg {
+        source: IpAddr::V4(Ipv4Addr::new(192, 0, 2, 10)),
+        destination: IpAddr::V4(Ipv4Addr::new(239, 69, 1, last)),
+        port: 5004,
+    };
+    let (writer, reader) = tap(16);
+    let description = (mode & 2 != 0).then_some(SDP);
+    let options = LiveOptions {
+        window_ns: 100_000_000,
+        analyzer: Options::default(),
+    };
+    let Ok(mut analyzer) = LiveAnalyzer::new(reader, &[leg(1), leg(2)], description, options)
+    else {
+        return;
+    };
+    let mut time_ns: i64 = 1_797_897_600_000_000_000;
+    let (mut written, mut dropped, mut taken) = (0u64, 0u64, 0u64);
+    while let [s1, s0, flags, q1, q0, t3, t2, t1, t0, payload_type, len, ssrc, tail @ ..] = rest {
+        rest = tail;
+        time_ns += i64::from(i16::from_be_bytes([*s1, *s0])) * 31_250;
+        let record = Record {
+            arrival_ns: time_ns,
+            stamp: if flags & 4 == 0 {
+                Stamp::Kernel
+            } else {
+                Stamp::User
+            },
+            // Sometimes a leg that was not given.
+            leg: flags & 3,
+            sequence: u16::from_be_bytes([*q1, *q0]),
+            timestamp: u32::from_be_bytes([*t3, *t2, *t1, *t0]),
+            ssrc: u32::from(*ssrc % 3),
+            payload_type: *payload_type,
+            marker: flags & 8 != 0,
+            payload_len: u16::from(*len) * 6,
+            payload_hash: u32::from(*q0),
+            dscp: (flags & 16 != 0).then_some(34),
+            ttl: (flags & 32 != 0).then_some(16),
+        };
+        if writer.push(&record) {
+            written += 1;
+        } else {
+            dropped += 1;
+        }
+        if flags & 64 != 0 {
+            taken += analyzer.poll() as u64;
+        }
+    }
+    taken += analyzer.poll() as u64;
+    let report = analyzer.report();
+    assert_eq!(taken, written);
+    assert_eq!(report.totals.records_missed, dropped);
+    assert!(report.totals.packets <= written);
+    let _ = report.to_string();
+}

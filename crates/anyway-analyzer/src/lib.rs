@@ -55,7 +55,7 @@ use alloc::{
 };
 use core::net::IpAddr;
 
-use anyway_stream_proto::rtp::RtpPacket;
+use anyway_stream_proto::rtp::{RtpHeader, RtpPacket};
 use anyway_stream_proto::sap::{self, SapPacket};
 use anyway_stream_proto::sdp::{Sdp, SdpError};
 use anyway_stream_proto::{ptp as wire_ptp, sdp};
@@ -64,10 +64,12 @@ use anyway_stream_proto::{ptp as wire_ptp, sdp};
 mod capture;
 mod checks;
 mod frame;
+pub mod live;
 pub mod ptp;
 mod redundant;
 mod report;
 mod sequence;
+mod series;
 mod stats;
 mod stream;
 mod verdict;
@@ -84,6 +86,7 @@ pub use report::{
     SCHEMA, SenderTiming, StreamReport, TimeReference,
 };
 pub use sequence::SequenceReport;
+pub use series::{JUMP_MOVED, JUMPS_MAX, Jump, LEVEL_SAMPLES, Point, SERIES_POINTS, SeriesReport};
 pub use stats::{Counted, Histogram, INTERVAL_EDGES_NS, Spread};
 pub use stream::{BACKWARD_NS, BREAK_NS, KNOWN_RATES, Measures, RateFrom, TsDfReport};
 pub use verdict::{Level, OWN_BOUNDS, Verdict, worst};
@@ -307,11 +310,52 @@ impl Analyzer {
                 return;
             }
         };
+        self.rtp_read(
+            datagram,
+            &packet.header,
+            packet.payload.len(),
+            stream::payload_hash(packet.payload),
+        );
+    }
+
+    /// Takes an RTP packet a receiver has read already: its header, its
+    /// payload's length and a hash of the payload, with `datagram`
+    /// giving the time, the addresses and what else is known (its own
+    /// payload is not looked at). For [`live`].
+    pub(crate) fn rtp_seen(
+        &mut self,
+        datagram: &Datagram<'_>,
+        header: &RtpHeader,
+        payload_len: usize,
+        payload: u32,
+    ) {
+        let datagram = &Datagram {
+            time_ns: datagram.time_ns.clamp(0, TIME_MAX_NS),
+            ..*datagram
+        };
+        self.seen(datagram.time_ns);
+        self.capture.datagrams += 1;
+        self.capture.ipv6 += u64::from(datagram.destination.is_ipv6());
+        self.rtp_read(datagram, header, payload_len, payload);
+    }
+
+    fn rtp_read(
+        &mut self,
+        datagram: &Datagram<'_>,
+        header: &RtpHeader,
+        payload_len: usize,
+        payload: u32,
+    ) {
+        let described = self
+            .described
+            .get(&(datagram.destination, datagram.destination_port))
+            .map(|i| self.descriptions[*i].info.sample_rate);
+        let packet_header = header;
         let key = Key {
             destination: datagram.destination,
             port: datagram.destination_port,
             source: datagram.source,
-            ssrc: packet.header.ssrc,
+            ssrc: packet_header.ssrc,
         };
         if !self.streams.contains_key(&key) {
             if self.streams.len() >= FLOWS_MAX && !self.make_room() {
@@ -324,10 +368,10 @@ impl Analyzer {
         let stream = self.streams.get_mut(&key).expect("just entered");
         let taken = stream.packet(
             datagram,
-            &packet.header,
-            packet.payload.len(),
+            packet_header,
+            payload_len,
             described,
-            stream::payload_hash(packet.payload),
+            payload,
             &mut self.pending_left,
         );
         match stream.pair {

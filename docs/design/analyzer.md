@@ -262,12 +262,137 @@ whose rule the check applies to a capture.
 | `ptp_master_contested` | each port identity from one address, one port sending Sync | Syncs from a second port while the leader goes on | one port identity from two addresses | ER 1009 5.2 | `master_contested` |
 | `ptp_time_steps` | none | one or more | | ER 1009 5.12, 5.13 | `leader_stepped` |
 | `ptp_path_delay` | (info) the figure | | | 1588-2019 11.3, 11.4 | |
+| `ptp_path_delay_jumps` | a requester's path delay kept its level over 16 exchanges or more | its level moved and stayed: of the newest 8 samples, 6 or more lie beyond the median of the 8 before by over 1 µs and over three times their scatter | | 1588-2019 11.3, 11.4 (own bound) | (none yet: Route has the path delay as one figure) |
 | `ptp_dscp` | event messages all 46 (EF) | otherwise | | AES67-2023 6.2, Table 1 | |
 
 Route's alerts that need a running follower (clock unlocked, sync lost,
 resyncing, step held, clock role changed) have no meaning for a capture
-and are not here. Route's path-delay-jump alert needs the path delay as
-a series; phase 1 has one figure for the capture (see "Not yet").
+and are not here.
+
+The path delay is kept as a series for each requester (the first 64):
+every answered Delay_Req, and every peer delay exchange, is one sample
+(`path_delays`). A series is a spread, up to 240 points to draw (thinned
+by halves as it grows) and the jumps, up to 32 one by one.
+
+## Live: a stream as it is received
+
+`anyway_analyzer::live` measures a stream a program is receiving, with
+no capture and no privilege.
+
+- The receiver makes a `Record` of each packet (arrival time and what
+  stamped it, the leg, the RTP header's fields, the payload's length and
+  hash, DSCP and time to live where the socket gives them: 32 bytes) and
+  gives it to a `TapWriter`. `push` is 8 stores and 3 loads on a ring of
+  `AtomicU32`: no lock, no allocation, no wait, no `unsafe`. It may be
+  called on the thread that reads the socket. A full ring drops the new
+  record and counts it; the next record written carries a mark that
+  records were dropped before it.
+- Another thread, at any pace, calls `LiveAnalyzer::poll`, which takes
+  the records out and measures them, and `report` for a `LiveReport`:
+  the last whole window (a `Report`, as of a capture), the window still
+  filling, and totals since the start.
+- Windows (10 s unless set) keep memory bound: one `Analyzer` of one
+  stream or one pair, begun again at each window. A window begins with
+  each leg's last packet of the window before, so a loss between two
+  windows is counted, once, in the later one.
+- A window in which the tap dropped records is not judged, and nothing
+  is measured across the hole: what the tap missed is this program
+  falling behind, not the network's loss. The totals say how many
+  windows and records.
+- `LiveReport::not_seen` says in words what this way does not see: PTP
+  messages (so no leader, no path delay, nothing of other hosts' PTP;
+  RTP timestamps are held against the receiver's clock only when the
+  caller says it is PTP time), VLAN tags, packets the socket did not
+  take, DSCP and time to live where the platform's socket hides them,
+  and, when arrival times are the program's own and not the kernel's or
+  the card's, that the timing figures hold the program's scheduling.
+
+Anyway Route calls this once for each stream it receives: `tap(n)`, the
+writer to the receive thread, a `LiveAnalyzer` beside its other state,
+`poll` on its status cadence. `anyway analyze --live` (Anyway Stream) is
+the same on a socket of its own.
+
+## Packets sent in bursts
+
+A sender that wakes once for every k packets and sends them back to
+back cannot do better than a TS-DF of (k − 1) packet times: the k
+packets leave together, and their timestamps are a packet time apart.
+What its wake adds (the timer's and the scheduler's lateness) comes on
+top. Against AES67-2023 clause 7.5:
+
+| Packets a wake | TS-DF, at least | 1 ms | 333 µs | 125 µs | Sender ("should" within 1 packet time, "shall" within 17 or 17 ms) | A receiver with the least buffer it shall have (3 packet times) | A receiver with the buffer it should have (20 packet times or 20 ms) |
+|---|---|---|---|---|---|---|---|
+| 1 | 0 | 0 | 0 | 0 | strict, by as much as its wake is on time | holds | holds |
+| 2 | 1 packet time | 1 ms | 333 µs | 125 µs | at the edge: strict only if its wake is never late, so in practice loose (WARN) | holds, with 2 packet times left for the network and the wake | holds |
+| 4 | 3 packet times | 3 ms | 1 ms | 375 µs | loose (WARN); never beyond | at the edge: nothing left, so any lateness under-runs it | holds |
+
+ST 2110-30 clause 7 takes AES67's clause 7.5 as it is, so its receivers
+are the two columns above. The verdict does not depend on the packet
+time: the bounds are in packet times (the 17 ms and 20 ms caps bind only
+over 1 ms). Dante receivers are set by a latency in milliseconds, not in
+packet times; their figures are not in a standard we hold and are not
+given here.
+
+Measured, not derived: `tests/burst_capture.rs` sends each case over
+loopback in a network namespace, captures with tcpdump and prints the
+TS-DF of each second. The one requirement it makes is the floor above,
+and that held in every run. The figures above the floor are the
+machine's scheduling. On the desktop it was written on they were of no
+use: with a load average of 8 to 40 from other work, one packet a wake
+at 1 ms gave a least TS-DF anywhere from 19 µs to 4 ms between runs. It
+is to be run on a quiet machine (the command is at the file's head).
+
+## What Route's screens should show
+
+Words only; the layout is a later pass. Everything named is a field of
+`Report` or `LiveReport`.
+
+A stream's row in the routing page, always:
+
+- One state: good, warning, failing, or not measured, from
+  `totals.worst`, with the one verdict that set it in words.
+- Packets lost since the start (`totals.lost`), and when the last loss
+  was.
+
+A stream's own screen, from the last whole window and the totals:
+
+- Loss: lost, reordered, duplicate; the longest gap; restarts of the
+  sender. For a pair, each leg's and what was lost on both.
+- Timing: the sender timing class (strict, loose, beyond) and the
+  largest TS-DF in packet times and in time, beside the receiver's own
+  buffer setting in the same units, so that "the stream needs 3 ms and
+  this receiver holds 2 ms" is read off. The TS-DF of each second as a
+  series; the packet interval histogram.
+- Latency: arrival less RTP timestamp (mean and largest) when the
+  receiver's clock is on the leader's time; otherwise "not measured",
+  with the reason.
+- The description against the wire: one line for each field that
+  differs, none when all agree.
+- Every verdict, worst first: check, level, the text, the clauses, and
+  "this tool's own bound" where it is. `n/a` verdicts last, each with
+  what was missing.
+- What this way of measuring does not see (`not_seen`), once, at the
+  foot.
+- Windows not judged, with the count of records the tap dropped: a sign
+  the machine is short of time, shown as the machine's, not the
+  stream's.
+
+A PTP screen, from a capture's report or, later, the engine's own
+follower (the live tap sees no PTP):
+
+- Each domain: the leader, its grandmaster, what it announces, the
+  profile guess with the word "guess".
+- Announce and Sync intervals, stated and measured.
+- Changes of leader and steps of its time as a timeline.
+- Path delay of each requester as a series, jumps marked
+  (`path_delays`).
+
+A capture file dropped on the page gets the same stream and PTP
+screens, with the capture's own lines first: frames, what was not IP,
+flows dropped, a capture that broke off, descriptions left out.
+
+Not to show: a single "score", or a pass where the report says not
+measured.
 
 ## Bounds
 
@@ -279,7 +404,8 @@ ST 2022-7 pairs; 1024 ports and 1024 requesters a PTP domain; 256 of
 each kind of event kept one by one (the counts cover all); 600 TS-DF
 periods kept one by one; up to 2048 packets of a stream held while its
 rate is not known, 32 before the flow has shown a stream, and 65 536
-over all streams; 16 different values of each tallied field. A stream
+over all streams; 16 different values of each tallied field. A live
+tap is 32 bytes a record (131 kB for 4096). A stream
 costs a few KiB, about 70 KiB once it is a leg of a pair. Measured: a
 2.6 MB capture of 33 000 datagrams to as many flows that are not
 streams peaks at 35 MB resident in the debug build of the command
@@ -293,8 +419,7 @@ truncation of a frame.
 
 Phase 2 (library and command):
 
-- Path delay and offset as series over the capture, and with them
-  Route's path-delay-jump rule and a capture clock's drift.
+- The capture clock's offset as a series, and with it its drift.
 - IP fragments put back together, PTP over Ethernet (ethertype
   0x88F7), unicast PTP negotiation, the ST 2059-2 synchronisation
   metadata TLV, management messages (profile identity from
@@ -308,14 +433,14 @@ Phase 2 (library and command):
   mode (`TSMODE`) held against the measured arrival less timestamp.
 - A measured receiver model: the buffer a receiver of 3 and of 20 packet
   times would have under-run with (AES67-2023 7.5).
-- Live capture in the command (`anyway analyze --live`), which needs a
-  raw socket and so a permission; the library needs nothing new for it.
+- Capturing in the command (every stream and the PTP on an interface),
+  which needs a raw socket and so a permission. `--live` joins one
+  stream and needs none.
 
-Phase 3 (Anyway Route, after its page pull requests land): the core
-feeds `Analyzer::datagram` from the traffic it receives, or opens a
-capture file; the page shows the report (verdict list with clauses,
-interval histogram, TS-DF series, PTP timeline) from the same types
-through WASM.
+Phase 3 (Anyway Route): the core gives each receiving stream a tap and
+polls a `LiveAnalyzer`, or opens a capture file; the page shows the
+reports from the same types through WASM ("What Route's screens should
+show").
 
 ## Tests
 
