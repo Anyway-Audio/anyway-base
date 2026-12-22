@@ -1,0 +1,61 @@
+<!--
+SPDX-License-Identifier: AGPL-3.0-or-later
+Copyright (C) 2026 Chase Fiore
+-->
+
+# Design: HTTPS and access tokens in anyway-http (2026-12-22)
+
+What `anyway-http`'s features `tls`, `self-signed` and `auth` do, why, and
+what was measured. The code's own documentation has the details.
+
+Specifications read (AMWA, public): BCP-003-01 v1.0.1, BCP-003-02 v1.0.0,
+BCP-003-03 v1.0.0, IS-10 v1.0.1, each at the head of its `v1.0.x` branch
+of 2026-11-20.
+
+## Choices
+
+| Question | Choice | Why, and what it costs |
+|---|---|---|
+| TLS library | rustls 0.23 on ring, through tokio-rustls | Anyway Control's secure transport has the same two, so a program that has both features builds one TLS library. ring has no post-quantum key exchange (rustls marks its ring provider deprecated for that); traffic recorded now could be read by a large quantum computer later |
+| Suites | The seven BCP-003-01 lists that rustls has, in its order, the server's order deciding | The eight others (CBC, DHE) are SHOULD; rustls leaves them out on purpose. A client with only those cannot connect; one that meets the document has the mandatory suite |
+| HTTP or HTTPS | Said for each listener. Both: two ports. No guessing on one port, no redirect | A program that wants both opens two listeners |
+| Operator's certificates | PEM files, several at once (RSA and ECDSA), replaced while running | The program watches the files or takes a signal; the crate reads no path by itself |
+| No authority on the LAN | A certificate the device makes, only when the program asks | Every browser warns on a full page, and a WebSocket to the device fails without a word until that was passed. It keeps out who listens, not who stands between. So it is not a default, and the routing page stays on plain HTTP unless the operator chooses otherwise |
+| Provisioning (BCP-003-03, EST) | Later. `Tls::replace` is where it will hand its certificates | Certificates are installed by hand until then |
+| HSTS | Off until asked for | BCP-003-01 says SHOULD, and that the user can turn it off. It binds the host name on every port (RFC 6797 section 8.3), so it would shut a routing page on plain HTTP under the same name, and it cannot be taken back by a device that lost its certificate. Left off, the AMWA suite's HSTS test says "optional, not done" |
+| Tokens without TLS | Not possible in the API | A bearer token sent in the clear is anybody's. A test bench without TLS cannot use tokens |
+| Token library | None: ring checks the signature, serde_json and base64ct read the text | IS-10 has one algorithm (RS512) and forbids others, so the choice an attacker gets from a general library is not there. Our own code reads three base64 parts and the claims; it is fuzzed |
+| Which issuers | Those the program names. A token of another is refused with nothing looked up | IS-10 (a SHOULD) would have a device fetch keys from whatever `iss` says when its certificate is good: then every holder of a plant certificate can let anybody in. The AMWA test "No Matching Public Keys" expects that and will warn unless its second server is named too |
+| Path form | A path not in its normal form is refused (400), not normalised | The path checked is then the path the service sees. A client that encodes what needs no encoding is refused |
+| Clock | No grace for `exp`, `iat`, `nbf`; a clock before 2026 is no clock (503) | IS-10 gives no grace. A device a second behind its authorization server refuses a token made that very second, if it has `iat` |
+
+## A slow or flooding client
+
+An API connection holds a handshake place, not a seat, until its
+handshake is done: 64 places, 16 for an address, 5 s each. A newcomer that
+finds none closes the oldest of the address that has the most. On the
+page listener an unfinished handshake is a connection without a head and
+gives way by the rules that were there.
+
+Not bounded: the processor time of whole handshakes. Each costs the
+device a signature, and an address may begin them as fast as it can. The
+peer filter (local subnets) is what stands before it.
+
+## Size
+
+A program of one listener and nothing else, x86-64 Linux, `opt-level =
+"z"`, LTO, one codegen unit, `panic = "abort"`, stripped (rustc 1.100.1):
+
+| Features | Bytes | More than before |
+|---|---:|---:|
+| `tokio` | 470,992 | |
+| `tls` | 1,305,264 | 834,272 |
+| `tls`, `self-signed` | 1,359,824 | 54,560 |
+| `auth` (has `tls`) | 1,585,416 | 280,152 over `tls` |
+| all | 1,636,088 | 1,165,096 over `tokio` |
+
+Memory for each connection, and a 32-bit or ARM device: not measured.
+
+## Tested with other people's tools
+
+(to come)

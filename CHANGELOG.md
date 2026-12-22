@@ -91,6 +91,22 @@ repository and are in
   (`io::Pieces`). A control character above 0x7f in a request target is
   refused (found by the fuzzer).
 
+- **Breaking** `anyway-http`: an upgrade is handed over on a `conn::Conn`,
+  which may be under TLS, where it was a `TcpStream`: in `api::Upgrade`
+  (`Pieces<Conn>`) and `page::Upgraded`. `UncheckedRequest` has a new
+  field, `authorization`; its `Debug` shows neither that nor an
+  `access_token` in the target. Two `Authorization` headers are 400.
+- `anyway-http`: HTTPS as AMWA BCP-003-01 asks (feature `tls`:
+  `api::Server::tls`, `page::Pool::with_tls`), certificates changed with
+  no restart (`Tls::replace`), and a device's own certificate (feature
+  `self-signed`). A connection holds no seat before its handshake is
+  done. Off by default.
+- `anyway-http`: access tokens, the resource server's side of AMWA IS-10
+  (feature `auth`: `auth::Authorizer`, `api::Server::tls_and_tokens`).
+  Over HTTPS only. Off by default.
+- `anyway-http`: the feature `tokio` builds by itself (it lacked tokio's
+  `rt`).
+
 ## 0.1.0-beta.9
 
 Six crates: `anyway-dns`, `anyway-stream-proto` and `anyway-ptp-servo`,

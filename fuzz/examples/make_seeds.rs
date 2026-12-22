@@ -11,6 +11,7 @@ use anyway_link_core::wire::{self as link, MAX_BYTES};
 use anyway_stream_proto::ptp::{self, Announce, ClockIdentity, Header, Message, PortIdentity};
 use anyway_stream_proto::rtp::{RtpHeader, HEADER_LEN};
 use anyway_stream_proto::sap;
+use base64ct::{Base64UrlUnpadded, Encoding};
 use std::net::Ipv4Addr;
 use std::path::PathBuf;
 
@@ -384,5 +385,27 @@ fn main() {
         ("port", "localhost:065536"),
     ] {
         put(&root, "http_host", name, text.as_bytes());
+    }
+    // The claims are IS-10's own example's; the key is no key: nobody has
+    // the private half.
+    let claims = r#"{"iss":"https://auth.example.com","sub":"username@example.com","aud":["https://node-*.example.com"],"iat":1548779460,"exp":1548783060,"scope":"registration query connection","client_id":"a-client","x-nmos-registration":{"read":["*"]},"x-nmos-query":{"read":["*"],"write":["subscriptions/*"]},"x-nmos-connection":{"read":["*"],"write":["single/*"]}}"#;
+    let header = r#"{"typ":"JWT","alg":"RS512","kid":"a"}"#;
+    let part = |b: &[u8]| Base64UrlUnpadded::encode_string(b);
+    let n = part(&[&[0xc5][..], &[0x5a; 254], &[1]].concat());
+    let key_set = format!(
+        r#"{{"keys":[{{"kty":"RSA","use":"sig","alg":"RS512","kid":"a","n":"{n}","e":"AQAB"}}]}}"#
+    );
+    let token = format!(
+        "{}.{}.AAAA",
+        part(header.as_bytes()),
+        part(claims.as_bytes())
+    );
+    for (name, text) in [
+        ("claims", claims),
+        ("header", header),
+        ("key_set", &key_set),
+        ("token", &token),
+    ] {
+        put(&root, "http_token", name, text.as_bytes());
     }
 }
