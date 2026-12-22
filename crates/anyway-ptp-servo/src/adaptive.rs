@@ -7,16 +7,16 @@
 //!
 //! Why: a single filter must be told how much the clock wanders. Told
 //! too little, it trusts its frequency too long and the offset drifts
-//! away when the clock warms up; told too much, it follows the reading
-//! noise as PI does. Replayed on the bench's six recorded runs of a
-//! Raspberry Pi 5's system clock (aes-coordination `notes/phc-cmp*`), the
-//! Kalman servo with the crystal model has a p99 of 130 and 160 ns in the
-//! two runs taken while the board warmed, where PI has 92 and 59; this
-//! servo has 83 and 56 there, and a p99 at or under PI's in all six runs
-//! against the 16 s stand-in for the truth (five of six against an 8 s
-//! one: the first warm-up run, 60 against 51 ns, is the exception). On
-//! the modelled clock it is within 4 % of a Kalman filter told the true
-//! model, at every read rate. See `RESULTS.md`, "The system clock".
+//! away when the clock's frequency moves; told too much, it follows the
+//! reading noise as PI does. The recorded runs of a Raspberry Pi 5's
+//! system clock have both: quiet stretches, and moments when the
+//! frequency changes by tens of ppb in seconds. Replayed through two such
+//! runs, the Kalman servo with the crystal model has a p99 of 130 and
+//! 160 ns where PI has 92 and 59; this servo has 83 and 56, with a lower
+//! RMS than PI in five of the six runs. On the modelled clock it is within
+//! 4 % of a Kalman filter told the true model. See `RESULTS.md`, "The
+//! system clock", which says also what these six runs cannot show: the
+//! servo's settings were chosen on them.
 //!
 //! How (no allocation, `no_std`):
 //!

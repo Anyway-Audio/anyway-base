@@ -15,18 +15,18 @@
 //!   from 8 s on (58 to 77 ns at 16 s, 147 to 248 ns at 32 s); a random
 //!   walk of 1.75 × 10⁻⁹ at 1 s gives 22 / 60 / 150 ns at 8 / 16 / 32 s.
 //!
-//! The errors in the recorded runs are Gaussian: p99 is 2.3 to 2.6 times
-//! the RMS and the largest of 540 samples 2.8 times, and no reading's
-//! bracket was wider than usual after the first two seconds (24 of 3600
-//! judge readings off the 1037 / 1055 / 1056 ns modes, all at the start).
-//! So the tail is the RMS: what limits it is how much read noise and
-//! wander the servo lets through, not outliers or late readings.
+//! What it leaves out: the recorded clock is not stationary. In three of
+//! the four `anyway phc sys` runs it changes frequency by several tens of
+//! ppb within seconds, once a run, as the reading's bracket narrows from
+//! 1055 to 1000 ns for about five seconds (cause not known). The largest
+//! errors of set 1's runs are there, and the model has no such event: its
+//! p99.9 and maximum are for a quiet clock.
 //!
 //! [`synthetic`] makes a [`FreeRun`] from the model at any read rate,
 //! with the true offset as its reference, so [`replay::replay`] gives
 //! the **true** error. That a reading's noise stays 18 ns and independent
-//! at rates above 1 Hz is an assumption (**UNVERIFIED**): the bench
-//! protocol (`docs/phc-perf-protocol.md`) measures it.
+//! at rates above 1 Hz is an assumption: Anyway Stream's bench protocol
+//! (its `docs/phc-perf-protocol.md`) measures it on a card.
 //!
 //! [`replay::replay`]: crate::replay::replay
 

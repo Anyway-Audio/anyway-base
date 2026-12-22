@@ -144,11 +144,11 @@ fn replaying_a_pi_log_through_pi_gives_back_the_recorded_offsets() {
 /// (`PTP_SYS_OFFSET_EXTENDED`, 5 samples, 1 Hz, 600 s), real output of
 /// the bench of 2026-12-21: linuxptp 4.2's phc2sys, `anyway phc sys`
 /// (beta.6, the Kalman servo with the crystal model), and `anyway phc sys`
-/// while the board was still warming (the Kalman servo with the crate's
-/// default model, before the crystal model).
+/// in a run where the clock's frequency changed suddenly at 432 s (the
+/// Kalman servo with the crate's default model, before the crystal model).
 const PHC2SYS: &str = include_str!("data/phc2sys-4.2-pi5-realtime.log");
 const ANYWAY: &str = include_str!("data/anyway-phc-sys-pi5-kalman.log");
-const WARMING: &str = include_str!("data/anyway-phc-sys-pi5-warming.log");
+const DISTURBED: &str = include_str!("data/anyway-phc-sys-pi5-disturbed.log");
 
 fn crystal() -> KalmanConfig {
     KalmanConfig {
@@ -209,7 +209,7 @@ fn the_adaptive_servo_s_tail_is_no_worse_than_pi_s_on_the_bench_logs() {
     for (name, text) in [
         ("phc2sys", PHC2SYS),
         ("anyway", ANYWAY),
-        ("warming", WARMING),
+        ("disturbed", DISTURBED),
     ] {
         let free = replay::reconstruct(&replay::parse(text, None), &ReplayConfig::default());
         let f0 = free.start_freq_ppb;
@@ -218,7 +218,7 @@ fn the_adaptive_servo_s_tail_is_no_worse_than_pi_s_on_the_bench_logs() {
         let rp = replay::replay(&free, &mut pi, StampSource::Hardware);
         let ra = replay::replay(&free, &mut ad, StampSource::Hardware);
         let (p, a) = (p99(&rp.error_ns), p99(&ra.error_ns));
-        // In 540 samples the p99 is the sixth largest: in the warming run
+        // In 540 samples the p99 is the sixth largest: in the disturbed run
         // the five largest of both servos are one disturbance of the clock
         // itself (PI 146 / 142 / 126 / 118 / 74 ns, adaptive 157 / 155 /
         // 138 / 108 / 74), so it is held to PI's within 5 %.

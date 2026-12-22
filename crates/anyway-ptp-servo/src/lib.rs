@@ -194,8 +194,9 @@ pub struct Estimate {
     pub freq_std_ppb: Option<f64>,
 }
 
-/// Which servo it is.
+/// Which servo it is. More may come: a `match` needs a `_` arm.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ServoKind {
     /// [`PiServo`].
     Pi,

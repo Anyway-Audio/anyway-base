@@ -14,16 +14,19 @@ repository and are in
 
 To be released as `0.1.0-beta.8`, the first release from this repository.
 
-- `anyway-ptp-servo`: an adaptive servo (`adaptive`), a model of a bench
-  system clock (`bench`), replay of Anyway's own `phc sys` logs, and the
-  matching `anyway-servo` commands. Written in Anyway Stream's pull
-  request 155 and brought here before it merged there. **Breaking**
-  (`anyway-ptp-servo`, settling): `ServoKind` gains `Adaptive` and
-  `replay::Program` gains `Anyway`; neither enum is `#[non_exhaustive]`,
-  so a `match` over either with no `_` arm must add the variant.
+- `anyway-ptp-servo`: an adaptive servo (`adaptive`, a bank of Kalman
+  filters that needs no oscillator model), a model of a system clock read
+  against a card's clock (`bench`), replay of Anyway's own `phc sys`
+  logs, and the matching `anyway-servo` commands. Written in Anyway
+  Stream's pull request 155 and brought here before it merged there.
+- **Breaking** (`anyway-ptp-servo`, settling): `ServoKind` gains
+  `Adaptive` and `replay::Program` gains `Anyway`, and both enums are now
+  `#[non_exhaustive]`, so a `match` on either needs a `_` arm. Later
+  variants are then no break.
 - The three crates are released from this repository
   (https://github.com/Anyway-Audio/anyway-base), with one version for all
-  of them. Their names, their APIs and their features are as they were.
+  of them. Their names and features are as they were, and so are their
+  APIs but for the changes to `anyway-ptp-servo` above.
 - `anyway-dns`: `0.1.0-beta.4` to `0.1.0-beta.8`. No change to its code;
   the version joins the others'.
 - `anyway-stream-proto`: `ptp` gains the peer delay messages (Pdelay_Req,
@@ -33,4 +36,3 @@ To be released as `0.1.0-beta.8`, the first release from this repository.
 - `anyway-stream-proto` depends on `anyway-dns` by an ordinary
   requirement, not `=`. It has a README of its own on crates.io (it
   showed Anyway Stream's before).
-- `anyway-ptp-servo`: no change to its code.

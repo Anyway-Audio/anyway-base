@@ -36,8 +36,10 @@
 use crate::metrics::{summarize, Summary};
 use crate::{PiConfig, PiServo, Sample, Servo, ServoState, StampSource};
 
-/// Which program printed a line.
+/// Which program printed a line. More may come: a `match` needs a `_`
+/// arm.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Program {
     /// ptp4l.
     Ptp4l,
