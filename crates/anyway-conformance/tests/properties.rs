@@ -110,6 +110,14 @@ fn residual_snapshot(p: Product) -> DepartureSet {
             "ptp.time-source",
             "aes67.gmid-eui64",
             "stream.card-profile",
+            "ptp.sync-required",
+            "ptp.records-kept",
+            "ptp.stated-interval",
+            "ptp.listen-floor",
+            "ptp.first-delay-req",
+            "ptp.follower-priority",
+            "st2059-2.fixed-values",
+            "st2059-2.pdelay-interval",
         ]),
         Product::Clock => ids(&[
             "ptp.clock-identity",
@@ -137,6 +145,17 @@ fn residual_snapshot(p: Product) -> DepartureSet {
             "mdns.conflict-hold",
             "nmos.bcp-003-01",
             "nmos.is-10",
+            "nmos.no-reapply",
+            "nmos.sends-left-out",
+            "nmos.second-leg",
+            "nmos.source-port",
+            "nmos.unicast-dns-sd",
+            "ptp.sync-required",
+            "ptp.records-kept",
+            "ptp.stated-interval",
+            "ptp.listen-floor",
+            "ptp.first-delay-req",
+            "ptp.follower-priority",
             "aes67.domain-mismatch",
             "aes67.rtcp",
             "sap.interval",
@@ -190,7 +209,7 @@ fn strict_with_no_overrides_leaves_only_the_residuals() {
 /// the resolver's own rule: a wrong kind or product on a row shows here.
 fn today_snapshot(p: Product) -> DepartureSet {
     // ptp.clock-identity and ptp.profile-identifier: retired in Stream.
-    const PTP_STREAM: [&str; 9] = [
+    const PTP_STREAM: [&str; 15] = [
         "aes67.priority1",
         "aes67.announce-interval",
         "aes67.announce-timeout",
@@ -200,6 +219,12 @@ fn today_snapshot(p: Product) -> DepartureSet {
         "ptp.two-worse-announces",
         "ptp.manufacturer-identity",
         "aes67.sync-fallback",
+        "ptp.sync-required",
+        "ptp.records-kept",
+        "ptp.stated-interval",
+        "ptp.listen-floor",
+        "ptp.first-delay-req",
+        "ptp.follower-priority",
     ];
     let mut names: Vec<&str> = Vec::new();
     match p {
@@ -249,6 +274,8 @@ fn today_snapshot(p: Product) -> DepartureSet {
                 "sap.hold-cap",
                 "sap.ttl",
                 "aes70.private-listener",
+                "nmos.no-reapply",
+                "nmos.sends-left-out",
             ]);
         }
         Product::Phone => {

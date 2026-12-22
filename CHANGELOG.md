@@ -12,6 +12,18 @@ repository and are in
 
 ## Unreleased
 
+- `anyway-conformance`: 13 new rows in the departure registry, each for
+  something Anyway Stream or Anyway Route does today that no row said.
+  For PTP: `ptp.sync-required`, `ptp.records-kept`,
+  `ptp.stated-interval`, `ptp.listen-floor`, `ptp.first-delay-req` and
+  `ptp.follower-priority`; for ST 2059-2, `st2059-2.fixed-values` and
+  `st2059-2.pdelay-interval`; for NMOS, `nmos.no-reapply`,
+  `nmos.sends-left-out`, `nmos.second-leg`, `nmos.source-port` and
+  `nmos.unicast-dns-sd`. None has a switch, so strict shows them as
+  residual and no product has to carry anything out. A statement for
+  AES67, IEEE 1588, ST 2059-2 or NMOS has to name those against its
+  standard before it can be made again.
+
 ## 0.1.0-beta.10
 
 Eight crates. Two are new: `anyway-http` and `anyway-trust`.

@@ -11,14 +11,14 @@ fn count(kind: Kind) -> usize {
 
 #[test]
 fn the_counts_of_the_design() {
-    // 36 departures against the current editions: 25 D, 9 O and 2 X.
-    assert_eq!(count(Kind::D), 25);
+    // 44 departures against the current editions: 33 D, 9 O and 2 X.
+    assert_eq!(count(Kind::D), 33);
     assert_eq!(count(Kind::O), 9);
     assert_eq!(count(Kind::X), 2);
-    // 5 older-edition rows and 11 shortfalls (the control network row
+    // 5 older-edition rows and 16 shortfalls (the control network row
     // moved to AES70-2018 after the #157 review).
     assert_eq!(count(Kind::E), 5);
-    assert_eq!(count(Kind::G), 11);
+    assert_eq!(count(Kind::G), 16);
 }
 
 #[test]
