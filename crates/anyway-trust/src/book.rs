@@ -188,6 +188,16 @@ impl DeviceLock {
     }
 }
 
+/// An address a peer was seen at. Not printed.
+#[derive(Clone, PartialEq, Eq)]
+struct SeenAt(IpAddr);
+
+impl fmt::Debug for SeenAt {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("(an address)")
+    }
+}
+
 /// One approved peer.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -205,9 +215,9 @@ pub struct Peer {
     pub added_by: By,
     /// The keys it had before, oldest first.
     pub was: Vec<Fingerprint>,
-    /// The address it was last seen at, for the host's own use (a place
-    /// kept for it, say): never proof of anything, and not to be shown.
-    pub last_address: Option<IpAddr>,
+    /// The address it was last seen at: only to be compared
+    /// ([`PeerBook::controller_seen_at`]).
+    seen_at: Option<SeenAt>,
     /// For [`Use::Unknown`], the use as it was written.
     raw: Option<String>,
 }
@@ -228,7 +238,7 @@ impl Peer {
             added,
             added_by,
             was: Vec::new(),
-            last_address: None,
+            seen_at: None,
             raw: None,
         }
     }
@@ -266,7 +276,7 @@ impl From<PeerEntry> for Peer {
             added: e.added,
             added_by: e.added_by,
             was: e.was,
-            last_address: e.last_address,
+            seen_at: e.last_address.map(SeenAt),
             raw,
         }
     }
@@ -286,7 +296,7 @@ impl From<&Peer> for PeerEntry {
             added: p.added,
             added_by: p.added_by.clone(),
             was: p.was.clone(),
-            last_address: p.last_address,
+            last_address: p.seen_at.as_ref().map(|at| at.0),
         }
     }
 }
@@ -447,11 +457,20 @@ impl PeerBook {
         Ok(())
     }
 
-    /// Notes the address `key`'s peer was seen at ([`Peer::last_address`]);
-    /// whether that is news.
+    /// Notes the address `key`'s peer was seen at; whether that is news. It
+    /// is written in the file, for [`PeerBook::controller_seen_at`], and
+    /// given out by nothing: where people are is not for a log or a list.
     pub fn saw(&mut self, key: &Fingerprint, at: IpAddr) -> bool {
         let peer = self.peers.iter_mut().find(|p| p.key == *key);
-        peer.is_some_and(|p| p.last_address.replace(at) != Some(at))
+        peer.is_some_and(|p| p.seen_at.replace(SeenAt(at)) != Some(SeenAt(at)))
+    }
+
+    /// Whether an approved controller was last seen at `at`: to keep it a
+    /// place, never as proof of who is there.
+    pub fn controller_seen_at(&self, at: IpAddr) -> bool {
+        self.peers
+            .iter()
+            .any(|p| p.seen_at == Some(SeenAt(at)) && self.role(&p.key).is_some())
     }
 
     /// Changes the role of an approved controller; whether `key` is one.

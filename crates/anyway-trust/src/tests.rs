@@ -887,7 +887,12 @@ fn the_last_address_is_kept() {
     let at = "192.0.2.7".parse().unwrap();
     assert!(b.saw(&fp(1), at) && !b.saw(&fp(1), at) && !b.saw(&fp(2), at));
     assert!(b.to_json().contains(r#""last_address": "192.0.2.7""#));
-    assert_eq!(PeerBook::from_json(b.to_json().as_bytes()), Ok(b));
+    assert!(b.controller_seen_at(at));
+    // Not shown by a debug print, so not by a log of an event either.
+    assert!(!alloc::format!("{b:?}{:?}", b.peers()).contains("192.0.2.7"));
+    assert_eq!(PeerBook::from_json(b.to_json().as_bytes()).as_ref(), Ok(&b));
+    b.remove(&fp(1), 1);
+    assert!(!b.controller_seen_at(at));
 }
 
 #[test]
