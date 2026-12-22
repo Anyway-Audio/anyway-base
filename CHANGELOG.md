@@ -12,6 +12,10 @@ repository and are in
 
 ## Unreleased
 
+- `anyway-link-core`: a link's delay no longer begins to grow for a round
+  trip that was long for a moment. The rule is that too little of the delay
+  was left for ten seconds, and the round trip was judged only as it was at
+  the end of them.
 - `anyway-clock-discipline`: `SysStatus::estimated_error_ns` is how far
   off the clock is estimated to be, to be said beside "locked" (none
   with the PI servo, which has no model of its error); with
