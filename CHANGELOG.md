@@ -12,6 +12,10 @@ repository and are in
 
 ## Unreleased
 
+- New crate `anyway-conformance` (settling): the conformance switch
+  every Anyway product reads its setting with. Written in Anyway
+  Stream's pull request 157 and brought here before it merged there.
+
 ## 0.1.0-beta.8
 
 The first release from this repository.

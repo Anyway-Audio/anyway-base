@@ -1,0 +1,21 @@
+[package]
+name = "anyway-conformance"
+description = "Anyway's conformance switch: the registry of departures from the standards (clause numbers only), the setting's parser and printer, the resolver, the PTP parameter constraints, and clockIdentity from the IEEE 802 local address plan. no_std, no dependencies."
+edition = "2024"
+license.workspace = true
+version.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+homepage.workspace = true
+keywords = ["aes67", "ptp", "conformance", "aes70", "no-std"]
+categories = ["network-programming", "no-std"]
+readme = "README.md"
+
+# How settled the API is (README.md, "Versions and stability"): it may
+# still change between pre-releases, until it has met its first users.
+[package.metadata.anyway]
+stability = "settling"
+
+# None, by design: the crate builds for small devices and for WASM (the
+# page parses and resolves with the same code).
+[dependencies]
