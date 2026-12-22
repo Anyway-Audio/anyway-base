@@ -101,6 +101,17 @@ repository and are in
   `pcap` feature. Settling: the report's types may still change. The
   `anyway analyze` command stays in Anyway Stream. Design:
   `docs/design/analyzer.md`.
+  From its second review, before any release: an outage of about one
+  cycle of sequence numbers or more is counted as its loss, by the RTP
+  timestamp and the time gone; a step of the capture clock that the
+  PTP leader's Syncs show is not held against a stream or the leader's
+  intervals; RTP timestamps are held against the leader's time as each
+  packet comes, so a capture clock that drifts does not move them; a
+  flow to a described address is a stream from its second packet, not
+  its first, silent streams give way when 4096 are followed, and a
+  report gives 256 streams at most one by one; a report that leaves a
+  stream out is never a pass; and every level a bound of the tool's
+  own gives is marked (`OWN_BOUNDS_IN_PART`).
 
 ## 0.1.0-beta.8
 

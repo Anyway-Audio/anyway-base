@@ -18,6 +18,7 @@ use anyway_stream_proto::ts_df::TsDf;
 use serde::{Deserialize, Serialize};
 
 use crate::frame::Datagram;
+use crate::ptp::ClockView;
 use crate::sequence::{Arrival, Sequence, SequenceReport};
 use crate::stats::{Acc, Counted, Histogram, Spread, Tally};
 
@@ -110,6 +111,10 @@ struct Timing {
     /// clock offset of 0, kept continuous from the first packet's.
     latency: Acc,
     latency_first: Option<i128>,
+    /// The same less the capture clock's offset from a PTP leader's
+    /// time as each packet came, and which domain's leader.
+    reference: Acc,
+    reference_domain: Option<u8>,
     jitter: f64,
     jitter_max: f64,
     previous: Option<(i64, u32)>,
@@ -125,6 +130,8 @@ impl Timing {
             series: Vec::new(),
             latency: Acc::default(),
             latency_first: None,
+            reference: Acc::default(),
+            reference_domain: None,
             jitter: 0.0,
             jitter_max: 0.0,
             previous: None,
@@ -140,7 +147,9 @@ impl Timing {
         (v + half).rem_euclid(Self::CYCLE) - half
     }
 
-    fn arrival(&mut self, arrival_ns: i64, timestamp: u32) {
+    /// Takes a packet. `reference` is a PTP domain and the capture
+    /// clock less its leader's time now, when that is known.
+    fn arrival(&mut self, arrival_ns: i64, timestamp: u32, reference: Option<(u8, i64)>) {
         let rate = i128::from(self.rate);
         if let Some(period) = self.ts_df.arrival(arrival_ns, timestamp) {
             self.ts_df_acc.add(period.ts_df_ns as i64);
@@ -159,6 +168,13 @@ impl Timing {
             Some(first) => first + Self::wrap(raw - first),
         };
         self.latency.add((scaled / rate) as i64);
+        if let Some((domain, offset)) = reference {
+            if self.reference_domain.replace(domain) != Some(domain) {
+                self.reference = Acc::default();
+            }
+            self.reference
+                .add(((scaled / rate) as i64).saturating_sub(offset));
+        }
         if let Some((a0, t0)) = self.previous {
             // RFC 3550 6.4.1 and A.8, in nanoseconds.
             let sent = i64::from(timestamp.wrapping_sub(t0) as i32) as f64 * 1e9 / self.rate as f64;
@@ -195,6 +211,144 @@ pub(crate) fn payload_hash(payload: &[u8]) -> u32 {
     })
 }
 
+/// How long a doubt waits for the PTP leader's Syncs to say whether
+/// the capture clock stepped (4 s: two of the longest Sync intervals
+/// AES67's profiles allow), and how old the newest Sync held against
+/// the one before may be for a doubt to be raised at all.
+const DOUBT_NS: i64 = 4_000_000_000;
+
+/// What is measured of a stream's timing, within its runs of packets.
+#[derive(Debug, Clone)]
+struct Run {
+    timestamp_steps: Tally,
+    intervals: Acc,
+    histogram: Histogram,
+    /// How far the RTP timestamp has advanced, and over how long, in
+    /// the runs of packets between discontinuities.
+    advanced: i64,
+    timed_ns: i64,
+    discontinuities: u64,
+    /// Breaks that were steps of the capture clock, which the PTP
+    /// leader's Syncs showed: not the stream's.
+    clock_steps: u64,
+    timing: Option<Timing>,
+}
+
+/// One packet after another, as a [`Run`] takes it.
+struct Step {
+    /// From the last packet's arrival to this one's.
+    interval: i64,
+    /// The RTP timestamp's advance, and the time it says went by.
+    timestamp: u32,
+    said: i64,
+    /// Further on in the stream than the last packet.
+    forward: bool,
+    /// The next sequence number.
+    next: bool,
+    /// The numbering began again here.
+    restart: bool,
+}
+
+impl Step {
+    /// How far the capture clock and the RTP timestamps parted.
+    fn parted(&self) -> i64 {
+        self.interval.saturating_sub(self.said)
+    }
+}
+
+impl Run {
+    fn measured_rate(&self) -> Option<f64> {
+        (self.timed_ns > 0 && self.advanced > 0)
+            .then(|| self.advanced as f64 * 1e9 / self.timed_ns as f64)
+    }
+
+    fn new() -> Run {
+        Run {
+            timestamp_steps: Tally::default(),
+            intervals: Acc::default(),
+            histogram: Histogram::intervals(),
+            advanced: 0,
+            timed_ns: 0,
+            discontinuities: 0,
+            clock_steps: 0,
+            timing: None,
+        }
+    }
+
+    /// Takes a packet after another; `clock_step` when the capture
+    /// clock is taken to have stepped between the two. Returns whether
+    /// the timing broke here.
+    fn packet(&mut self, step: &Step, clock_step: bool) -> bool {
+        // A packet further on that the clock says came before the last
+        // one: the clock stepped back. Or the clock and the timestamps
+        // part by more than any network holds audio: the clock stepped
+        // on, the sender paused, or its timestamps began again.
+        let broke = clock_step
+            || step.restart
+            || (step.forward
+                && (step.interval < -BACKWARD_NS || step.parted().saturating_abs() > BREAK_NS));
+        if broke {
+            if clock_step {
+                self.clock_steps += 1;
+            } else {
+                self.discontinuities += 1;
+            }
+            if let Some(timing) = &mut self.timing {
+                timing.restart();
+            }
+            return true;
+        }
+        if step.next {
+            self.timestamp_steps.add(step.timestamp);
+        }
+        self.intervals.add(step.interval);
+        self.histogram.add(step.interval);
+        self.advanced += i64::from(step.timestamp as i32);
+        self.timed_ns += step.interval;
+        false
+    }
+}
+
+/// A packet came whose arrival and RTP timestamp part from the one
+/// before by more than a step of time ([`crate::ptp::STEP_NS`]): the
+/// sender or the network was late, or the capture clock stepped. The
+/// PTP leader's next Syncs say which; until they do the stream is
+/// measured both ways.
+#[derive(Debug, Clone)]
+struct Doubt {
+    /// The numbers of the two datagrams, among all given.
+    from: u64,
+    to: u64,
+    /// When the later one was seen.
+    seen_ns: i64,
+    parted_ns: i64,
+    /// The stream measured as if the capture clock stepped there.
+    world: Run,
+}
+
+impl Doubt {
+    /// Whether the capture clock stepped there: `None` while the
+    /// leader's Syncs have not said.
+    fn settled(&self, clock: Option<&ClockView>, now: i64) -> Option<bool> {
+        let Some(clock) = clock else {
+            return Some(false);
+        };
+        if let Some(step) = clock.step
+            && step.within(self.from, self.to)
+        {
+            let apart = self
+                .parted_ns
+                .saturating_sub(step.moved_ns)
+                .saturating_abs();
+            if apart <= crate::ptp::STEP_NS.max(step.moved_ns.saturating_abs() / 4) {
+                return Some(true);
+            }
+        }
+        let checked = clock.checked.is_some_and(|(_, tick)| tick >= self.to);
+        (checked || now.saturating_sub(self.seen_ns).saturating_abs() > DOUBT_NS).then_some(false)
+    }
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct Stream {
     pub(crate) key: Key,
@@ -205,7 +359,6 @@ pub(crate) struct Stream {
     payload_bytes: u64,
     pub(crate) payload_types: Tally,
     pub(crate) payload_lengths: Tally,
-    timestamp_steps: Tally,
     pub(crate) dscp: Tally,
     pub(crate) ttl: Tally,
     vlan: Tally,
@@ -219,16 +372,12 @@ pub(crate) struct Stream {
     /// Packets that were the next in order after the one before: what
     /// makes a flow of UDP an RTP stream.
     pub(crate) in_order: u64,
-    previous: Option<(i64, u16, u32)>,
-    intervals: Acc,
-    histogram: Histogram,
-    /// How far the RTP timestamp has advanced, and over how long, in
-    /// the runs of packets between discontinuities.
-    advanced: i64,
-    timed_ns: i64,
-    discontinuities: u64,
+    /// The last packet: when it came, its sequence number and RTP
+    /// timestamp, and its datagram's number.
+    previous: Option<(i64, u16, u32, u64)>,
+    run: Run,
+    doubt: Option<Box<Doubt>>,
     pending: Vec<(i64, u32, bool)>,
-    timing: Option<Timing>,
     /// The newest packets by sequence number: a few, and [`RECENT`] once
     /// the stream is a leg of a redundant pair.
     pub(crate) recent: Box<[Kept]>,
@@ -254,7 +403,6 @@ impl Stream {
             payload_bytes: 0,
             payload_types: Tally::default(),
             payload_lengths: Tally::default(),
-            timestamp_steps: Tally::default(),
             dscp: Tally::default(),
             ttl: Tally::default(),
             vlan: Tally::default(),
@@ -265,19 +413,18 @@ impl Stream {
             sequence: Sequence::default(),
             in_order: 0,
             previous: None,
-            intervals: Acc::default(),
-            histogram: Histogram::intervals(),
-            advanced: 0,
-            timed_ns: 0,
-            discontinuities: 0,
+            run: Run::new(),
+            doubt: None,
             pending: Vec::new(),
-            timing: None,
             recent: vec![Kept::default(); RECENT_ALONE].into_boxed_slice(),
         }
     }
 
     /// Takes one packet. `described_rate` is the rate of the stream's
-    /// description, once one is known.
+    /// description, once one is known; `tick` numbers the datagram
+    /// among all given; `clock` is what the PTP domain the stream is
+    /// held against says now.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn packet(
         &mut self,
         datagram: &Datagram<'_>,
@@ -286,6 +433,8 @@ impl Stream {
         described_rate: Option<u32>,
         payload: u32,
         pending_left: &mut usize,
+        tick: u64,
+        clock: Option<&ClockView>,
     ) -> Taken {
         let now = datagram.time_ns;
         self.packets += 1;
@@ -304,53 +453,81 @@ impl Stream {
         self.markers += u64::from(header.marker);
         self.udp_size_max = self.udp_size_max.max(datagram.payload.len() as u32 + 8);
         let arrival = self.sequence.packet(header.sequence, header.timestamp, now);
-        let mut broke = arrival == Arrival::Restart;
-        if let Some((a0, s0, t0)) = self.previous {
-            let interval = now - a0;
-            let step = header.timestamp.wrapping_sub(t0);
-            let forward = matches!(arrival, Arrival::InOrder | Arrival::AfterGap(_));
+        // A doubt the leader's Syncs have settled since the last packet.
+        if let Some(settled) = self.doubt.as_ref().and_then(|d| d.settled(clock, now)) {
+            let doubt = self.doubt.take().expect("just found");
+            if settled {
+                self.run = doubt.world;
+            }
+        }
+        let mut broke = false;
+        if let Some((a0, s0, t0, tick0)) = self.previous {
             // The time the timestamps say went by, where the rate is
             // known; where it is not, a second with no packet is a break.
             let rate = self
+                .run
                 .timing
                 .as_ref()
                 .map(|t| t.rate)
                 .or(described_rate)
                 .filter(|r| *r > 0);
-            let said = rate.map_or(0, |rate| {
-                i64::from(step as i32) * 1_000_000_000 / i64::from(rate)
-            });
-            // A packet further on that the clock says came before the
-            // last one: the clock stepped back. Or the clock and the
-            // timestamps part by more than any network holds audio: the
-            // clock stepped on, the sender paused, or its timestamps
-            // began again.
-            broke |= forward
-                && (interval < -BACKWARD_NS
-                    || interval.saturating_sub(said).saturating_abs() > BREAK_NS);
-            if header.sequence == s0.wrapping_add(1) {
-                self.in_order += 1;
-                if !broke {
-                    self.timestamp_steps.add(step);
+            let timestamp = header.timestamp.wrapping_sub(t0);
+            let step = Step {
+                interval: now - a0,
+                timestamp,
+                said: rate.map_or(0, |rate| {
+                    i64::from(timestamp as i32) * 1_000_000_000 / i64::from(rate)
+                }),
+                forward: matches!(arrival, Arrival::InOrder | Arrival::AfterGap(_)),
+                next: header.sequence == s0.wrapping_add(1),
+                restart: arrival == Arrival::Restart,
+            };
+            self.in_order += u64::from(step.next);
+            // The clock and the timestamps part by a step of time, and
+            // a PTP leader's Syncs are there to say whether the clock
+            // stepped: measured both ways until they do.
+            let doubtful = step.forward
+                && self.run.timing.is_some()
+                && step.parted().saturating_abs() > crate::ptp::STEP_NS
+                && clock
+                    .and_then(|c| c.checked)
+                    .is_some_and(|(seen, _)| a0.saturating_sub(seen).saturating_abs() <= DOUBT_NS);
+            match &mut self.doubt {
+                Some(doubt) => {
+                    doubt.world.packet(&step, false);
                 }
+                None if doubtful => {
+                    let mut world = self.run.clone();
+                    world.packet(&step, true);
+                    self.doubt = Some(Box::new(Doubt {
+                        from: tick0,
+                        to: tick,
+                        seen_ns: now,
+                        parted_ns: step.parted(),
+                        world,
+                    }));
+                }
+                None => {}
             }
-            if !broke {
-                self.intervals.add(interval);
-                self.histogram.add(interval);
-                self.advanced += i64::from(step as i32);
-                self.timed_ns += interval;
-            }
+            broke = self.run.packet(&step, false);
         }
-        self.previous = Some((now, header.sequence, header.timestamp));
+        self.previous = Some((now, header.sequence, header.timestamp, tick));
         self.last_ns = now;
-        if broke {
-            self.discontinuities += 1;
-            if let Some(timing) = &mut self.timing {
-                timing.restart();
-            }
-        }
         if arrival != Arrival::Duplicate {
-            self.time(now, header.timestamp, described_rate, broke, pending_left);
+            let reference = clock.and_then(|c| Some((c.domain, c.offset_ns?)));
+            self.time(
+                now,
+                header.timestamp,
+                described_rate,
+                broke,
+                pending_left,
+                reference,
+            );
+            // Until the doubt is settled the clock's offset is not
+            // known to be the one this packet was stamped with.
+            if let Some(timing) = self.doubt.as_mut().and_then(|d| d.world.timing.as_mut()) {
+                timing.arrival(now, header.timestamp, None);
+            }
         }
         Taken {
             sequence: header.sequence,
@@ -360,11 +537,19 @@ impl Stream {
         }
     }
 
+    /// The measures that stand: the stream's own, or, where a doubt is
+    /// open and `clock` says the capture clock stepped there, those.
+    fn standing(&self, clock: Option<&ClockView>) -> &Run {
+        match &self.doubt {
+            Some(doubt) if doubt.settled(clock, doubt.seen_ns) == Some(true) => &doubt.world,
+            _ => &self.run,
+        }
+    }
+
     /// The rate the timestamps advance at against the capture's clock,
     /// over the runs of packets between discontinuities.
     fn measured_rate(&self) -> Option<f64> {
-        (self.timed_ns > 0 && self.advanced > 0)
-            .then(|| self.advanced as f64 * 1e9 / self.timed_ns as f64)
+        self.run.measured_rate()
     }
 
     /// The packets waiting for the rate to be named.
@@ -379,13 +564,14 @@ impl Stream {
         described_rate: Option<u32>,
         broke: bool,
         pending_left: &mut usize,
+        reference: Option<(u8, i64)>,
     ) {
-        if self.timing.is_none() {
+        if self.run.timing.is_none() {
             let named = match described_rate {
                 Some(rate) if rate > 0 => Some((rate, RateFrom::Description)),
                 _ => {
-                    let ready =
-                        self.pending.len() >= RATE_MIN_PACKETS && self.timed_ns >= RATE_MIN_SPAN_NS;
+                    let ready = self.pending.len() >= RATE_MIN_PACKETS
+                        && self.run.timed_ns >= RATE_MIN_SPAN_NS;
                     ready
                         .then(|| self.measured_rate().and_then(nearest_rate))
                         .flatten()
@@ -400,10 +586,10 @@ impl Stream {
                         if broke {
                             timing.restart();
                         }
-                        timing.arrival(a, t);
+                        timing.arrival(a, t, reference);
                     }
                     self.pending.shrink_to_fit();
-                    self.timing = Some(timing);
+                    self.run.timing = Some(timing);
                 }
                 None => {
                     // A flow not yet shown to be a stream waits with
@@ -421,8 +607,8 @@ impl Stream {
                 }
             }
         }
-        if let Some(timing) = &mut self.timing {
-            timing.arrival(now, timestamp);
+        if let Some(timing) = &mut self.run.timing {
+            timing.arrival(now, timestamp, reference);
         }
     }
 
@@ -453,12 +639,13 @@ impl Stream {
     /// steps from the other's as sequence numbers, and every packet
     /// both have kept under one sequence number is the same packet.
     pub(crate) fn same_packets(&self, other: &Stream) -> bool {
-        let (Some((_, s1, t1)), Some((_, s2, t2))) = (self.previous, other.previous) else {
+        let (Some((_, s1, t1, _)), Some((_, s2, t2, _))) = (self.previous, other.previous) else {
             return false;
         };
-        let (Some(step), Some(other_step)) =
-            (self.timestamp_steps.mode(), other.timestamp_steps.mode())
-        else {
+        let (Some(step), Some(other_step)) = (
+            self.run.timestamp_steps.mode(),
+            other.run.timestamp_steps.mode(),
+        ) else {
             return false;
         };
         let apart = i32::from(s1.wrapping_sub(s2) as i16) as u32;
@@ -483,16 +670,19 @@ impl Stream {
         }
     }
 
-    pub(crate) fn measures(&self) -> Measures {
-        let frames = self
+    /// What was measured. `clock` is what the PTP domain the stream
+    /// is held against says now: it settles a doubt still open.
+    pub(crate) fn measures(&self, clock: Option<&ClockView>) -> Measures {
+        let run = self.standing(clock);
+        let frames = run
             .timestamp_steps
             .mode()
             .filter(|f| *f > 0 && *f < 1 << 20);
-        let (rate, rate_from) = match &self.timing {
+        let (rate, rate_from) = match &run.timing {
             Some(t) => (Some(t.rate), t.from),
             None => (None, RateFrom::Unknown),
         };
-        let ts_df = self.timing.as_ref().map(|t| {
+        let ts_df = run.timing.as_ref().map(|t| {
             let partial = t.ts_df.so_far().map_or(0, |p| p.ts_df_ns);
             let whole = t.ts_df_acc.spread();
             TsDfReport {
@@ -519,7 +709,7 @@ impl Stream {
             payload_bytes: self.payload_bytes,
             payload_types: self.payload_types.counts(),
             payload_lengths: self.payload_lengths.counts(),
-            timestamp_steps: self.timestamp_steps.counts(),
+            timestamp_steps: run.timestamp_steps.counts(),
             dscp: self.dscp.counts(),
             ttl: self.ttl.counts(),
             vlan: self.vlan.counts(),
@@ -528,24 +718,31 @@ impl Stream {
             frames_per_packet: frames,
             sample_rate: rate,
             sample_rate_from: rate_from,
-            measured_rate_hz: self.measured_rate(),
-            measured_span_ns: self.timed_ns,
-            discontinuities: self.discontinuities,
+            measured_rate_hz: run.measured_rate(),
+            measured_span_ns: run.timed_ns,
+            discontinuities: run.discontinuities,
+            clock_steps: run.clock_steps,
             packet_time_ns: match (frames, rate) {
                 (Some(f), Some(r)) => Some(u64::from(f) * 1_000_000_000 / u64::from(r)),
                 _ => None,
             },
             sequence: self.sequence.report(),
-            intervals: self.intervals.spread(),
-            interval_histogram: self.histogram.clone(),
-            jitter_ns: self.timing.as_ref().map(|t| t.jitter),
-            jitter_max_ns: self.timing.as_ref().map(|t| t.jitter_max),
+            intervals: run.intervals.spread(),
+            interval_histogram: run.histogram.clone(),
+            jitter_ns: run.timing.as_ref().map(|t| t.jitter),
+            jitter_max_ns: run.timing.as_ref().map(|t| t.jitter_max),
             ts_df,
-            capture_latency: self
+            capture_latency: run
                 .timing
                 .as_ref()
                 .filter(|t| t.latency.count() > 0)
                 .map(|t| t.latency.spread()),
+            reference_latency: run.timing.as_ref().and_then(|t| {
+                Some(ReferenceLatency {
+                    domain: t.reference_domain.filter(|_| t.reference.count() > 0)?,
+                    latency: t.reference.spread(),
+                })
+            }),
         }
     }
 }
@@ -618,6 +815,12 @@ pub struct Measures {
     /// jitter and the delay factor are measured within the runs between.
     #[serde(default)]
     pub discontinuities: u64,
+    /// How many times the capture's clock stepped against the PTP
+    /// leader's time while the stream ran, by the leader's Syncs: the
+    /// stream is measured within the runs between these too, and they
+    /// are not held against it.
+    #[serde(default)]
+    pub clock_steps: u64,
     /// The packet time: frames in a packet over the sampling rate.
     pub packet_time_ns: Option<u64>,
     /// Loss, reordering and duplicates.
@@ -639,6 +842,23 @@ pub struct Measures {
     /// (2^31 sampling periods) either side of 0. The report's
     /// `timestamp_latency` is this moved to the time reference.
     pub capture_latency: Option<Spread>,
+    /// The same less the capture clock's offset from a PTP leader's
+    /// time as each packet came: a capture clock that drifts against
+    /// the leader, or steps, does not move it. For the packets that
+    /// came while that leader's Syncs gave an offset.
+    #[serde(default)]
+    pub reference_latency: Option<ReferenceLatency>,
+}
+
+/// See [`Measures::reference_latency`].
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ReferenceLatency {
+    /// The PTP domain whose leader's time it is against.
+    pub domain: u8,
+    /// Arrival less RTP timestamp against that time, read with a media
+    /// clock offset of 0, in the half cycle either side of 0.
+    pub latency: Spread,
 }
 
 #[cfg(test)]
@@ -695,9 +915,11 @@ mod tests {
                 None,
                 0,
                 &mut 1_000_000,
+                i as u64,
+                None,
             );
         }
-        let m = s.measures();
+        let m = s.measures(None);
         assert_eq!(m.sample_rate, Some(48_000));
         assert_eq!(m.sample_rate_from, RateFrom::Measured);
         assert_eq!(m.frames_per_packet, Some(48));
@@ -718,9 +940,11 @@ mod tests {
                 None,
                 0,
                 &mut 1_000_000,
+                i as u64,
+                None,
             );
         }
-        let m = s.measures();
+        let m = s.measures(None);
         assert_eq!(
             (m.sample_rate, m.sample_rate_from),
             (None, RateFrom::Unknown)
@@ -745,9 +969,11 @@ mod tests {
                 Some(48_000),
                 0,
                 &mut 1_000_000,
+                i as u64,
+                None,
             );
         }
-        let l = s.measures().capture_latency.unwrap();
+        let l = s.measures(None).capture_latency.unwrap();
         assert_eq!(l.count, 300);
         assert!((l.min_ns - 3_000_000).abs() < 21_000, "{l:?}");
         assert!((l.max_ns - 3_000_000).abs() < 21_000, "{l:?}");
@@ -767,12 +993,14 @@ mod tests {
                 Some(48_000),
                 0,
                 &mut 1_000_000,
+                i as u64,
+                None,
             );
         }
-        let t = s.measures().ts_df.unwrap();
+        let t = s.measures(None).ts_df.unwrap();
         assert_eq!(t.periods, 1);
         assert_eq!(t.max_ns, 400_000);
         assert_eq!(t.series_ns, vec![400_000]);
-        assert_eq!(s.measures().discontinuities, 0);
+        assert_eq!(s.measures(None).discontinuities, 0);
     }
 }

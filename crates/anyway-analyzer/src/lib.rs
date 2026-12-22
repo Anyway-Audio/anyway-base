@@ -85,8 +85,10 @@ pub use report::{
 };
 pub use sequence::SequenceReport;
 pub use stats::{Counted, Histogram, INTERVAL_EDGES_NS, Spread};
-pub use stream::{BACKWARD_NS, BREAK_NS, KNOWN_RATES, Measures, RateFrom, TsDfReport};
-pub use verdict::{Level, OWN_BOUNDS, Verdict, worst};
+pub use stream::{
+    BACKWARD_NS, BREAK_NS, KNOWN_RATES, Measures, RateFrom, ReferenceLatency, TsDfReport,
+};
+pub use verdict::{Level, OWN_BOUNDS, OWN_BOUNDS_IN_PART, Verdict, worst};
 
 use checks::Described;
 use frame::Skipped;
@@ -101,6 +103,13 @@ use stream::{Key, Stream};
 /// pair 131 kB more, so about 110 MB at the very most (4096 streams,
 /// 256 pairs), and a few megabytes for a capture of a few streams.
 pub const FLOWS_MAX: usize = 4096;
+/// The most streams reported one by one: those with the most packets.
+/// The rest are counted ([`CaptureReport::streams_not_reported`]), so
+/// that a report stays a few megabytes whatever was sent.
+pub const STREAMS_REPORTED_MAX: usize = 256;
+/// How long a stream must have been silent before it may be dropped to
+/// make room for a new flow when [`FLOWS_MAX`] are followed (10 s).
+pub const EVICT_SILENT_NS: i64 = 10_000_000_000;
 /// The latest time a packet is taken to have been seen at (2^62 ns, the
 /// year 2116); a later one, or one before 0, is taken as the bound, so
 /// that no difference of two times overflows.
@@ -178,6 +187,11 @@ pub struct Analyzer {
     unconfirmed: VecDeque<Key>,
     /// Packets of the flows dropped to make room.
     evicted_packets: u64,
+    /// Of those, the packets of flows that had been streams.
+    evicted_rtp: u64,
+    /// When the streams were last searched for one to drop, in vain:
+    /// not again until the capture's clock has moved a second on.
+    no_room_ns: Option<i64>,
     /// How many more packets may wait, over all streams, for their
     /// stream's rate to be named ([`PENDING_TOTAL`]).
     pending_left: usize,
@@ -197,13 +211,18 @@ impl Analyzer {
             pairs: Vec::new(),
             unconfirmed: VecDeque::new(),
             evicted_packets: 0,
+            evicted_rtp: 0,
+            no_room_ns: None,
             pending_left: PENDING_TOTAL,
         }
     }
 
     /// Drops the oldest flow that has not shown itself to be a stream,
     /// if there is one: junk must not keep a stream out of the table.
-    fn make_room(&mut self) -> bool {
+    /// With none, drops the stream with the fewest packets among those
+    /// silent for [`EVICT_SILENT_NS`] that are not legs of a pair: a
+    /// table full of streams that stopped must not keep a new one out.
+    fn make_room(&mut self, now: i64) -> bool {
         while let Some(key) = self.unconfirmed.pop_front() {
             if self.streams.get(&key).is_some_and(|s| !s.confirmed) {
                 let dropped = self.streams.remove(&key).expect("just found");
@@ -213,7 +232,33 @@ impl Analyzer {
                 return true;
             }
         }
-        false
+        if self
+            .no_room_ns
+            .is_some_and(|t| now.saturating_sub(t).saturating_abs() < 1_000_000_000)
+        {
+            return false;
+        }
+        let silent = self
+            .streams
+            .values()
+            .filter(|s| {
+                s.confirmed
+                    && s.pair.is_none()
+                    && now.saturating_sub(s.last_ns).saturating_abs() >= EVICT_SILENT_NS
+            })
+            .min_by_key(|s| (s.packets, s.last_ns))
+            .map(|s| s.key);
+        let Some(key) = silent else {
+            self.no_room_ns = Some(now);
+            return false;
+        };
+        let dropped = self.streams.remove(&key).expect("just found");
+        self.order.retain(|k| *k != key);
+        self.pending_left += dropped.pending_len();
+        self.evicted_packets += dropped.packets;
+        self.evicted_rtp += dropped.packets;
+        self.capture.streams_evicted += 1;
+        true
     }
 
     fn seen(&mut self, time_ns: i64) {
@@ -272,7 +317,7 @@ impl Analyzer {
         self.capture.ipv6 += u64::from(datagram.destination.is_ipv6());
         let port = datagram.destination_port;
         if port == wire_ptp::EVENT_PORT || port == wire_ptp::GENERAL_PORT {
-            self.ptp.datagram(datagram);
+            self.ptp.datagram(datagram, self.capture.datagrams);
             return;
         }
         if port == sap::PORT {
@@ -314,13 +359,14 @@ impl Analyzer {
             ssrc: packet.header.ssrc,
         };
         if !self.streams.contains_key(&key) {
-            if self.streams.len() >= FLOWS_MAX && !self.make_room() {
+            if self.streams.len() >= FLOWS_MAX && !self.make_room(datagram.time_ns) {
                 self.capture.flows_not_followed += 1;
                 return;
             }
             self.streams.insert(key, Stream::new(key, datagram));
             self.unconfirmed.push_back(key);
         }
+        let clock = self.clock_of(&key);
         let stream = self.streams.get_mut(&key).expect("just entered");
         let taken = stream.packet(
             datagram,
@@ -329,6 +375,8 @@ impl Analyzer {
             described,
             stream::payload_hash(packet.payload),
             &mut self.pending_left,
+            self.capture.datagrams,
+            clock.as_ref(),
         );
         match stream.pair {
             Some(pair) => self.pairs[pair].packet(&mut self.streams, key, &taken, datagram.time_ns),
@@ -336,8 +384,14 @@ impl Analyzer {
         }
         let newly = {
             let stream = &self.streams[&key];
-            !stream.confirmed
-                && (described.is_some() || stream.is_stream(u64::from(self.options.least_packets)))
+            // A description names the address, not who may send to
+            // it: a flow there is a stream once a second packet has
+            // followed its first, and any other flow after more.
+            let least = match described {
+                Some(_) => 2,
+                None => u64::from(self.options.least_packets),
+            };
+            !stream.confirmed && stream.is_stream(least)
         };
         if newly {
             self.streams.get_mut(&key).expect("just entered").confirmed = true;
@@ -354,6 +408,23 @@ impl Analyzer {
         {
             self.pair(key);
         }
+    }
+
+    /// What the PTP domain a stream is held against says now: the domain
+    /// its description names, else the one the caller gave, else the
+    /// one with the most Syncs.
+    fn clock_of(&self, key: &Key) -> Option<ptp::ClockView> {
+        let named = self
+            .described
+            .get(&(key.destination, key.port))
+            .and_then(|i| match self.descriptions[*i].info.ref_clock {
+                sdp::RefClock::Ptp { domain, .. } => Some(domain),
+                _ => None,
+            });
+        let domain = named
+            .or(self.options.ptp_domain)
+            .or_else(|| self.ptp.busiest())?;
+        self.ptp.view(domain)
     }
 
     /// Makes `key` a leg of a redundant pair if another stream carries
@@ -420,15 +491,40 @@ impl Analyzer {
         let mut matched = vec![false; self.descriptions.len()];
         let followed: u64 =
             self.evicted_packets + self.streams.values().map(|s| s.packets).sum::<u64>();
+        capture.rtp = self.evicted_rtp;
+        // The streams with the most packets, where there are more than
+        // are reported one by one.
+        let least = match self.order.len().checked_sub(STREAMS_REPORTED_MAX) {
+            Some(over @ 1..) => {
+                let mut packets: Vec<u64> =
+                    self.order.iter().map(|k| self.streams[k].packets).collect();
+                *packets.select_nth_unstable(over).1
+            }
+            _ => 0,
+        };
+        // Of the streams with just that many, the first seen fill the
+        // places the ones with more leave.
+        let more = self
+            .order
+            .iter()
+            .filter(|k| self.streams[*k].packets > least)
+            .count();
+        let mut with_least = STREAMS_REPORTED_MAX.saturating_sub(more);
         for key in &self.order {
             let stream = &self.streams[key];
             capture.rtp += stream.packets;
+            let reported = stream.packets > least || (stream.packets == least && with_least > 0);
+            if !reported {
+                capture.streams_not_reported += 1;
+                continue;
+            }
+            with_least -= usize::from(stream.packets == least);
             let described = self.described.get(&(key.destination, key.port)).map(|i| {
                 matched[*i] = true;
                 &self.descriptions[*i]
             });
             streams.push(checks::stream_report(
-                stream.measures(),
+                stream.measures(self.clock_of(key).as_ref()),
                 described,
                 &self.ptp,
                 &self.options,

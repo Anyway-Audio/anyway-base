@@ -36,6 +36,9 @@ use crate::verdict::{Level, Verdict};
 /// capture clock moves this far from one Sync to the next: Anyway
 /// Stream's own bound between slewing and stepping (1 ms).
 pub const STEP_NS: i64 = 1_000_000;
+/// How many of a port's newest Syncs give the capture clock's offset as
+/// a packet comes: the least delayed of a second or so of them.
+const RECENT_ORIGINS: usize = 8;
 /// The window message rates are compared over, and the ratio of the
 /// measured Sync rate to the stated one beyond which it is excess
 /// traffic: Anyway Route's `ptp_excess_traffic` alert.
@@ -279,21 +282,34 @@ struct Port {
     announce: Option<(Announce, u16)>,
     announces: u64,
     log_announce: Option<i8>,
-    last_announce_ns: Option<i64>,
+    /// When its last Announce was seen, and that datagram's number.
+    last_announce_ns: Option<(i64, u64)>,
     announce_intervals: Acc,
     syncs: u64,
     log_sync: Option<i8>,
-    last_sync_ns: Option<i64>,
+    last_sync_ns: Option<(i64, u64)>,
     sync_intervals: Acc,
     two_step: bool,
     /// The last Sync still waiting for its Follow_Up: its sequenceId,
+    /// the datagram's number,
     /// when it was seen, and its correction.
-    waiting: Option<(u16, i64, i64)>,
+    waiting: Option<(u16, i64, i64, u64)>,
     log_min_delay_req: Option<i8>,
     window: Option<(i64, u64)>,
     ratio_max: Option<f64>,
     origin: Acc,
     last_origin: Option<i64>,
+    /// When the Sync that gave `last_origin` was seen, and that
+    /// datagram's number.
+    last_origin_seen: Option<(i64, u64)>,
+    /// The newest Syncs' offsets since the last step: the least of them
+    /// is the capture clock's offset now, less the delay from the port.
+    recent_origin: VecDeque<i64>,
+    /// The newest Announce and Sync intervals, each kept back until the
+    /// next message of its kind (or the report): by then the Syncs say
+    /// whether the capture clock stepped within it.
+    announce_held: Option<Held>,
+    sync_held: Option<Held>,
     response: Acc,
     /// The newest delay exchanges it answered, each held against its
     /// last Sync before the answer: the path delay and the capture
@@ -313,6 +329,49 @@ impl Port {
             self.addresses.push(address);
         }
     }
+}
+
+/// An interval between two messages, not yet counted: its length, the
+/// logMessageInterval its message stated, and the numbers of the two
+/// datagrams.
+type Held = (i64, i8, u64, u64);
+
+/// A step of the leader's time against the capture clock, between two
+/// of its Syncs: which datagrams the two were (numbered as they came,
+/// since the capture clock's own times do not order what a step of it
+/// parts), and how far the capture clock less the leader's time moved.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct StepSpan {
+    pub(crate) from: u64,
+    pub(crate) to: u64,
+    pub(crate) moved_ns: i64,
+}
+
+impl StepSpan {
+    /// Whether the step may lie between the datagrams numbered `from`
+    /// and `to`.
+    pub(crate) fn within(&self, from: u64, to: u64) -> bool {
+        self.from < to && self.to > from
+    }
+}
+
+/// Step spans kept to hold intervals against.
+const SPANS: usize = 4;
+
+/// What a stream is told of the clock it is held against, as each of
+/// its packets comes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ClockView {
+    pub(crate) domain: u8,
+    /// The capture clock less the leader's time now, from its newest
+    /// Syncs (less the path delay when Delay_Resps gave one).
+    pub(crate) offset_ns: Option<i64>,
+    /// When the newest of the leader's Syncs held against the one
+    /// before it was seen, and that datagram's number: up to there, a
+    /// step would have been found.
+    pub(crate) checked: Option<(i64, u64)>,
+    /// The newest step found.
+    pub(crate) step: Option<StepSpan>,
 }
 
 /// A Pdelay_Req: its sequenceId, when it was seen, and its Pdelay_Resp
@@ -336,6 +395,8 @@ struct Domain {
     competing: u64,
     steps: Vec<TimeStep>,
     step_count: u64,
+    /// The newest steps, the newest first.
+    spans: [Option<StepSpan>; SPANS],
     /// Each requester's Delay_Req still unanswered: its sequenceId and
     /// when it was seen.
     requests: PortMap<(u16, i64)>,
@@ -410,6 +471,28 @@ fn port_text(port: &PortIdentity) -> String {
     format!("{}-{}", port.clock, port.port)
 }
 
+/// Whether the capture clock stepped within a held interval.
+fn crosses(spans: &[Option<StepSpan>; SPANS], held: &Held) -> bool {
+    spans.iter().flatten().any(|s| s.within(held.2, held.3))
+}
+
+/// A port's intervals of one kind with the one still held: counted
+/// unless the capture clock stepped within it.
+fn with_held(
+    spans: &[Option<StepSpan>; SPANS],
+    intervals: &Acc,
+    stated: (u64, u64),
+    held: Option<Held>,
+) -> (Acc, (u64, u64)) {
+    let mut intervals = *intervals;
+    let mut stated = stated;
+    if let Some(held) = held.filter(|h| !crosses(spans, h)) {
+        intervals.add(held.0);
+        count_stated(&mut stated, held.0, held.1);
+    }
+    (intervals, stated)
+}
+
 /// Counts an interval in `(all, within)`: within 30 % of the interval
 /// its message states, or not.
 fn count_stated(counts: &mut (u64, u64), interval: i64, log: i8) {
@@ -441,10 +524,14 @@ pub(crate) struct LeaderView {
 pub(crate) struct Ptp {
     domains: BTreeMap<u8, Domain>,
     pub(crate) unreadable: u64,
+    /// The domain with the most Syncs, and how many.
+    busiest: Option<(u8, u64)>,
 }
 
 impl Ptp {
-    pub(crate) fn datagram(&mut self, datagram: &Datagram<'_>) {
+    /// Takes a datagram sent to a PTP port; `tick` numbers it among all
+    /// the datagrams given, in the order they came.
+    pub(crate) fn datagram(&mut self, datagram: &Datagram<'_>, tick: u64) {
         let Ok((header, message)) = ptp::parse(datagram.payload) else {
             self.unreadable += 1;
             return;
@@ -464,6 +551,7 @@ impl Ptp {
         }
         let sender = header.source;
         let known = domain.ports.len();
+        let spans = domain.spans;
         let port = |domain: &mut Domain| -> Option<PortIdentity> {
             if !domain.ports.contains_key(&sender) && known >= PORTS_MAX {
                 return None;
@@ -483,9 +571,17 @@ impl Ptp {
                     p.announces += 1;
                     p.announce = Some((announce, header.flags));
                     p.log_announce = Some(header.log_interval);
-                    if let Some(last) = p.last_announce_ns.replace(now) {
-                        p.announce_intervals.add(now - last);
-                        count_stated(&mut p.announce_stated, now - last, header.log_interval);
+                    if let Some((last, last_tick)) = p.last_announce_ns.replace((now, tick)) {
+                        let held = p.announce_held.replace((
+                            now - last,
+                            header.log_interval,
+                            last_tick,
+                            tick,
+                        ));
+                        if let Some(held) = held.filter(|h| !crosses(&spans, h)) {
+                            p.announce_intervals.add(held.0);
+                            count_stated(&mut p.announce_stated, held.0, held.1);
+                        }
                     }
                     if domain.leader == Some(sender)
                         && domain.grandmaster != Some(announce.grandmaster)
@@ -500,15 +596,27 @@ impl Ptp {
             }
             Message::Sync { origin_ns } => {
                 domain.messages.sync += 1;
+                let syncs = domain.messages.sync;
+                if self
+                    .busiest
+                    .is_none_or(|(d, most)| d == header.domain || syncs > most)
+                {
+                    self.busiest = Some((header.domain, syncs));
+                }
                 if port(domain).is_some() {
                     domain.sync(now, sender);
                     let p = domain.ports.get_mut(&sender).expect("just entered");
                     p.syncs += 1;
                     p.log_sync = Some(header.log_interval);
                     p.two_step = header.two_step();
-                    if let Some(last) = p.last_sync_ns.replace(now) {
-                        p.sync_intervals.add(now - last);
-                        count_stated(&mut p.sync_stated, now - last, header.log_interval);
+                    if let Some((last, last_tick)) = p.last_sync_ns.replace((now, tick)) {
+                        let held =
+                            p.sync_held
+                                .replace((now - last, header.log_interval, last_tick, tick));
+                        if let Some(held) = held.filter(|h| !crosses(&spans, h)) {
+                            p.sync_intervals.add(held.0);
+                            count_stated(&mut p.sync_stated, held.0, held.1);
+                        }
                     }
                     if let Some(stated) = interval_ns(header.log_interval) {
                         let (start, count) = p.window.get_or_insert((now, 0));
@@ -521,12 +629,12 @@ impl Ptp {
                         }
                     }
                     if header.two_step() {
-                        p.waiting = Some((header.sequence_id, now, header.correction_ns()));
+                        p.waiting = Some((header.sequence_id, now, header.correction_ns(), tick));
                     } else {
                         let offset = now
                             .saturating_sub(origin_ns)
                             .saturating_sub(header.correction_ns());
-                        domain.origin(sender, now, offset);
+                        domain.origin(sender, (now, tick), offset);
                     }
                 }
             }
@@ -534,14 +642,14 @@ impl Ptp {
                 domain.messages.follow_up += 1;
                 let waiting = domain.ports.get_mut(&sender).and_then(|p| {
                     p.waiting
-                        .take_if(|(sequence, _, _)| *sequence == header.sequence_id)
+                        .take_if(|(sequence, _, _, _)| *sequence == header.sequence_id)
                 });
-                if let Some((_, seen, correction)) = waiting {
+                if let Some((_, seen, correction, tick)) = waiting {
                     let offset = seen
                         .saturating_sub(precise_origin_ns)
                         .saturating_sub(correction)
                         .saturating_sub(header.correction_ns());
-                    domain.origin(sender, seen, offset);
+                    domain.origin(sender, (seen, tick), offset);
                 }
             }
             Message::DelayReq { .. } => {
@@ -664,6 +772,17 @@ impl Ptp {
         })
     }
 
+    /// What a stream held against `domain`'s time is told now.
+    pub(crate) fn view(&self, domain: u8) -> Option<ClockView> {
+        self.domains.get(&domain).map(|d| d.view(domain))
+    }
+
+    /// The domain with the most Syncs so far: the one a stream is held
+    /// against when nothing names another.
+    pub(crate) fn busiest(&self) -> Option<u8> {
+        self.busiest.map(|(domain, _)| domain)
+    }
+
     /// The capture clock less the leader's time in `domain`.
     pub(crate) fn offset(&self, domain: u8) -> Option<(i64, OffsetMethod)> {
         self.domains.get(&domain)?.offset().map(|(o, m, _)| (o, m))
@@ -741,16 +860,29 @@ impl Domain {
 
     /// A Sync of `sender`, seen at `seen`, whose time is `offset` behind
     /// the capture clock.
-    fn origin(&mut self, sender: PortIdentity, seen: i64, offset: i64) {
+    fn origin(&mut self, sender: PortIdentity, (seen, tick): (i64, u64), offset: i64) {
         let leads = self.leader == Some(sender);
         let Some(p) = self.ports.get_mut(&sender) else {
             return;
         };
         p.origin.add(offset);
+        let before = p.last_origin_seen.replace((seen, tick));
         if let Some(last) = p.last_origin.replace(offset) {
             let moved = offset.saturating_sub(last);
+            if moved.saturating_abs() > STEP_NS {
+                // Its offsets from before are another time's, and so is
+                // the count of its Syncs against the time gone.
+                p.recent_origin.clear();
+                p.window = None;
+            }
             if leads && moved.saturating_abs() > STEP_NS {
                 self.step_count += 1;
+                self.spans.rotate_right(1);
+                self.spans[0] = Some(StepSpan {
+                    from: before.map_or(tick, |(_, tick)| tick),
+                    to: tick,
+                    moved_ns: moved,
+                });
                 if self.steps.len() < EVENTS_MAX {
                     // The offset is capture less leader: it falls when
                     // the leader's time moves forward.
@@ -760,6 +892,29 @@ impl Domain {
                     });
                 }
             }
+        }
+        if p.recent_origin.len() == RECENT_ORIGINS {
+            p.recent_origin.pop_front();
+        }
+        p.recent_origin.push_back(offset);
+    }
+
+    /// What a stream held against this domain's time is told now.
+    fn view(&self, number: u8) -> ClockView {
+        let leader = self.leader.and_then(|l| self.ports.get(&l));
+        ClockView {
+            domain: number,
+            offset_ns: leader.and_then(|p| {
+                let least = p.recent_origin.iter().copied().min()?;
+                // With Delay_Resps the path delay is known and comes
+                // off; without, the offset holds it, as the report's.
+                Some(least.saturating_sub(match p.exchanges.is_empty() {
+                    true => 0,
+                    false => p.path_min.unwrap_or(0),
+                }))
+            }),
+            checked: leader.and_then(|p| p.last_origin_seen),
+            step: self.spans[0],
         }
     }
 
@@ -805,10 +960,24 @@ impl Domain {
                 }),
                 announces: p.announces,
                 log_announce_interval: p.log_announce,
-                announce_intervals: p.announce_intervals.spread(),
+                announce_intervals: with_held(
+                    &self.spans,
+                    &p.announce_intervals,
+                    p.announce_stated,
+                    p.announce_held,
+                )
+                .0
+                .spread(),
                 syncs: p.syncs,
                 log_sync_interval: p.log_sync,
-                sync_intervals: p.sync_intervals.spread(),
+                sync_intervals: with_held(
+                    &self.spans,
+                    &p.sync_intervals,
+                    p.sync_stated,
+                    p.sync_held,
+                )
+                .0
+                .spread(),
                 two_step: p.two_step,
                 log_min_delay_req_interval: p.log_min_delay_req,
                 sync_rate_ratio_max: p.ratio_max,
@@ -913,28 +1082,38 @@ impl Domain {
                 },
                 &["IEEE 1588-2019 9.5.8"],
                 match &r.leader {
-                    Some(l) => format!("Port {l} sends Sync, but no Announce from it was seen."),
+                    Some(l) => format!("Port {l} sends Sync, but no Announce from it was seen (this tool warns of it; no clause gives a time to wait)."),
                     None => "No Sync was seen: the domain has no leader in this capture.".into(),
                 },
-            )),
+            ).own_if(r.leader.is_some())),
         }
 
+        let announce = leader.map(|p| {
+            with_held(
+                &self.spans,
+                &p.announce_intervals,
+                p.announce_stated,
+                p.announce_held,
+            )
+        });
+        let sync =
+            leader.map(|p| with_held(&self.spans, &p.sync_intervals, p.sync_stated, p.sync_held));
         for (check, clause, name, intervals, log, counted) in [
             (
                 "ptp_announce_interval",
                 "IEEE 1588-2019 9.5.8",
                 "Announce",
-                leader.map(|p| p.announce_intervals.spread()),
+                announce.as_ref().map(|(i, _)| i.spread()),
                 leader.and_then(|p| p.log_announce),
-                leader.map(|p| p.announce_stated),
+                announce.as_ref().map(|(_, stated)| *stated),
             ),
             (
                 "ptp_sync_interval",
                 "IEEE 1588-2019 9.5.9.2",
                 "Sync",
-                leader.map(|p| p.sync_intervals.spread()),
+                sync.as_ref().map(|(i, _)| i.spread()),
                 leader.and_then(|p| p.log_sync),
-                leader.map(|p| p.sync_stated),
+                sync.as_ref().map(|(_, stated)| *stated),
             ),
         ] {
             let stated = log.and_then(interval_ns);
@@ -970,19 +1149,24 @@ impl Domain {
                                     "{p:.0} % of {all} intervals are within 30 % of it, and 90 % shall be"
                                 ),
                                 None => format!(
-                                    "the share of intervals within 30 % (90 % shall be) is not judged on fewer than {INTERVALS_MIN}, a number this tool chose"
+                                    "the share of intervals within 30 % (90 % shall be) is not judged on fewer than {INTERVALS_MIN}, a number of this tool's own"
                                 ),
                             },
                             if long {
                                 format!(
-                                    "; the longest, {}, is over twice the stated interval, which it should not be",
-                                    ms(s.max_ns as f64)
+                                    "; the longest, {}, is over twice the stated interval{}",
+                                    ms(s.max_ns as f64),
+                                    if level == Level::Warn {
+                                        ", which warns (a bound of this tool's own)"
+                                    } else {
+                                        ""
+                                    }
                                 )
                             } else {
                                 String::new()
                             },
                         ),
-                    ));
+                    ).own_if(level == Level::Warn || share.is_none()));
                 }
                 _ => out.push(Verdict::new(
                     check,

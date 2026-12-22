@@ -75,6 +75,13 @@ impl Verdict {
             own_bound: false,
         }
     }
+
+    /// Marks the level as given by a bound of this tool's own when
+    /// `own`: for the checks of [`OWN_BOUNDS_IN_PART`].
+    pub(crate) fn own_if(mut self, own: bool) -> Verdict {
+        self.own_bound |= own;
+        self
+    }
 }
 
 /// The checks whose level is given by a bound of this tool's own: no
@@ -96,10 +103,30 @@ pub const OWN_BOUNDS: [&str; 11] = [
     "st2022_7_recovery",
 ];
 
-/// Sets [`Verdict::own_bound`] on the checks of [`OWN_BOUNDS`].
+/// The checks that a clause's figure gives some levels of and a bound
+/// of this tool's own the others: [`Verdict::own_bound`] is set on a
+/// verdict of one of these only when its level is the tool's.
+///
+/// - `packet_time`: WARN for any packet in order whose timestamp
+///   advanced by another amount.
+/// - `sender_timing`: INFO, not PASS, on less than one whole period.
+/// - `ptp_announce_interval`, `ptp_sync_interval`: WARN for an interval
+///   over twice the stated one; the share within 30 % not judged on
+///   fewer than 10 intervals.
+/// - `ptp_leader`: WARN for a port that sends Sync and no Announce.
+pub const OWN_BOUNDS_IN_PART: [&str; 5] = [
+    "packet_time",
+    "sender_timing",
+    "ptp_announce_interval",
+    "ptp_sync_interval",
+    "ptp_leader",
+];
+
+/// Sets [`Verdict::own_bound`] on the checks of [`OWN_BOUNDS`]; a
+/// verdict already marked ([`OWN_BOUNDS_IN_PART`]) stays so.
 pub(crate) fn mark_own(mut verdicts: Vec<Verdict>) -> Vec<Verdict> {
     for v in &mut verdicts {
-        v.own_bound = OWN_BOUNDS.contains(&v.check.as_str());
+        v.own_bound |= OWN_BOUNDS.contains(&v.check.as_str());
     }
     verdicts
 }

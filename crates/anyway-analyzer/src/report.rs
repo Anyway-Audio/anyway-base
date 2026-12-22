@@ -70,6 +70,16 @@ pub struct CaptureReport {
     /// datagrams are counted in `other_udp`.
     #[serde(default)]
     pub flows_evicted: u64,
+    /// Streams that had been silent for 10 s and were dropped to make
+    /// room for a new flow (the table holds 4096): they are not
+    /// reported, and their packets are counted in `rtp`.
+    #[serde(default)]
+    pub streams_evicted: u64,
+    /// Streams followed and not reported one by one: the report gives
+    /// the 256 with the most packets. Their packets are counted in
+    /// `rtp`.
+    #[serde(default)]
+    pub streams_not_reported: u64,
     /// The capture file broke off part way (cut, or still being
     /// written): the report is of the frames before the break.
     #[serde(default)]
@@ -82,6 +92,19 @@ pub struct CaptureReport {
     /// a stream of one of these is reported as having no description.
     #[serde(default)]
     pub descriptions_dropped: u64,
+}
+
+impl CaptureReport {
+    /// Whether streams, or what may have been streams, were seen and
+    /// are not in the report: flows not followed, streams dropped or
+    /// not reported one by one, or a capture that breaks off. The
+    /// report's worst verdict is then WARN at least.
+    pub fn left_out(&self) -> bool {
+        self.flows_not_followed > 0
+            || self.streams_evicted > 0
+            || self.streams_not_reported > 0
+            || self.cut_short
+    }
 }
 
 /// What the RTP timestamps were held against.
@@ -284,6 +307,11 @@ impl Report {
             .chain(self.ptp.iter().map(|d| worst(&d.verdicts)))
             .max()
             .unwrap_or(Level::NotMeasured);
+        // Streams that were there and are not in the report: whatever
+        // the rest say, that is not a pass.
+        if self.capture.left_out() {
+            self.worst = self.worst.max(Level::Warn);
+        }
         self
     }
 }
@@ -398,6 +426,21 @@ impl fmt::Display for Report {
                 f,
                 "  {} session description(s) were left out: 4096 are kept, and a stream of one left out is reported as having none",
                 c.descriptions_dropped
+            )?;
+        }
+        if c.streams_evicted > 0 {
+            writeln!(
+                f,
+                "  {} stream(s) that had been silent for 10 s were dropped to make room for new ones (4096 are followed at once): they are not reported",
+                c.streams_evicted
+            )?;
+        }
+        if c.streams_not_reported > 0 {
+            writeln!(
+                f,
+                "  {} stream(s) are not reported one by one: the report gives the {} with the most packets",
+                c.streams_not_reported,
+                crate::STREAMS_REPORTED_MAX
             )?;
         }
         if c.flows_evicted > 0 {
