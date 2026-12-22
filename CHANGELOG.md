@@ -12,6 +12,11 @@ repository and are in
 
 ## Unreleased
 
+- `anyway-conformance`: a new departure, `aes67.late-burst` (AES67-2023
+  7.5; Stream and Route, on by default, off under strict). A sender woken
+  late sends every packet that is due, up to 100 ms late; the clause's
+  limit is 17 packet times, or 17 ms if less. A product that takes this
+  version must carry the row out, or show it as residual.
 - `anyway-clock-discipline`: `SysStatus::estimated_error_ns` is how far
   off the clock is estimated to be, to be said beside "locked" (none
   with the PI servo, which has no model of its error); with
