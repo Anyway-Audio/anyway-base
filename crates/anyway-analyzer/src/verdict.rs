@@ -217,7 +217,7 @@ impl Verdict {
 /// 1 ms of a step; 1.5 times the stated Sync rate; three changes of
 /// leader in ten minutes; and the rest). [`Verdict::own_bound`] is set
 /// on each, and its text says what the bound is.
-pub const OWN_BOUNDS: [&str; 20] = [
+pub const OWN_BOUNDS: [&str; 23] = [
     "streams_left_out",
     "described_traffic",
     "described_sources",
@@ -225,6 +225,9 @@ pub const OWN_BOUNDS: [&str; 20] = [
     "described_pair",
     "frames_truncated",
     "ended_early",
+    "began_late",
+    "source_changed",
+    "frames_not_read",
     "format_constant",
     "sequence",
     "continuity",

@@ -492,7 +492,10 @@ impl fmt::Display for LiveReport {
             ),
         };
         match self.outcome {
-            Outcome::Good => writeln!(f, "Outcome: good, {made}")?,
+            Outcome::Good => writeln!(
+                f,
+                "Outcome: good, {made}; a stop in the last second is not seen"
+            )?,
             Outcome::NotJudged if t.windows == 0 && self.not_judged.is_empty() => writeln!(
                 f,
                 "Outcome: not judged: no whole window has been judged, which is not a pass"
@@ -577,6 +580,9 @@ enum Unjudged {
     /// Its two legs did not carry the same packets, and nothing says
     /// they should.
     NotAPair,
+    /// The receiver's times changed clock this many times in it, and
+    /// nothing was timed over a whole second on one.
+    ClockChanged(u32),
 }
 
 impl Unjudged {
@@ -590,6 +596,9 @@ impl Unjudged {
             Unjudged::CallerClockBack => "Not judged: the caller's clock went back while it was open, so how long it lasted is not known.".to_string(),
             Unjudged::Nothing => "Not judged: nothing in it could be judged, or a check the whole cannot be good without could not be made (a stream seen for less than a whole second, say).".to_string(),
             Unjudged::NotAPair => "Not judged: the two legs did not carry the same packets, so they are not a redundant pair, and no description says they should be.".to_string(),
+            Unjudged::ClockChanged(times) => format!(
+                "Not judged: the receiver's clock changed between PTP time and its own {times} time(s) in it (it lost its leader or found it again), and nothing is timed across a change, so the sender's timing was not measured over a whole second on one clock."
+            ),
         }
     }
 }
@@ -627,6 +636,8 @@ struct LegState {
 struct Closing {
     analyzer: Analyzer,
     unjudged: Option<Unjudged>,
+    /// How many times the receiver's times changed clock in it.
+    clock_changes: u32,
     legs: Vec<LegWindow>,
     /// When it is judged, on the caller's clock.
     until_ns: i64,
@@ -688,6 +699,8 @@ pub struct LiveAnalyzer {
     ttl_seen: bool,
     /// Whether the newest record was on PTP time ([`Record::on_ptp`]).
     on_ptp: Option<bool>,
+    /// How many times it changed in the window filling.
+    clock_changes: u32,
     /// Some record was not on PTP time.
     off_ptp_seen: bool,
 }
@@ -756,6 +769,7 @@ impl LiveAnalyzer {
             dscp_seen: false,
             ttl_seen: false,
             on_ptp: None,
+            clock_changes: 0,
             off_ptp_seen: false,
         };
         if let Some(sdp) = description {
@@ -826,6 +840,40 @@ impl LiveAnalyzer {
 
     /// A window that is not judged, for `reason`.
     fn not_judged(&mut self, closing: &Closing, reason: Unjudged) {
+        // Packets lost are lost whatever the caller's clock did: the
+        // numbering does not run on it. Only records the tap dropped
+        // make a loss doubtful. So a window that is not judged for the
+        // caller's clock still fails for the packets lost in it.
+        let lost = match reason {
+            Unjudged::LatePoll(_) | Unjudged::CallerClockBack => {
+                Sums::of(&closing.analyzer.report()).lost
+            }
+            _ => 0,
+        };
+        if lost > 0 {
+            self.closed += 1;
+            self.shown.part(Outcome::Fail);
+            let t = &mut self.totals;
+            t.windows += 1;
+            t.windows_failed += 1;
+            t.lost += lost;
+            t.worst = Level::Fail;
+            self.last_closed = Some(WindowSummary {
+                number: self.closed,
+                judged: true,
+                worst: Level::Fail,
+                outcome: Outcome::Fail,
+                packets: closing.legs.iter().map(|l| l.packets).collect(),
+                longest_silence_ns: closing.legs.iter().map(|l| l.longest_silence_ns).collect(),
+                source_changes: closing.legs.iter().map(|l| l.source_changes).collect(),
+                lost,
+                why: format!(
+                    "Failed: {lost} packet(s) were lost in it, by their numbering. Nothing else of it is judged. {}",
+                    reason.why()
+                ),
+            });
+            return;
+        }
         self.closed += 1;
         self.totals.windows_discarded += 1;
         self.shown.part(Outcome::NotJudged);
@@ -937,9 +985,10 @@ impl LiveAnalyzer {
         if report.outcome == Outcome::NotJudged {
             self.not_judged(
                 &closing,
-                match apart {
-                    true => Unjudged::NotAPair,
-                    false => Unjudged::Nothing,
+                match (apart, closing.clock_changes) {
+                    (true, _) => Unjudged::NotAPair,
+                    (false, 0) => Unjudged::Nothing,
+                    (false, times) => Unjudged::ClockChanged(times),
                 },
             );
             return;
@@ -1071,6 +1120,7 @@ impl LiveAnalyzer {
                 // The receiver's times change clock here: nothing is
                 // timed across the change. The numbering goes on.
                 self.current.clock_changed();
+                self.clock_changes += 1;
             }
             let seen = Self::feed(&mut self.current, &self.legs, &record);
             if seen.earlier
@@ -1172,6 +1222,7 @@ impl LiveAnalyzer {
             self.closing = Some(Closing {
                 analyzer: core::mem::replace(&mut self.current, next),
                 unjudged: self.unjudged.take(),
+                clock_changes: core::mem::take(&mut self.clock_changes),
                 legs: self
                     .state
                     .iter_mut()

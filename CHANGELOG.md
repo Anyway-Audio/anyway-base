@@ -59,7 +59,11 @@ repository and are in
   twice that do not carry the same packets fail (`described_pair`);
   a frame cut short within its payload is read to its RTP header
   (`Datagram::cut`) and any frame cut short leaves the whole not
-  judged (`frames_truncated`).
+  judged (`frames_truncated`). From its fifth review: a stream that
+  begins over 1 s after the capture did is said as one that ends early
+  is (`began_late`); another source "took over" only when it began
+  within 1 s after the first stopped, which warns (`source_changed`);
+  IP fragments leave the whole not judged (`frames_not_read`).
   From its third review: a flow is a stream when its packets go
   further on in one numbering, not when each is the next, so a stream
   that loses every other packet from its first is reported with its
@@ -101,7 +105,12 @@ repository and are in
   (`live_pair`); `LiveReport` has `not_judged` and `checks_not_made`;
   `LiveAnalyzer::outcome` gives the outcome without the report; and
   every report says beside "good" that a stop in its last second is
-  not seen (`LAST_SECOND`, `LIVE_LAST_SECOND`).
+  not seen (`LAST_SECOND`, `LIVE_LAST_SECOND`, and the outcome line).
+  From its fifth review: a pair is found within a few packets of a
+  window's start, so a good pair of long packets no longer fails or
+  goes "not judged" there; a window the caller's clock left unjudged
+  still fails for the packets lost in it; a window not judged for a
+  receiver clock that changed says so.
   PTP path delay is kept
   as a series for each requester, with a new verdict,
   `ptp_path_delay_jumps`. A measurement of senders that send 2 or 4

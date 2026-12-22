@@ -586,7 +586,7 @@ fn a_receiver_whose_clock_flaps_closes_its_windows_and_they_are_not_judged() {
             .as_ref()
             .unwrap()
             .why
-            .contains("less than a whole second"),
+            .contains("the receiver's clock changed between PTP time and its own 40 time(s)"),
         "{report}"
     );
 }
@@ -1497,4 +1497,212 @@ fn no_live_run_with_a_fault_reads_good() {
             );
         }
     }
+}
+
+/// A description of one stream, or of two that are one sent twice.
+fn shape_sdp(frames: u32, format: &str, legs: usize) -> String {
+    let ptime = f64::from(frames) / 48.0;
+    let media = |group: &str, mid: &str| {
+        format!(
+            "m=audio 5004 RTP/AVP 97\r\nc=IN IP4 {group}/32\r\na=rtpmap:97 {format}\r\na=ptime:{ptime:.3}\r\n\
+             a=ts-refclk:ptp=IEEE1588-2008:02-00-00-FF-FE-00-00-01:110\r\na=mediaclk:direct=0\r\na=mid:{mid}\r\n"
+        )
+    };
+    let head = "v=0\r\no=- 1 1 IN IP4 192.0.2.10\r\ns=Shape\r\nt=0 0\r\n";
+    match legs {
+        1 => format!("{head}{}", media("239.69.1.1", "one")),
+        _ => format!(
+            "{head}a=group:DUP one two\r\n{}{}",
+            media("239.69.1.1", "one"),
+            media("239.69.2.1", "two")
+        ),
+    }
+}
+
+/// A false alarm is as bad as a missed fault. Every good stream that
+/// is sent (packet times from 125 µs to 14 ms; one leg and two;
+/// described and not; polled often and seldom) is good at every poll
+/// from its first judged window on: never a failure, a warning or
+/// "not judged", at a window's start or anywhere else.
+#[test]
+fn every_good_stream_is_good_at_every_poll_once_a_window_was_judged() {
+    // Frames a packet at 48 kHz, and a format whose packets fit
+    // AES67's 1440 bytes.
+    let shapes: [(u32, &str, u16); 9] = [
+        (6, "L24/48000/2", 6),
+        (12, "L24/48000/2", 6),
+        (16, "L24/48000/2", 6),
+        (48, "L24/48000/2", 6),
+        (192, "L24/48000/2", 6),
+        (240, "L24/48000/2", 6),
+        (384, "L16/48000/1", 2),
+        (480, "L16/48000/1", 2),
+        (672, "L16/48000/1", 2),
+    ];
+    let mut runs = 0;
+    for (frames, format, frame_bytes) in shapes {
+        for legs in [1usize, 2] {
+            for described in [true, false] {
+                for poll_ms in [10i64, 50, 240] {
+                    runs += 1;
+                    let said = format!(
+                        "{frames} frames a packet, {legs} leg(s), described {described}, polled every {poll_ms} ms"
+                    );
+                    let sdp = shape_sdp(frames, format, legs);
+                    let given = [leg(), second()];
+                    let (writer, reader) = tap(65_536);
+                    let mut live = LiveAnalyzer::new(
+                        reader,
+                        &given[..legs],
+                        described.then_some(sdp.as_str()),
+                        options(),
+                    )
+                    .unwrap_or_else(|e| panic!("{said}: {e:?}"));
+                    // The time of a packet, exactly: frames at 48 kHz.
+                    let at =
+                        |n: u64| START + (n * u64::from(frames) * 1_000_000_000 / 48_000) as i64;
+                    let (mut n, mut judged) = (0u64, false);
+                    let mut seen: Vec<(i64, Outcome)> = Vec::new();
+                    for now_ms in (poll_ms..=9000).step_by(poll_ms as usize) {
+                        while at(n) < START + now_ms * MS {
+                            let one = Record {
+                                arrival_ns: at(n) + 2 * MS,
+                                stamp: Stamp::Kernel,
+                                leg: 0,
+                                sequence: n as u16,
+                                timestamp: ((i128::from(START) * 48_000 / 1_000_000_000
+                                    + i128::from(n) * i128::from(frames))
+                                    & 0xffff_ffff)
+                                    as u32,
+                                ssrc: 7,
+                                payload_type: 97,
+                                marker: false,
+                                payload_len: frames as u16 * frame_bytes,
+                                payload_hash: n as u32,
+                                dscp: Some(34),
+                                ttl: Some(16),
+                                on_ptp: false,
+                            };
+                            assert!(writer.push(&one));
+                            if legs == 2 {
+                                let mut two = one;
+                                two.leg = 1;
+                                two.arrival_ns += 300_000;
+                                assert!(writer.push(&two));
+                            }
+                            n += 1;
+                        }
+                        live.poll(now_ms * MS);
+                        let now = live.outcome();
+                        if seen.last().is_none_or(|(_, o)| *o != now) {
+                            seen.push((now_ms, now));
+                        }
+                        let report = live.report();
+                        judged |= report.totals.windows > 0;
+                        if judged {
+                            assert_eq!(now, Outcome::Good, "{said}: {seen:?}\n{report}");
+                            assert_eq!(report.outcome, Outcome::Good);
+                        }
+                    }
+                    assert!(judged, "{said}: {seen:?}");
+                    let totals = live.report().totals;
+                    assert_eq!(totals.windows, totals.windows_good, "{said}: {totals:?}");
+                    assert_eq!(totals.windows_discarded, 0, "{said}: {totals:?}");
+                }
+            }
+        }
+    }
+    assert_eq!(runs, 108);
+}
+
+/// Packets lost are lost whatever the caller's clock does: the
+/// numbering does not run on it. A caller whose clock goes back every
+/// few polls, or who polls every 1.2 s, gets no window judged for its
+/// timing, and still a failure and the count of what was lost.
+#[test]
+fn loss_fails_though_the_callers_clock_leaves_no_window_judged() {
+    for (what, back_every, poll_ms) in [
+        ("back every 2nd poll", Some(2u32), 50u32),
+        ("back every 3rd poll", Some(3), 50),
+        ("back every 4th poll", Some(4), 50),
+        ("a poll every 1.2 s", None, 1200),
+    ] {
+        let (writer, reader) = tap(16_384);
+        let mut live = LiveAnalyzer::new(reader, &[leg()], Some(SDP), options()).unwrap();
+        let mut watch = Watch::default();
+        let (mut polls, mut offset_ms, mut sent_lost) = (0u32, 0i64, 0u64);
+        for ms in 0..20_000u32 {
+            // One packet in ten is lost on the way.
+            match ms % 10 == 3 {
+                true => sent_lost += 1,
+                false => assert!(writer.push(&record(ms))),
+            }
+            if ms % poll_ms == poll_ms - 1 {
+                polls += 1;
+                if back_every.is_some_and(|k| polls.is_multiple_of(k)) {
+                    offset_ms -= 100;
+                }
+                let now_ms = i64::from(ms + 1) + offset_ms;
+                live.poll(now_ms * MS);
+                watch.poll(i64::from(ms + 1), &live.report());
+            }
+        }
+        let report = live.report();
+        assert_eq!(
+            report.outcome,
+            Outcome::Fail,
+            "{what}: {:?}\n{report}",
+            watch.seen
+        );
+        assert_eq!(report.totals.worst, Level::Fail, "{what}");
+        // All but what the windows still open hold.
+        assert!(
+            report.totals.lost > sent_lost * 8 / 10 && report.totals.lost <= sent_lost,
+            "{what}: {} of {sent_lost} lost: {:?}",
+            report.totals.lost,
+            report.totals
+        );
+        assert!(
+            report.totals.caller_clock_back + report.totals.late_polls > 3,
+            "{what}: {:?}",
+            report.totals
+        );
+        let closed = report.last_closed.as_ref().unwrap();
+        assert!(
+            closed.why.starts_with("Failed: ") && closed.why.contains("Not judged: "),
+            "{what}: {}",
+            closed.why
+        );
+    }
+    // The same callers and no loss: no failure, and nothing judged good
+    // that was not.
+    let (writer, reader) = tap(16_384);
+    let mut live = LiveAnalyzer::new(reader, &[leg()], Some(SDP), options()).unwrap();
+    for ms in 0..20_000u32 {
+        writer.push(&record(ms));
+        if ms % 1200 == 1199 {
+            live.poll(i64::from(ms + 1) * MS);
+        }
+    }
+    let report = live.report();
+    assert_eq!(report.outcome, Outcome::NotJudged, "{report}");
+    assert_eq!(report.totals.lost, 0);
+}
+
+/// "Good" says beside the word what it cannot: a stop in the last
+/// second is not seen.
+#[test]
+fn the_good_line_says_a_stop_in_the_last_second_is_not_seen() {
+    let (writer, reader) = tap(16_384);
+    let mut live = LiveAnalyzer::new(reader, &[leg()], Some(SDP), options()).unwrap();
+    drive(&mut live, &writer, 0, 7000, |ms| vec![record(ms)]);
+    let report = live.report();
+    assert_eq!(report.outcome, Outcome::Good);
+    let text = report.to_string();
+    let line = text.lines().next().unwrap();
+    assert!(
+        line.starts_with("Outcome: good, ")
+            && line.ends_with("; a stop in the last second is not seen"),
+        "{line}"
+    );
 }

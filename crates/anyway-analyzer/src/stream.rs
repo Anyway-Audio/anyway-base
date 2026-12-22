@@ -383,6 +383,9 @@ pub(crate) struct Stream {
     pub(crate) confirmed: bool,
     /// The redundant pair this stream is a leg of.
     pub(crate) pair: Option<usize>,
+    /// It was carried into this window from the one before
+    /// ([`Stream::carried`]): it began before the window did.
+    pub(crate) carried: bool,
     sequence: Sequence,
     /// Packets that were further on in the numbering than the one
     /// before: what makes a flow of UDP an RTP stream.
@@ -431,6 +434,7 @@ impl Stream {
             udp_size_max: 0,
             confirmed: false,
             pair: None,
+            carried: false,
             sequence: Sequence::default(),
             followed: 0,
             previous: None,
@@ -599,6 +603,7 @@ impl Stream {
             udp_size_max: 0,
             confirmed: true,
             pair: None,
+            carried: true,
             sequence: self.sequence.carried(),
             followed: 0,
             previous: self

@@ -201,8 +201,9 @@ is not judged stream by stream is a verdict of the capture
 | `described_traffic` | | packets to a described address that belong to no stream that was followed (other sources, numbers in no order) | such packets at a described address where no stream could be followed at all |
 | `described_sources` | | more than one synchronisation source sent a stream to one described address | |
 | `described_absent` | announced in the capture (SAP) and not in it: said, and held against nothing. Given, not seen, and frames were cut short: required, so the whole is not judged | | a description was given for a stream that is not in the capture |
-| `described_pair` | | | a description says two addresses carry one stream sent twice (`a=group:DUP`), streams are at both, and they do not carry the same packets |
+| `described_pair` | fewer than 64 packets of one of the two: required, so the whole is not judged | | a description says two addresses carry one stream sent twice (`a=group:DUP`), streams are at both, and they do not carry the same packets |
 | `frames_truncated` | any frame cut short: required, so the whole is not judged | | |
+| `frames_not_read` | any IP fragment, or frame of an unknown link type: required, so the whole is not judged (a stream sent in fragments is not seen at all) | | |
 
 A verdict has `required`: the whole cannot be good without that check.
 A required check that could not be made (level "not measured") makes
@@ -227,10 +228,18 @@ What a judgement is told, and was not before the fourth review:
   and a capture holds those that reach its port. A receiver's own legs
   are judged by their silence instead ("Live").
 - A stream that ends more than 1 s before the capture's last frame
-  (`ENDED_EARLY_NS`) has the verdict `ended_early`: FAIL when it is
-  described or a leg of a pair, WARN when nothing says it should have
-  gone on. A stream another source takes over from at the same address
-  did not end: that is `described_sources`.
+  (`ENDED_EARLY_NS`) has the verdict `ended_early`, and one that
+  begins more than 1 s after the capture's first frame `began_late`:
+  FAIL when it is described or a leg of a pair, WARN when nothing says
+  it should have been there. Where another source was sending to the
+  same address at that moment the address was not without a stream,
+  and it warns (with `described_sources`). "Taken over" is narrow: a
+  source that begins after another's last packet and within 1 s of it
+  took over, which warns on the one that stopped (`source_changed`)
+  and is neither an early end nor a late start. A source that ran
+  beside the one that died did not take over, and neither did one
+  that came after a longer silence. A stream carried into a live
+  window from the window before began before it.
 - Every packet is held against the description, not the most common
   value: any packet with another payload type (`sdp_payload_type`),
   payload length (`sdp_channels`) or timestamp step
@@ -318,7 +327,9 @@ for Sync without Announce). A test holds every verdict whose text says
 | `ttl` | (info) the value | more than one value | | RFC 8866 5.7 (own bound) |
 | `datagram_size` | within both limits | | RTP payload over 1440 bytes (AES67's "shall"), UDP size over 1460 octets, or over the description's `MAXUDP` | AES67-2023 6.3; ST 2110-10 6.3, 8.6 |
 | `format_constant` | (only with no description, and only when it fails) | | packets of more than one payload type or payload length in one stream, with how many and when the first came (own bound) | AES67-2023 8.1 and 7.1, RFC 3550 5.1 |
-| `ended_early` | (only when it applies) | the stream's last packet came over 1 s before the capture's last frame, and nothing says it should have gone on | the same of a described stream or a leg of a pair (own bound) | |
+| `ended_early` | (only when it applies) | the stream's last packet came over 1 s before the capture's last frame, and nothing says it should have gone on, or another source went on at its address | the same of a described stream or a leg of a pair with no other source there (own bound) | |
+| `began_late` | (only when it applies) | the stream's first packet came over 1 s after the capture's first frame, likewise | likewise (own bound) | |
+| `source_changed` | (only when it applies) | another source began at the stream's address within 1 s of its last packet (own choice) | | RFC 3550 5.1 |
 | `sdp_payload_type` | every packet carries it | | any packet carries another | AES67-2023 8.4, RFC 8866 6.6 |
 | `sdp_packet_time` | every packet in order advances the timestamp by the frames `ptime` gives | | any advances by another amount | AES67-2023 8.1 |
 | `sdp_sample_rate` | measured rate within 2 %, over the runs (not measured under 200 ms of them) | | beyond | AES67-2023 7.1, ST 2110-10 7.4 (own bound) |
@@ -469,7 +480,24 @@ no capture and no privilege.
   stream sent twice (`described_pair`), and is not judged when
   nothing says so (`live_pair`, required): it is never good.
 - A window too short of one clock to measure a sender's timing over a
-  whole second (a receiver whose clock flaps) is not judged.
+  whole second (a receiver whose clock flaps) is not judged, and the
+  reason names the clock and how many times it changed.
+- A pair is looked for when a stream is confirmed, at its 2nd, 4th,
+  8th, 16th and 32nd packet, and every 64 after: a stream carried into
+  a new window is confirmed already, and 64 packets of 14 ms are most
+  of a second. Until both legs have had 64 packets in a window, that
+  they are not a pair yet is not held against a description that says
+  they are.
+- Packets lost are lost whatever the caller's clock did: the numbering
+  does not run on it. A window left unjudged because a poll came late
+  or the caller's clock went back still fails for the packets lost in
+  it, and they are counted; only records the tap dropped make a loss
+  doubtful.
+- A false alarm is as bad as a missed fault: a test sends every good
+  shape (packet times of 125, 250 and 333 µs and 1, 4, 5, 8, 10 and
+  14 ms; one leg and two; described and not; polled every 10, 50 and
+  240 ms) and holds that the outcome is good at every poll from the
+  first judged window on.
 - A leg is judged by the packets of a stream on it, not by any packet:
   a leg is "expected" as a described address is, so a flow there is a
   stream from its second packet that goes on from its first, and

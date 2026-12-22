@@ -410,7 +410,10 @@ impl Report {
             n => format!("of the checks that were made; {n} check(s) were not made, listed below"),
         };
         match self.outcome {
-            Outcome::Good => format!("Outcome: good, {made}"),
+            Outcome::Good if self.streams.is_empty() => format!("Outcome: good, {made}"),
+            Outcome::Good => {
+                format!("Outcome: good, {made}; a stop in the last second is not seen")
+            }
             Outcome::NotJudged if self.not_judged.is_empty() => {
                 "Outcome: not judged: nothing in it could be judged, which is not a pass".into()
             }

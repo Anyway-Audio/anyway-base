@@ -60,9 +60,17 @@ pub(crate) struct Place {
     /// When the capture's first and last frames were seen.
     pub(crate) first_ns: i64,
     pub(crate) last_ns: i64,
-    /// A stream of another source went on at this stream's address and
-    /// port after its last packet: it did not end, it was replaced.
+    /// A stream of another source began at this stream's address and
+    /// port after its last packet and within [`ENDED_EARLY_NS`] of it:
+    /// it did not end, it was replaced.
     pub(crate) replaced: bool,
+    /// This stream is such a one: it began where another had just
+    /// stopped, so it did not begin late.
+    pub(crate) took_over: bool,
+    /// Another source was sending to its address and port when it
+    /// began, and when it stopped: the description's stream, or the
+    /// leg, was there all the same, and this one is one more source.
+    pub(crate) beside: (bool, bool),
     /// It is a leg of a redundant pair.
     pub(crate) leg: bool,
 }
@@ -360,10 +368,45 @@ pub(crate) fn stream_report(
         .required(),
     });
 
+    // A stream that began while the capture was already going on:
+    // what `ended_early` is at the end. One a window carries from the
+    // window before began before it.
+    let before = m.first_ns.saturating_sub(place.first_ns);
+    if before > ENDED_EARLY_NS && !place.took_over {
+        let should = (described.is_some() || place.leg) && !place.beside.0;
+        v.push(Verdict::new(
+            "began_late",
+            if should { Level::Fail } else { Level::Warn },
+            &[],
+            format!(
+                "The stream's first packet came {:.1} s after the capture's first frame: it was not there, or did not reach this point, until then. {} Over {:.0} s is said: that bound is this tool's own.",
+                before as f64 / 1e9,
+                match (place.beside.0, described.is_some(), place.leg) {
+                    (true, _, _) => "Another source was sending to its address then, so no stream was missing there: that warns.",
+                    (false, true, _) => "It is described, so it is expected from the start: that fails.",
+                    (false, false, true) => "It is a leg of a redundant pair, which is expected from the start: that fails.",
+                    (false, false, false) => "Nothing says it should have been there: that warns.",
+                },
+                ENDED_EARLY_NS as f64 / 1e9
+            ),
+        ));
+    }
+    if place.replaced {
+        v.push(Verdict::new(
+            "source_changed",
+            Level::Warn,
+            &["RFC 3550 5.1"],
+            format!(
+                "Another synchronisation source went on at this stream's address and port within {:.0} s of its last packet, {:.1} s into the capture: the sender began again, or another took its place. Each is reported as a stream of its own. That this warns is this tool's own choice.",
+                ENDED_EARLY_NS as f64 / 1e9,
+                m.last_ns.saturating_sub(place.first_ns) as f64 / 1e9,
+            ),
+        ));
+    }
     // A stream that stopped while the capture went on.
     let after = place.last_ns.saturating_sub(m.last_ns);
     if after > ENDED_EARLY_NS && !place.replaced {
-        let should = described.is_some() || place.leg;
+        let should = (described.is_some() || place.leg) && !place.beside.1;
         v.push(Verdict::new(
             "ended_early",
             if should { Level::Fail } else { Level::Warn },
@@ -372,10 +415,11 @@ pub(crate) fn stream_report(
                 "The stream's last packet came {:.1} s before the capture's last frame: it stopped, or stopped reaching this point, {:.1} s into the capture. {} Over {:.0} s is said: that bound is this tool's own.",
                 after as f64 / 1e9,
                 m.last_ns.saturating_sub(place.first_ns) as f64 / 1e9,
-                match (described.is_some(), place.leg) {
-                    (true, _) => "It is described, so it is expected to the end: that fails.",
-                    (false, true) => "It is a leg of a redundant pair, which is expected to the end: that fails.",
-                    (false, false) => "Nothing says it should have gone on: that warns.",
+                match (place.beside.1, described.is_some(), place.leg) {
+                    (true, _, _) => "Another source went on sending to its address, so no stream was missing there: that warns.",
+                    (false, true, _) => "It is described, so it is expected to the end: that fails.",
+                    (false, false, true) => "It is a leg of a redundant pair, which is expected to the end: that fails.",
+                    (false, false, false) => "Nothing says it should have gone on: that warns.",
                 },
                 ENDED_EARLY_NS as f64 / 1e9
             ),

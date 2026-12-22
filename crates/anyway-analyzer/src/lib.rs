@@ -564,11 +564,16 @@ impl Analyzer {
         // A stream that is not yet a leg is held against the others
         // when it is confirmed and every PAIR_EVERY packets after: its
         // twin may be confirmed later, or come further behind than the
-        // packets kept of a stream alone.
+        // packets kept of a stream alone. Before the first PAIR_EVERY
+        // also at 2, 4, 8, 16 and 32 packets: a stream carried into a
+        // new window is confirmed already, and at 14 ms a packet 64
+        // packets are most of a second.
         let stream = &self.streams[&key];
         if stream.confirmed
             && stream.pair.is_none()
-            && (newly || stream.packets.is_multiple_of(PAIR_EVERY))
+            && (newly
+                || stream.packets.is_multiple_of(PAIR_EVERY)
+                || (stream.packets < PAIR_EVERY && stream.packets.is_power_of_two()))
         {
             self.pair(key);
         }
@@ -691,6 +696,18 @@ impl Analyzer {
             )
             .required()));
         }
+        if capture.fragments > 0 || capture.unknown_link > 0 {
+            verdicts.push(own(Verdict::new(
+                "frames_not_read",
+                Level::NotMeasured,
+                &[],
+                format!(
+                    "{} IP fragment(s) and {} frame(s) of an unknown link type were not read: what they carried is not judged, and a stream sent in fragments is not seen at all. With any of them the whole is not judged: that is this tool's own rule.",
+                    capture.fragments, capture.unknown_link
+                ),
+            )
+            .required()));
+        }
         // Described, and no stream at the address. A receiver's own
         // legs are judged by their silence ([`live`]), and the other
         // streams of its description are not taken by it.
@@ -747,7 +764,7 @@ impl Analyzer {
             )));
         }
         // Described as one stream sent twice, and not one.
-        let mut apart = Vec::new();
+        let (mut apart, mut few) = (Vec::new(), Vec::new());
         for group in &self.duplicated {
             let with_stream: Vec<&(IpAddr, u16)> = group
                 .iter()
@@ -761,7 +778,23 @@ impl Analyzer {
                 let legs = p.places();
                 group.contains(&legs[0]) && group.contains(&legs[1])
             });
-            if with_stream.len() >= 2 && !paired {
+            // A pair is found from the packets both streams hold, and
+            // is looked for again every PAIR_EVERY packets: with fewer
+            // of either, that they are not one yet says nothing.
+            let enough = with_stream.iter().all(|at| {
+                self.streams.iter().any(|(k, s)| {
+                    (k.destination, k.port) == **at && s.confirmed && s.packets >= PAIR_EVERY
+                })
+            });
+            if with_stream.len() >= 2 && !paired && !enough {
+                few.push(
+                    with_stream
+                        .iter()
+                        .map(|(a, p)| format!("{a}:{p}"))
+                        .collect::<Vec<_>>()
+                        .join(" and "),
+                );
+            } else if with_stream.len() >= 2 && !paired {
                 apart.push(
                     with_stream
                         .iter()
@@ -781,6 +814,19 @@ impl Analyzer {
                     list(&apart)
                 ),
             )));
+        } else if !few.is_empty() {
+            verdicts.push(own(
+                Verdict::new(
+                    "described_pair",
+                    Level::NotMeasured,
+                    &["SMPTE ST 2022-7:2019 6", "SMPTE ST 2110-10:2022 8.5"],
+                    format!(
+                        "A description says these carry one stream sent twice, and fewer than {PAIR_EVERY} packets of one of them were seen: {}. Whether they carry the same packets is not judged on so few, and neither is the whole: that is this tool's own rule.",
+                        list(&few)
+                    ),
+                )
+                .required(),
+            ));
         }
         if capture.left_out() {
             verdicts.push(own(Verdict::new(
@@ -884,20 +930,25 @@ impl Analyzer {
         // among equals the ones with the most packets: a stream that
         // lost packets must not be the one left out.
         let mut judged: Vec<StreamReport> = Vec::with_capacity(self.order.len());
-        // The last packet of a stream at each address and port, and
-        // whose it was.
-        let mut latest: BTreeMap<(IpAddr, u16), (i64, Key)> = BTreeMap::new();
+        // When the streams at each address and port began and ended:
+        // one that begins where another has just stopped took over
+        // from it. One that ran beside it all along did not, and
+        // neither did one that came after a silence.
+        type Span = (Key, i64, i64);
+        let mut spans: BTreeMap<(IpAddr, u16), Vec<Span>> = BTreeMap::new();
         for key in &self.order {
             let stream = &self.streams[key];
             if stream.packets > 0 {
-                let entry = latest
-                    .entry((key.destination, key.port))
-                    .or_insert((stream.last_ns, *key));
-                if stream.last_ns > entry.0 {
-                    *entry = (stream.last_ns, *key);
-                }
+                spans.entry((key.destination, key.port)).or_default().push((
+                    *key,
+                    stream.first_ns,
+                    stream.last_ns,
+                ));
             }
         }
+        let follows = |ended: i64, began: i64| {
+            began >= ended && began.saturating_sub(ended) <= checks::ENDED_EARLY_NS
+        };
         let most = self.options.streams_reported.min(STREAMS_REPORTED_MAX);
         for key in &self.order {
             let stream = &self.streams[key];
@@ -906,11 +957,20 @@ impl Analyzer {
                 matched[*i] = true;
                 &self.descriptions[*i]
             });
-            // Whether a stream of another source went on at this one's
-            // address and port after it.
-            let replaced = latest
-                .get(&(key.destination, key.port))
-                .is_some_and(|(last, whose)| whose != key && *last > stream.last_ns);
+            let others = || {
+                spans
+                    .get(&(key.destination, key.port))
+                    .into_iter()
+                    .flatten()
+                    .filter(|(whose, _, _)| whose != key)
+            };
+            let replaced = others().any(|(_, began, _)| follows(stream.last_ns, *began));
+            let took_over =
+                stream.carried || others().any(|(_, _, ended)| follows(*ended, stream.first_ns));
+            // Another source was sending there when this one began, or
+            // when it stopped: the address was not without a stream.
+            let at = |when: i64| others().any(|(_, began, ended)| *began < when && *ended > when);
+            let beside = (at(stream.first_ns), at(stream.last_ns));
             judged.push(checks::stream_report(
                 stream.measures(self.clock_of(key).as_ref()),
                 described,
@@ -920,6 +980,8 @@ impl Analyzer {
                     first_ns: capture.first_ns,
                     last_ns: capture.last_ns,
                     replaced,
+                    took_over,
+                    beside,
                     leg: stream.pair.is_some(),
                 },
             ));
