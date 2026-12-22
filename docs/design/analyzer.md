@@ -125,27 +125,67 @@ The offset from PTP time is taken, in this order:
    `utc_offset_s`, 37) or PTP time itself.
 3. Otherwise it is not measured, and the verdict says so.
 
-Limits of 1: one offset for the whole capture, so the arrival less
-timestamp of a stream is smeared by a capture clock's drift over the
-capture (the path delay is not); and a capture point
-that is not on the path between the requester and the leader gives a
-path delay that is not a follower's.
+The offset is not one figure for the capture. A capture clock drifts
+against the leader (20 ppm over 300 s is 6 ms) and may step. So each
+packet of a stream is held against the leader's time as it comes: the
+least `t2 − t1` of the leader's newest 8 Syncs since its last step,
+less the path delay when Delay_Resps gave one
+(`measures.reference_latency`, and the `rtp_timestamp` verdict is made
+from it). Packets that came before the leader's first Sync are not in
+it. The report's `capture_minus_ptp_ns` is the offset at the end of
+the capture. A test holds arrival less timestamp within 100 µs over
+200 s at 50 ppm (10 ms of drift).
+
+A step of the capture clock (or of the leader's time, which reads the
+same) is seen in the leader's Syncs: the offset moves by more than 1 ms
+from one Sync to the next. What is measured across it would be wrong,
+so nothing is:
+
+- The leader's own Announce and Sync intervals that hold the step are
+  left out, and its Sync rate is counted afresh. Each interval is kept
+  back until the next message of its kind, when the Syncs have said.
+- A stream cannot tell a step from lateness when it happens: a packet
+  whose arrival and timestamp part from the one before by more than
+  1 ms may be a late packet or a stepped clock, and the Sync that says
+  which comes up to a Sync interval later. From such a packet the
+  stream is measured both ways (as it stands, and as a new run begun
+  there) until the leader's Syncs have been held against each other
+  past it, or 4 s have gone. If they show a step between the same
+  datagrams, of the same size (within 1 ms or a quarter), the second
+  way stands and the step is counted (`measures.clock_steps`), not held
+  against the stream; else the first. Datagrams are numbered as they
+  come for this, since a stepped clock's times do not order them.
+- With no leader's Syncs in the capture nothing says a clock stepped: a
+  step back of more than 500 µs or a parting of more than 1 s still
+  ends a run (and is counted as the stream's), and a smaller step
+  forward is measured as lateness.
+
+Limit of 1: a capture point that is not on the path between the
+requester and the leader gives a path delay that is not a follower's.
 
 ## What is measured of an audio stream
 
 A stream is the packets of one RTP synchronisation source from one IP
 source to one destination address and port. A flow is reported as a
-stream when a description names its destination, or when it shows 8
-packets nearly all (3 in 4) each the next in sequence; payload types 72
-to 76 (RTCP) are left out. Up to 4096 flows are followed; when all are
+stream when it shows 8 packets nearly all (3 in 4) each the next in
+sequence, or, to an address a description names, a second packet that
+follows its first (a description names an address, not who may send to
+it: one packet of a source is not a stream); payload types 72 to 76
+(RTCP) are left out. Up to 4096 flows are followed; when all are
 taken, the oldest that has not shown a stream gives its place to a new
-one, and the report says how many were dropped (`flows_evicted`), so
-junk on many ports does not hide a stream.
+one (`flows_evicted`); when all are streams, the one with the fewest
+packets among those silent for 10 s does (`streams_evicted`), and with
+none silent the new flow is not followed (`flows_not_followed`). The
+report gives the 256 streams with the most packets one by one and
+counts the rest (`streams_not_reported`). Whenever something that was
+or may have been a stream is not in the report, the report's worst
+verdict is WARN at least (`CaptureReport::left_out`).
 
 A stream is measured in runs. A run ends where the sender restarts
 (sequence and timestamp both jump), where the capture's clock steps
-back by more than 500 µs, or where the time between two packets
-differs by more than 1 s from what their timestamps say. Intervals,
+(see "Time"), where it goes back by more than 500 µs, or where the
+time between two packets differs by more than 1 s from what their
+timestamps say. Intervals,
 TS-DF, jitter and the measured rate are taken within runs and never
 across a break; the breaks are counted (`discontinuities`) and the
 `continuity` verdict says them. The rate is the timestamps' advance
@@ -157,7 +197,7 @@ over the runs' own time (`measured_span_ns`).
 | Frames in a packet | the most seen RTP timestamp step between packets in order | AES67-2023 7.2 |
 | Sampling rate | the description's; with none, the timestamps' advance against the capture's clock taken as the nearest usual rate within 2 % (after 16 packets and 200 ms); else unknown | AES67-2023 7.1 |
 | Packet time | frames in a packet over the rate | AES67-2023 7.2, ST 2110-30 clause 7 |
-| Loss, reordering, duplicates, restarts | sequence numbers in a 4096-packet window. A jump of 3000 or more is loss when the timestamp moved by the same number of packets and the time passed fits it (within 50 ms and 50 %), and a restart otherwise | RFC 3550 A.3 (loss), A.1 (validity) |
+| Loss, reordering, duplicates, restarts | sequence numbers in a 4096-packet window, with the RTP timestamp and the time gone asked first for every packet that is not plainly the next, because a sequence number places a packet only within one cycle of 65 536 (8.2 s at 125 µs): a packet whose timestamp is a whole number of packets on, that number being its sequence number's distance plus any number of whole cycles, with the time gone fitting it (within 50 ms and 50 %), is that many packets on, so an outage of 62 000, 65 536 or 90 000 packets is that loss; a packet behind the newest with the timestamp of that many back is late or a duplicate; where the timestamps do not say, a jump of under 3000 is loss and a farther one a restart | RFC 3550 A.3 (loss), A.1 (validity) |
 | Packet interval (min, mean, max, deviation) and its histogram | arrival to next arrival; 30 fixed buckets, fine around 125 µs and 1 ms, with edges at 17 ms and 20 ms | RP 2110-25 4.11.2 |
 | TS-DF, each whole second and the largest | `anyway_stream_proto::ts_df` | EBU Tech 3337 3.1, RP 2110-25 4.11.1 |
 | Interarrival jitter | the running estimate, in nanoseconds | RFC 3550 6.4.1 |
@@ -172,17 +212,26 @@ Levels: `pass` (a requirement met), `info` (a fact no clause bounds),
 `not_measured` (with what was missing).
 
 Where no standard gives a number the bound is this tool's own, and the
-report says so on the verdict's line ("this tool's own bound";
-`own_bound` in JSON). Those are: `sequence` (any loss fails),
-`continuity`, `rtp_timestamp` (−1 ms to 1 s), `sdp_sample_rate` (2 %),
-`ttl`, `ptp_excess_traffic` (1.5 times), `ptp_delay_responses`,
-`ptp_leader_changes` (3 in 10 minutes), `ptp_master_contested`,
-`ptp_time_steps` (1 ms) and `st2022_7_recovery`.
+report says so on the verdict's line ("this tool's own";
+`own_bound` in JSON). Those are (`OWN_BOUNDS`): `sequence` (any loss
+fails), `continuity`, `rtp_timestamp` (−1 ms to 1 s),
+`sdp_sample_rate` (2 %), `ttl`, `ptp_excess_traffic` (1.5 times),
+`ptp_delay_responses`, `ptp_leader_changes` (3 in 10 minutes),
+`ptp_master_contested`, `ptp_time_steps` (1 ms) and
+`st2022_7_recovery`. Five more checks have levels a clause gives and
+levels the tool gives (`OWN_BOUNDS_IN_PART`), and `own_bound` is set
+on a verdict of these only when its level is the tool's: `packet_time`
+(WARN for any uneven timestamp step), `sender_timing` (INFO, not PASS,
+on under one whole period), `ptp_announce_interval` and
+`ptp_sync_interval` (WARN for an interval over twice the stated; the
+share within 30 % not judged on fewer than 10), and `ptp_leader` (WARN
+for Sync without Announce). A test holds every verdict whose text says
+"this tool" to be marked.
 
 | Check | Pass | Warn | Fail | Clause |
 |---|---|---|---|---|
 | `sequence` | nothing lost, late or twice | reordered or duplicate | any packet lost | RFC 3550 A.3 and A.1 (the counting; no standard allows a loss rate, so one lost packet fails: the tool's own bound) |
-| `continuity` | one run | the sender restarted, or the capture's clock stepped | | RFC 3550 5.1 (own bound) |
+| `continuity` | one run of the stream's own (a step of the capture's clock that the leader's Syncs show is said, and is not a break of the stream's) | the sender restarted, or the clock and the timestamps parted with no Sync to say the clock stepped | | RFC 3550 5.1 (own bound) |
 | `packet_time` | (info) names the packet time and whether AES67 requires it (48 samples at 48 kHz and at 44.1 kHz, 96 at 96 kHz: 7.2.1) or recommends it (Table 2) | packets in order advance the timestamp unevenly | | AES67-2023 7.2 (7.2.1, 7.2.2) |
 | `sender_timing` | largest TS-DF within 1 packet time ("strict") over at least one whole 1 s period (info with less: too short to pass on) | within the smaller of 17 packet times and 17 ms ("loose") | beyond it | AES67-2023 7.5; method EBU Tech 3337 3.1, RP 2110-25 4.11.1; ST 2110-31 5.6 for AM824 |
 | `rtp_timestamp` | mean arrival less timestamp from −1 ms to 1 s (info when nothing describes the stream) | outside that | | ST 2110-10 7.3, 7.5, 7.8; RP 2110-25 4.11.3. The two bounds are this tool's own |
@@ -404,7 +453,8 @@ measured.
 
 A capture is input from the network: nothing in it may make the analyzer
 use memory without bound or panic. 4096 flows (when full, the oldest
-that showed no stream is dropped, and counted); 4096 descriptions
+that showed no stream is dropped, then a stream silent for 10 s, and
+counted); 256 streams reported one by one; 4096 descriptions
 (further ones are counted and said, as are ones that do not read); 256
 ST 2022-7 pairs; 1024 ports and 1024 requesters a PTP domain; 256 of
 each kind of event kept one by one (the counts cover all); 600 TS-DF
@@ -473,7 +523,14 @@ show").
   stated; 48 samples at 44.1 kHz; a domain the description names that
   the capture lacks; a capture under one TS-DF period; descriptions
   that do not read or have no room; IPv6; snap length 0 and binary
-  time resolutions.
+  time resolutions. From the second review, likewise: outages of
+  61 440 to 1 000 000 packets at 125 µs, each to the packet; a capture
+  clock stepping 30 ms, 300 ms, −50 ms and ±3 s beside a leader (the
+  stream's timing, its rate, its timestamps against the leader and the
+  leader's own intervals all pass, and a shift of the stream alone
+  still fails); 50 ppm of drift over 200 s against the timestamps;
+  6000 junk sources to a described address; 5000 three-packet streams
+  before the one described; and every own bound marked.
 - `crates/anyway-analyzer/tests/loopback_capture.rs`: tcpdump captures
   an RTP stream and PTP messages (domain 110) sent over the loopback
   interface, in a network namespace of its own, locally and in CI;

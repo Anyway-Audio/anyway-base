@@ -170,12 +170,21 @@ pub(crate) fn stream_report(
     ));
 
     // Where the timing broke, and so what the figures were measured in.
+    let clock_stepped = match m.clock_steps {
+        0 => String::new(),
+        n => format!(
+            " The capture's clock stepped {n} time(s) against the PTP leader's time while it ran (the leader's Syncs show it): the stream is measured on each side of a step, not across it, and the step is not held against it."
+        ),
+    };
     v.push(if m.discontinuities == 0 {
         Verdict::new(
             "continuity",
             Level::Pass,
             &["RFC 3550 5.1"],
-            "The stream ran without a break: one run of packets.".into(),
+            format!(
+                "The stream ran without a break{}.{clock_stepped}",
+                if m.clock_steps == 0 { ": one run of packets" } else { " of its own" }
+            ),
         )
     } else {
         Verdict::new(
@@ -183,7 +192,7 @@ pub(crate) fn stream_report(
             Level::Warn,
             &["RFC 3550 5.1"],
             format!(
-                "The stream's timing broke {} time(s): the numbering began again, or the capture's clock and the RTP timestamps parted by more than {} between two packets (the sender paused or began again, or the clock stepped), or the capture's clock went backwards. Intervals, rate, jitter and the delay factor are measured within the runs between, not across the breaks. The bound is this tool's own.",
+                "The stream's timing broke {} time(s): the numbering began again, or the capture's clock and the RTP timestamps parted by more than {} between two packets (the sender paused or began again, or the clock stepped), or the capture's clock went backwards. Intervals, rate, jitter and the delay factor are measured within the runs between, not across the breaks. The bound is this tool's own.{clock_stepped}",
                 m.discontinuities,
                 ms(crate::stream::BREAK_NS as f64)
             ),
@@ -220,12 +229,13 @@ pub(crate) fn stream_report(
                     ms(pt as f64),
                     ms(m.intervals.mean_ns),
                     if steps_off > 0 {
-                        format!("; {steps_off} packet(s) in order advanced the timestamp by another amount")
+                        format!("; {steps_off} packet(s) in order advanced the timestamp by another amount (any warns: that bound is this tool's own)")
                     } else {
                         String::new()
                     }
                 ),
             )
+            .own_if(steps_off > 0)
         }
         _ => Verdict::new(
             "packet_time",
@@ -255,7 +265,7 @@ pub(crate) fn stream_report(
                 (
                     SenderTiming::Strict,
                     Level::Info,
-                    "within 1 packet time, but over less than one whole period, which is too short to pass on",
+                    "within 1 packet time, but over less than one whole period, which this tool takes as too short to pass on",
                 )
             } else if t.max_ns <= pt {
                 (SenderTiming::Strict, Level::Pass, "within 1 packet time, as a sender should be")
@@ -281,6 +291,7 @@ pub(crate) fn stream_report(
                     ms(loose as f64),
                 ),
             )
+            .own_if(level == Level::Info)
         }
         _ => Verdict::new(
             "sender_timing",
@@ -299,12 +310,24 @@ pub(crate) fn stream_report(
         "SMPTE ST 2110-10:2022 7.8",
         "SMPTE RP 2110-25:2023 4.11.3",
     ];
-    v.push(match (&time_reference, &m.capture_latency, m.sample_rate) {
+    // Against a leader in the capture, each packet is held against the
+    // leader's time as it came, where the Syncs gave it: the capture
+    // clock may drift against the leader, or step. Otherwise against
+    // the one offset the reference gives.
+    let followed = time_reference
+        .as_ref()
+        .filter(|r| r.kind == ReferenceKind::PtpInCapture)
+        .and_then(|r| m.reference_latency.filter(|l| Some(l.domain) == r.domain))
+        .map(|l| l.latency);
+    let raw_latency = followed.or(m.capture_latency);
+    v.push(match (&time_reference, &raw_latency, m.sample_rate) {
         (Some(reference), Some(raw), Some(rate)) => {
             let offset = described.and_then(|d| d.info.media_clock_offset);
             let cycle = (1u64 << 32) as f64 * 1e9 / f64::from(rate);
-            let shift = -(reference.capture_minus_reference_ns as f64)
-                + f64::from(offset.unwrap_or(0)) * 1e9 / f64::from(rate);
+            let shift = match followed {
+                Some(_) => 0.0,
+                None => -(reference.capture_minus_reference_ns as f64),
+            } + f64::from(offset.unwrap_or(0)) * 1e9 / f64::from(rate);
             let turns = crate::stats::round((raw.mean_ns + shift) / cycle) * cycle;
             let moved = shift - turns;
             let latency = Spread {

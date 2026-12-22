@@ -15,7 +15,24 @@ use anyway_stream_proto::sdp::RefClock;
 use common::*;
 
 fn analyze(capture: &Capture, descriptions: &[&str]) -> Report {
-    analyze_capture(&capture.pcap(), descriptions, Options::default()).expect("a capture")
+    let report =
+        analyze_capture(&capture.pcap(), descriptions, Options::default()).expect("a capture");
+    // A verdict that says a bound is this tool's own is marked so.
+    let all = report
+        .streams
+        .iter()
+        .flat_map(|s| &s.verdicts)
+        .chain(report.ptp.iter().flat_map(|p| &p.verdicts))
+        .chain(report.redundant.iter().flat_map(|r| &r.verdicts));
+    for v in all {
+        assert!(
+            v.own_bound || !v.text.contains("this tool"),
+            "{}: not marked as a bound of the tool's own: {}",
+            v.check,
+            v.text
+        );
+    }
+    report
 }
 
 fn verdict<'a>(verdicts: &'a [Verdict], check: &str) -> &'a Verdict {
@@ -1403,4 +1420,278 @@ fn peer_delay_exchanges(
     );
     assert_eq!(level(&p.verdicts, "ptp_path_delay_jumps"), Level::Warn);
     report
+}
+
+/// `capture` as a capture clock that steps by `step` at `at` would have
+/// stamped it: every frame from then on is stamped that much later.
+fn stepped(mut capture: Capture, at: i64, step: i64) -> Capture {
+    capture.frames.sort_by_key(|(t, _)| *t);
+    for (t, _) in &mut capture.frames {
+        if *t >= at {
+            *t += step;
+        }
+    }
+    capture.as_put = true;
+    capture
+}
+
+#[test]
+fn a_capture_clock_step_the_ptp_saw_is_not_held_against_the_stream_or_the_leader() {
+    for step in [30 * MS, 300 * MS, -50 * MS, 3 * SECOND, -3 * SECOND] {
+        let (capture, rtp, _) = clean();
+        let capture = stepped(capture, START + 2 * SECOND + 500 * MS + 60_000, step);
+        let report = analyze(&capture, &[]);
+        let s = &report.streams[0];
+        let p = &report.ptp[0];
+        assert_eq!(p.time_step_count, 1, "step {step}");
+        assert_eq!(p.time_steps[0].by_ns, -step, "step {step}");
+        assert_eq!(s.measures.sequence.lost, 0, "step {step}");
+        assert_eq!(s.measures.clock_steps, 1, "step {step}");
+        assert_eq!(s.measures.discontinuities, 0, "step {step}");
+        let v = verdict(&s.verdicts, "sender_timing");
+        assert_eq!(v.level, Level::Pass, "step {step}: {}", v.text);
+        assert_eq!(s.sender_timing, Some(SenderTiming::Strict), "step {step}");
+        let v = verdict(&s.verdicts, "sdp_sample_rate");
+        assert_eq!(v.level, Level::Pass, "step {step}: {}", v.text);
+        let hz = s.measures.measured_rate_hz.unwrap();
+        assert!((hz - 48_000.0).abs() < 1.0, "step {step}: {hz}");
+        let v = verdict(&s.verdicts, "continuity");
+        assert!(v.text.contains("clock stepped 1 time"), "{}", v.text);
+        // The timestamps are held against the leader's time on each
+        // side of the step: 2 packet times and 300 us after.
+        let v = verdict(&s.verdicts, "rtp_timestamp");
+        assert_eq!(v.level, Level::Pass, "step {step}: {}", v.text);
+        let latency = s.timestamp_latency.as_ref().unwrap();
+        assert!(
+            (latency.mean_ns - 2.3e6).abs() < 0.2e6
+                && (latency.min_ns - 2_300_000).abs() < 200_000
+                && (latency.max_ns - 2_300_000).abs() < 200_000,
+            "step {step}: {latency:?}"
+        );
+        // And the leader's own intervals are not measured across it.
+        for check in [
+            "ptp_sync_interval",
+            "ptp_announce_interval",
+            "ptp_excess_traffic",
+        ] {
+            let v = verdict(&p.verdicts, check);
+            assert_ne!(v.level, Level::Fail, "step {step}: {}", v.text);
+            assert_ne!(v.level, Level::Warn, "step {step}: {}", v.text);
+        }
+        let _ = rtp;
+    }
+}
+
+#[test]
+fn a_shift_of_the_stream_alone_is_still_the_streams() {
+    // The leader's time and the capture clock agree throughout; the
+    // sender's packets come 30 ms later from the 2500th on.
+    let mut capture = Capture::default();
+    let leader = Leader {
+        capture_minus_ptp_ns: 5 * MS,
+        ..Leader::default()
+    };
+    leader.run(&mut capture, START, 5 * SECOND);
+    let rtp = Rtp {
+        first_timestamp: Rtp::default().timestamp_at(START + 100 * MS - 5 * MS),
+        ..Rtp::default()
+    };
+    rtp.run(&mut capture, START + 100 * MS, 4500, |n| {
+        Some(2 * MS + 300_000 + if n >= 2500 { 30 * MS } else { 0 })
+    });
+    let report = analyze(&capture, &[&rtp.info().to_sdp()]);
+    let s = &report.streams[0];
+    assert_eq!(report.ptp[0].time_step_count, 0);
+    assert_eq!(s.measures.clock_steps, 0);
+    assert_eq!(level(&s.verdicts, "sender_timing"), Level::Fail);
+}
+
+#[test]
+fn a_capture_clock_that_drifts_does_not_move_the_timestamps_against_the_leader() {
+    // The capture clock runs 50 ppm fast against the leader for 200 s:
+    // 10 ms by the end. The stream's timestamps are the leader's time,
+    // and its packets are seen 2 ms after it throughout.
+    let mut capture = Capture::default();
+    let leader = Leader::default();
+    let drift = |at: i64| (at - START) / 20_000;
+    let mut n = 0u16;
+    let mut at = START;
+    while at < START + 200 * SECOND {
+        let here = Leader {
+            capture_minus_ptp_ns: drift(at),
+            ..leader.clone()
+        };
+        if n.is_multiple_of(16) {
+            here.announce(&mut capture, at, n / 16);
+        }
+        here.sync(&mut capture, at + 10 * MS, n);
+        if n % 8 == 4 {
+            here.delay(&mut capture, at + 50 * MS, port(0x20), n / 8, true);
+        }
+        n += 1;
+        at += 125 * MS;
+    }
+    let rtp = Rtp {
+        frames: 192,
+        channels: 1,
+        bytes_per_sample: 2,
+        first_timestamp: Rtp::default().timestamp_at(START + SECOND),
+        ..Rtp::default()
+    };
+    for n in 0..49_000u32 {
+        let sampled = START + SECOND + i64::from(n) * rtp.packet_time_ns();
+        let seen = sampled + 2 * MS;
+        rtp.put(&mut capture, n, seen + drift(seen));
+    }
+    let report = analyze(&capture, &[&rtp.info().to_sdp()]);
+    let s = &report.streams[0];
+    let v = verdict(&s.verdicts, "rtp_timestamp");
+    assert_eq!(v.level, Level::Pass, "{}", v.text);
+    let latency = s.timestamp_latency.as_ref().unwrap();
+    assert!(
+        (latency.mean_ns - 2.0e6).abs() < 0.1e6
+            && (latency.min_ns - 2_000_000).abs() < 150_000
+            && (latency.max_ns - 2_000_000).abs() < 150_000,
+        "{latency:?}"
+    );
+}
+
+/// A datagram to `rtp`'s address that reads as an RTP packet of another
+/// synchronisation source.
+fn junk(capture: &mut Capture, rtp: &Rtp, at: i64, ssrc: u32, sequence: u16) {
+    let other = Rtp {
+        ssrc,
+        first_sequence: sequence,
+        first_timestamp: ssrc.wrapping_mul(2_654_435_761),
+        ..rtp.clone()
+    };
+    other.put(capture, 0, at);
+}
+
+#[test]
+fn junk_sources_to_a_described_address_do_not_hide_its_stream() {
+    // 6000 synchronisation sources, a packet each, to the address a
+    // description names: before the stream begins and while it runs.
+    let mut capture = Capture::default();
+    let rtp = Rtp::default();
+    for n in 0..6000u32 {
+        let at = START + i64::from(n) * 700_000;
+        junk(&mut capture, &rtp, at, 0x9000_0000 + n, n as u16);
+    }
+    rtp.run(&mut capture, START + SECOND, 4000, |_| Some(0));
+    let report = analyze(&capture, &[&rtp.info().to_sdp()]);
+    assert_eq!(report.streams.len(), 1, "{:?}", report.capture);
+    let s = &report.streams[0];
+    assert_eq!(s.measures.ssrc, rtp.ssrc);
+    assert_eq!(s.measures.packets, 4000);
+    assert_eq!(level(&s.verdicts, "sequence"), Level::Pass);
+    assert_eq!(report.capture.flows_not_followed, 0);
+    assert!(report.capture.flows_evicted > 0);
+    assert_eq!(report.capture.other_udp, 6000);
+    let json = serde_json::to_string(&report).unwrap();
+    assert!(json.len() < 100_000, "{} bytes of JSON", json.len());
+}
+
+#[test]
+fn many_short_streams_do_not_keep_a_later_one_out_or_swell_the_report() {
+    // 5000 sources, one after another over 15 s, that each send three
+    // packets in order, as a stream does, and stop; then the stream
+    // described.
+    let mut capture = Capture::default();
+    let rtp = Rtp::default();
+    for n in 0..5000u32 {
+        let short = Rtp {
+            ssrc: 0x9000_0000 + n,
+            ..rtp.clone()
+        };
+        short.run(&mut capture, START + i64::from(n) * 3 * MS, 3, |_| Some(0));
+    }
+    rtp.run(&mut capture, START + 30 * SECOND, 4000, |_| Some(0));
+    let report = analyze(&capture, &[&rtp.info().to_sdp()]);
+    let s = report
+        .streams
+        .iter()
+        .find(|s| s.measures.ssrc == rtp.ssrc)
+        .expect("the stream described is followed and reported");
+    assert_eq!(s.measures.packets, 4000);
+    assert_eq!(report.streams.len(), anyway_analyzer::STREAMS_REPORTED_MAX);
+    let c = &report.capture;
+    assert!(c.streams_evicted > 0, "{c:?}");
+    assert!(c.streams_not_reported > 0, "{c:?}");
+    // Every packet is counted, reported with its stream or not.
+    assert_eq!(c.flows_not_followed, 0, "{c:?}");
+    assert_eq!(c.rtp, 15_000 + 4000, "{c:?}");
+    assert_eq!(c.rtp + c.other_udp + c.flows_not_followed, c.datagrams);
+    // What is left out is said, and is not a pass.
+    assert!(report.worst >= Level::Warn);
+    let text = report.to_string();
+    assert!(text.contains("not reported one by one"), "{text}");
+    let json = serde_json::to_string(&report).unwrap();
+    assert!(json.len() < 2_000_000, "{} bytes of JSON", json.len());
+}
+
+#[test]
+fn every_level_given_by_a_bound_of_the_tools_own_is_marked() {
+    // A leader that misses three Syncs in a row: the longest interval
+    // is over twice the stated one, which warns by this tool's bound.
+    let mut capture = Capture::default();
+    let leader = Leader::default();
+    for n in 0..80u16 {
+        if n % 16 == 0 {
+            leader.announce(&mut capture, START + i64::from(n) * 125 * MS, n / 16);
+        }
+        if !(40..43).contains(&n) {
+            leader.sync(&mut capture, START + i64::from(n) * 125 * MS + 10 * MS, n);
+        }
+    }
+    // A stream with a packet of another size among its packets, seen
+    // for less than one whole period of the delay factor.
+    let rtp = Rtp::default();
+    rtp.run(&mut capture, START, 400, |_| Some(0));
+    let report = analyze(&capture, &[&rtp.info().to_sdp()]);
+    let v = verdict(&report.ptp[0].verdicts, "ptp_sync_interval");
+    assert_eq!(v.level, Level::Warn, "{}", v.text);
+    assert!(v.own_bound, "{}", v.text);
+    assert!(v.text.contains("this tool"), "{}", v.text);
+    let v = verdict(&report.streams[0].verdicts, "sender_timing");
+    assert_eq!(v.level, Level::Info, "{}", v.text);
+    assert!(v.own_bound, "{}", v.text);
+    // A level a clause gives is not marked.
+    let (capture, _, _) = clean();
+    let report = analyze(&capture, &[]);
+    let v = verdict(&report.ptp[0].verdicts, "ptp_sync_interval");
+    assert_eq!(v.level, Level::Pass, "{}", v.text);
+    assert!(!v.own_bound, "{}", v.text);
+    let v = verdict(&report.streams[0].verdicts, "sender_timing");
+    assert_eq!(v.level, Level::Pass);
+    assert!(!v.own_bound);
+    for name in anyway_analyzer::OWN_BOUNDS_IN_PART {
+        assert!(!anyway_analyzer::OWN_BOUNDS.contains(&name));
+    }
+}
+
+#[test]
+fn an_outage_of_about_a_cycle_of_sequence_numbers_fails_as_its_loss() {
+    // 125 us packets: the sequence numbers go round in 8.2 s.
+    for lost in [62_000u32, 65_536, 70_000, 90_000] {
+        let mut capture = Capture::default();
+        let rtp = Rtp {
+            frames: 6,
+            ..Rtp::default()
+        };
+        rtp.run(&mut capture, START, 4000 + lost + 4000, |n| {
+            (!(4000..4000 + lost).contains(&n)).then_some(0)
+        });
+        let report = analyze(&capture, &[&rtp.info().to_sdp()]);
+        let s = &report.streams[0];
+        let q = &s.measures.sequence;
+        assert_eq!(
+            (q.lost, q.duplicates, q.reordered, q.restarts),
+            (u64::from(lost), 0, 0, 0),
+            "{lost} lost"
+        );
+        assert_eq!(level(&s.verdicts, "sequence"), Level::Fail, "{lost} lost");
+        assert_eq!(report.worst, Level::Fail, "{lost} lost");
+        assert_eq!(level(&s.verdicts, "sdp_sample_rate"), Level::Pass);
+    }
 }

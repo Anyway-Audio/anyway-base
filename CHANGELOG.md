@@ -89,6 +89,26 @@ repository and are in
   on TAI; `SysConfig`, `SysStatus`, `SysState`, `sys::Method`,
   `OffsetSource`, `Action` and `Tuning` are `#[non_exhaustive]`; no type
   of `libc` is in the API. `publish = false` until its first publish.
+  Its `steerers` module, from Anyway Stream's `phc_tools::linux`, finds
+  another program that already steers the clock. Since Anyway Stream's:
+  it says so when it runs in a container, which sees its own processes
+  only, and when a process cannot be read; an unreadable `/proc` is an
+  error (`steerers()`, which hid it, is gone, and `look_for_steerers`
+  returns a `Look`); it knows `anyway-ntpd`, ntpd-rs, `busybox ntpd` and
+  `ptp4l --time_stamping software`; it reads options as getopt does
+  (`chronyd -uproxy` is not `-x`); `phc2sys -c eth1` and an ended
+  program not yet reaped are no steerers of the system clock.
+
+### `anyway-link-core` (new)
+
+- New crate `anyway-link-core` (settling): the logic of audio links between two
+  sites, with no I/O: the address rule (private networks and VPNs only),
+  calling and answering, the messages (version 2), requests for lost
+  packets and the cap on copies, the delay that is measured and then held,
+  and the breaker for a line that carries too little. `no_std` with
+  `alloc`, no dependencies. Written in Anyway Stream (its pull request
+  166), which uses it for `anyway link`; never published from there. It
+  has been through a security review there.
 
 ### `anyway-analyzer`
 
@@ -101,6 +121,17 @@ repository and are in
   `pcap` feature. Settling: the report's types may still change. The
   `anyway analyze` command stays in Anyway Stream. Design:
   `docs/design/analyzer.md`.
+  From its second review, before any release: an outage of about one
+  cycle of sequence numbers or more is counted as its loss, by the RTP
+  timestamp and the time gone; a step of the capture clock that the
+  PTP leader's Syncs show is not held against a stream or the leader's
+  intervals; RTP timestamps are held against the leader's time as each
+  packet comes, so a capture clock that drifts does not move them; a
+  flow to a described address is a stream from its second packet, not
+  its first, silent streams give way when 4096 are followed, and a
+  report gives 256 streams at most one by one; a report that leaves a
+  stream out is never a pass; and every level a bound of the tool's
+  own gives is marked (`OWN_BOUNDS_IN_PART`).
 - `anyway-analyzer`: `live`, measuring a stream as a program receives
   it: a lock-free tap of packet records (`tap`, `TapWriter`,
   `TapReader`) and `LiveAnalyzer`, which gives a rolling report in

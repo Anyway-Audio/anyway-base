@@ -72,7 +72,7 @@ pub(crate) enum Arrival {
     /// The first, or the next in order.
     InOrder,
     /// In order after this many missing.
-    AfterGap(u16),
+    AfterGap(u64),
     /// One that was missing, now here.
     Late,
     /// Seen before.
@@ -116,28 +116,50 @@ impl Sequence {
         self.seen[word] & bit != 0
     }
 
-    /// Whether a jump of `ahead` sequence numbers to a packet stamped
-    /// `timestamp` that came at `arrival_ns` is the same run of packets
-    /// with that many less one lost: its timestamp is that many packets
-    /// on, and so is the time gone.
-    fn continues(&self, ahead: u16, timestamp: u32, arrival_ns: i64) -> bool {
-        let Some(step) = self.step else {
-            return false;
-        };
+    /// How many packets on from the newest a packet stamped `timestamp`
+    /// that came at `arrival_ns` is, when its timestamp and the time gone
+    /// both say: its timestamp is a whole number of packets on, that
+    /// number is `ahead` further round the sequence numbers (any number
+    /// of whole cycles of them later), and the time gone is what that
+    /// many packets take. `None` when they do not say (no timestamp step
+    /// or packet interval known yet), or say otherwise.
+    fn packets_on(&self, ahead: u16, timestamp: u32, arrival_ns: i64) -> Option<u64> {
+        let step = self.step.filter(|step| *step != 0)?;
         let (newest_timestamp, newest_ns) = self.newest_at;
-        if timestamp.wrapping_sub(newest_timestamp) != u32::from(ahead).wrapping_mul(step) {
-            return false;
+        let on = timestamp.wrapping_sub(newest_timestamp);
+        if on % step != 0 {
+            return None;
+        }
+        let packets = u64::from(on / step);
+        if packets == 0 || packets as u16 != ahead {
+            return None;
         }
         if self.in_order < INTERVALS_MIN {
-            return false;
+            return None;
         }
-        let expected = self.in_order_ns / self.in_order as f64 * f64::from(ahead);
+        let expected = self.in_order_ns / self.in_order as f64 * packets as f64;
         let gone = arrival_ns.saturating_sub(newest_ns) as f64;
-        (gone - expected).abs() <= GAP_SLACK_NS + expected / 2.0
+        ((gone - expected).abs() <= GAP_SLACK_NS + expected / 2.0).then_some(packets)
+    }
+
+    /// Whether a packet `behind` the newest carries the timestamp of
+    /// that many packets back, or no timestamp step is known to hold it
+    /// against.
+    fn is_behind(&self, behind: u16, timestamp: u32) -> bool {
+        let Some(step) = self.step else {
+            return true;
+        };
+        self.newest_at.0.wrapping_sub(timestamp) == u32::from(behind).wrapping_mul(step)
     }
 
     /// Takes the packet numbered `seq`, stamped `timestamp`, that came at
     /// `arrival_ns`.
+    ///
+    /// A sequence number says where a packet is only within one cycle of
+    /// 65536, so the RTP timestamp and the time gone are asked first, for
+    /// every packet that is not plainly the next: an outage of most of a
+    /// cycle lands just behind the newest number, one of a whole cycle on
+    /// the next number, and a longer one anywhere.
     pub(crate) fn packet(&mut self, seq: u16, timestamp: u32, arrival_ns: i64) -> Arrival {
         let Some(newest) = self.newest else {
             self.newest = Some(seq);
@@ -147,15 +169,24 @@ impl Sequence {
             return Arrival::InOrder;
         };
         let ahead = seq.wrapping_sub(newest);
-        if ahead == 0 {
-            self.report.duplicates += 1;
-            return Arrival::Duplicate;
-        }
         let behind = newest.wrapping_sub(seq);
-        let far = ahead >= MAX_DROPOUT && behind >= WINDOW;
-        if ahead < MAX_DROPOUT || (far && self.continues(ahead, timestamp, arrival_ns)) {
+        let next_in_step =
+            ahead == 1 && self.step == Some(timestamp.wrapping_sub(self.newest_at.0));
+        let late = behind < WINDOW && self.is_behind(behind, timestamp);
+        // The packets on, by the timestamp and the time gone, where they
+        // say; else by the sequence number alone when it is near ahead.
+        let on = if next_in_step {
+            Some(1)
+        } else if late && self.step.is_some() {
+            None
+        } else {
+            self.packets_on(ahead, timestamp, arrival_ns).or_else(|| {
+                (ahead != 0 && ahead < MAX_DROPOUT && !late).then_some(u64::from(ahead))
+            })
+        };
+        if let Some(on) = on {
             // Every number stepped over is missing until it comes.
-            if ahead >= WINDOW {
+            if on >= u64::from(WINDOW) {
                 self.seen.fill(0);
             } else {
                 let mut s = newest.wrapping_add(1);
@@ -166,8 +197,8 @@ impl Sequence {
             }
             self.mark(seq);
             self.newest = Some(seq);
-            self.report.expected += u64::from(ahead);
-            let missing = ahead - 1;
+            self.report.expected += on;
+            let missing = on - 1;
             if missing == 0 {
                 self.step = Some(timestamp.wrapping_sub(self.newest_at.0));
                 self.in_order_ns += arrival_ns.saturating_sub(self.newest_at.1) as f64;
@@ -177,9 +208,9 @@ impl Sequence {
             if missing == 0 {
                 return Arrival::InOrder;
             }
-            self.report.lost += u64::from(missing);
+            self.report.lost += missing;
             self.report.gaps += 1;
-            self.report.longest_gap = self.report.longest_gap.max(u64::from(missing));
+            self.report.longest_gap = self.report.longest_gap.max(missing);
             return Arrival::AfterGap(missing);
         }
         if behind < WINDOW {
@@ -305,5 +336,78 @@ mod tests {
         }
         let arrival = s.packet(9 + 3501, (9 + 3501) * 48, 10 * MS);
         assert_eq!(arrival, Arrival::Restart);
+    }
+
+    /// A stream of 6 frames a packet, 125 us apart (8000 packets a
+    /// second: the sequence numbers go round in 8.2 s), `before` packets
+    /// in order, then `lost` missing, then `after` more.
+    fn outage(before: u64, lost: u64, after: u64) -> (Sequence, Vec<Arrival>) {
+        const US: i64 = 1000;
+        let mut s = Sequence::default();
+        let mut arrivals = Vec::new();
+        let mut one = |s: &mut Sequence, n: u64| {
+            arrivals.push(s.packet(n as u16, (n * 6) as u32, n as i64 * 125 * US));
+        };
+        for n in 0..before {
+            one(&mut s, n);
+        }
+        for n in before + lost..before + lost + after {
+            one(&mut s, n);
+        }
+        (s, arrivals)
+    }
+
+    #[test]
+    fn an_outage_near_or_past_one_cycle_of_the_numbers_is_loss_to_the_packet() {
+        // Each of these landed somewhere else before: just behind the
+        // newest (taken for late packets), on the next number (taken
+        // for nothing at all), and past it (taken for a restart).
+        for lost in [
+            61_440, 62_000, 65_535, 65_536, 65_537, 70_000, 90_000, 131_072, 200_000, 1_000_000,
+        ] {
+            let (s, arrivals) = outage(100, lost, 100);
+            let r = s.report();
+            assert_eq!(
+                (
+                    r.lost,
+                    r.gaps,
+                    r.longest_gap,
+                    r.restarts,
+                    r.duplicates,
+                    r.reordered
+                ),
+                (lost, 1, lost, 0, 0, 0),
+                "{lost} lost"
+            );
+            assert_eq!(r.expected, 200 + lost, "{lost} lost");
+            assert_eq!(arrivals[100], Arrival::AfterGap(lost), "{lost} lost");
+        }
+    }
+
+    #[test]
+    fn late_packets_and_duplicates_are_still_told_by_their_timestamps() {
+        // 5 behind the newest with the timestamp of 5 behind: late.
+        let mut s = Sequence::default();
+        for n in (0..200u32).filter(|n| *n != 150) {
+            s.packet(n as u16, n * 6, i64::from(n) * 125_000);
+        }
+        assert_eq!(s.packet(150, 150 * 6, 200 * 125_000), Arrival::Late);
+        assert_eq!(s.packet(150, 150 * 6, 201 * 125_000), Arrival::Duplicate);
+        assert_eq!(s.packet(199, 199 * 6, 201 * 125_000), Arrival::Duplicate);
+        let r = s.report();
+        assert_eq!((r.lost, r.reordered, r.duplicates), (0, 1, 2));
+    }
+
+    #[test]
+    fn the_same_numbers_without_the_time_gone_are_not_an_outage() {
+        // The next sequence number, a timestamp one whole cycle on, but
+        // no time gone: not 65536 packets lost.
+        let mut s = Sequence::default();
+        for n in 0..100u32 {
+            s.packet(n as u16, n * 6, i64::from(n) * 125_000);
+        }
+        let arrival = s.packet(100, (100 + 65_536) * 6, 100 * 125_000);
+        assert_eq!(arrival, Arrival::InOrder);
+        assert_eq!(s.report().lost, 0);
     }
 }
