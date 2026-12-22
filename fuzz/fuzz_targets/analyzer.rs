@@ -75,12 +75,14 @@ fuzz_target!(|data: &[u8]| {
 
 /// Records through a small tap into a live analyzer: 12 bytes each
 /// (time step, leg and flags, sequence, timestamp, payload type, payload
-/// length, a byte of the source), polled now and then. The totals add
-/// up: every record is measured or counted as missed.
+/// length, a byte of the source), polled now and then on a clock of the
+/// caller's own that the records' times do not move. The totals add
+/// up: every record is measured or counted as missed; windows go on
+/// closing whatever the records say; and the report stays small.
 fn live(mode: u8, mut rest: &[u8]) {
-    use anyway_analyzer::live::{tap, Leg, LiveAnalyzer, LiveOptions, Record, Stamp};
+    use anyway_analyzer::live::{tap, LiveAnalyzer, LiveLeg, LiveOptions, Record, Stamp};
     use core::net::{IpAddr, Ipv4Addr};
-    let leg = |last| Leg {
+    let leg = |last| LiveLeg {
         source: IpAddr::V4(Ipv4Addr::new(192, 0, 2, 10)),
         destination: IpAddr::V4(Ipv4Addr::new(239, 69, 1, last)),
         port: 5004,
@@ -97,6 +99,9 @@ fn live(mode: u8, mut rest: &[u8]) {
     };
     let mut time_ns: i64 = 1_797_897_600_000_000_000;
     let (mut written, mut dropped, mut taken) = (0u64, 0u64, 0u64);
+    // The caller's clock: 10 ms a poll.
+    let mut now_ns: i64 = 0;
+    taken += analyzer.poll(now_ns) as u64;
     while let [s1, s0, flags, q1, q0, t3, t2, t1, t0, payload_type, len, ssrc, tail @ ..] = rest {
         rest = tail;
         time_ns += i64::from(i16::from_be_bytes([*s1, *s0])) * 31_250;
@@ -111,7 +116,11 @@ fn live(mode: u8, mut rest: &[u8]) {
             leg: flags & 3,
             sequence: u16::from_be_bytes([*q1, *q0]),
             timestamp: u32::from_be_bytes([*t3, *t2, *t1, *t0]),
-            ssrc: u32::from(*ssrc % 3),
+            // A few sources, or (mode's bit 2) very many.
+            ssrc: match mode & 4 {
+                0 => u32::from(*ssrc % 3),
+                _ => u32::from_be_bytes([*ssrc, *q1, *q0, *t0]),
+            },
             payload_type: *payload_type,
             marker: flags & 8 != 0,
             payload_len: u16::from(*len) * 6,
@@ -126,11 +135,23 @@ fn live(mode: u8, mut rest: &[u8]) {
             dropped += 1;
         }
         if flags & 64 != 0 {
-            taken += analyzer.poll() as u64;
+            now_ns += 10_000_000;
+            taken += analyzer.poll(now_ns) as u64;
         }
     }
-    taken += analyzer.poll() as u64;
+    now_ns += 10_000_000;
+    taken += analyzer.poll(now_ns) as u64;
     let report = analyzer.report();
+    // A window of 100 ms ends at every tenth poll, and is judged or
+    // discarded at most 25 ms after, whatever the records' times do.
+    let closed = report.totals.windows + report.totals.windows_discarded;
+    let ended = (now_ns / 100_000_000) as u64;
+    assert!(closed + 1 >= ended && closed <= ended, "{closed} of {ended}");
+    assert_eq!(report.last_closed.as_ref().map(|c| c.number), (closed > 0).then_some(closed));
+    assert_eq!(report.legs.len(), 2);
+    for window in report.last_window.iter().chain([&report.current]) {
+        assert!(window.streams.len() <= 8, "{}", window.streams.len());
+    }
     assert_eq!(taken, written);
     assert_eq!(report.totals.records_missed, dropped);
     assert!(report.totals.packets <= written);

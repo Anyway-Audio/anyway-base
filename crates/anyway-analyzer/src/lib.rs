@@ -159,6 +159,12 @@ pub struct Options {
     /// The packets a flow with no description must show, nearly all in
     /// order, to be reported as a stream.
     pub least_packets: u32,
+    /// The most streams reported one by one, those with the most
+    /// packets: [`STREAMS_REPORTED_MAX`] at most.
+    pub streams_reported: usize,
+    /// RTP timestamps are held only against arrival times that were
+    /// said, packet by packet, to be PTP time ([`live`]).
+    pub(crate) stamped_only: bool,
 }
 
 impl Default for Options {
@@ -168,6 +174,8 @@ impl Default for Options {
             utc_offset_s: 37,
             ptp_domain: None,
             least_packets: 8,
+            streams_reported: STREAMS_REPORTED_MAX,
+            stamped_only: false,
         }
     }
 }
@@ -192,6 +200,9 @@ pub struct Analyzer {
     evicted_packets: u64,
     /// Of those, the packets of flows that had been streams.
     evicted_rtp: u64,
+    /// Some packet's arrival time was said to be PTP time, a receiver's
+    /// stamp ([`Analyzer::rtp_seen`]).
+    receiver_ptp: bool,
     /// When the streams were last searched for one to drop, in vain:
     /// not again until the capture's clock has moved a second on.
     no_room_ns: Option<i64>,
@@ -215,6 +226,7 @@ impl Analyzer {
             unconfirmed: VecDeque::new(),
             evicted_packets: 0,
             evicted_rtp: 0,
+            receiver_ptp: false,
             no_room_ns: None,
             pending_left: PENDING_TOTAL,
         }
@@ -360,20 +372,25 @@ impl Analyzer {
             &packet.header,
             packet.payload.len(),
             stream::payload_hash(packet.payload),
+            false,
         );
     }
 
     /// Takes an RTP packet a receiver has read already: its header, its
     /// payload's length and a hash of the payload, with `datagram`
     /// giving the time, the addresses and what else is known (its own
-    /// payload is not looked at). For [`live`].
+    /// payload is not looked at). `receiver_ptp` says the time is PTP
+    /// time: the receiver stamped it on a clock that follows the leader.
+    /// Returns whether the packet came late for a gap of the window
+    /// before this one ([`Analyzer::next_window`]). For [`live`].
     pub(crate) fn rtp_seen(
         &mut self,
         datagram: &Datagram<'_>,
         header: &RtpHeader,
         payload_len: usize,
         payload: u32,
-    ) {
+        receiver_ptp: bool,
+    ) -> bool {
         let datagram = &Datagram {
             time_ns: datagram.time_ns.clamp(0, TIME_MAX_NS),
             ..*datagram
@@ -381,16 +398,55 @@ impl Analyzer {
         self.seen(datagram.time_ns);
         self.capture.datagrams += 1;
         self.capture.ipv6 += u64::from(datagram.destination.is_ipv6());
-        self.rtp_read(datagram, header, payload_len, payload);
+        self.receiver_ptp |= receiver_ptp;
+        self.rtp_read(datagram, header, payload_len, payload, receiver_ptp)
     }
 
+    /// The clock the packets are timed on changed (a receiver locked
+    /// to the leader, or lost its lock): each stream's next packet
+    /// begins a new run, and the change is not held against the stream.
+    pub(crate) fn clock_changed(&mut self) {
+        for stream in self.streams.values_mut() {
+            stream.clock_changed = true;
+        }
+    }
+
+    /// An analyzer for the next window of streams measured in windows
+    /// ([`live`]): the descriptions, and each stream's place in its
+    /// numbering, its last packet and its rate, so that nothing between
+    /// two windows is missed or counted twice. A stream that had no
+    /// packet in this window is carried while no other stream came on
+    /// its addresses and port: the next window then shows it silent.
+    pub(crate) fn next_window(&self) -> Analyzer {
+        let mut next = Analyzer::new(self.options.clone());
+        next.descriptions = self.descriptions.clone();
+        next.described = self.described.clone();
+        let place = |k: &Key| (k.source, k.destination, k.port);
+        for key in &self.order {
+            let stream = &self.streams[key];
+            let another = || {
+                self.order
+                    .iter()
+                    .any(|k| place(k) == place(key) && self.streams[k].packets > 0)
+            };
+            if stream.packets > 0 || !another() {
+                next.streams.insert(*key, stream.carried());
+                next.order.push(*key);
+            }
+        }
+        next
+    }
+
+    /// Takes an RTP packet already read; returns whether it came late
+    /// for a gap of the window before.
     fn rtp_read(
         &mut self,
         datagram: &Datagram<'_>,
         header: &RtpHeader,
         payload_len: usize,
         payload: u32,
-    ) {
+        receiver_ptp: bool,
+    ) -> bool {
         let described = self
             .described
             .get(&(datagram.destination, datagram.destination_port))
@@ -405,7 +461,7 @@ impl Analyzer {
         if !self.streams.contains_key(&key) {
             if self.streams.len() >= FLOWS_MAX && !self.make_room(datagram.time_ns) {
                 self.capture.flows_not_followed += 1;
-                return;
+                return false;
             }
             self.streams.insert(key, Stream::new(key, datagram));
             self.unconfirmed.push_back(key);
@@ -419,9 +475,13 @@ impl Analyzer {
             described,
             payload,
             &mut self.pending_left,
-            self.capture.datagrams,
-            clock.as_ref(),
+            &stream::Held {
+                tick: self.capture.datagrams,
+                clock: clock.as_ref(),
+                receiver_ptp,
+            },
         );
+        let earlier = taken.earlier;
         match stream.pair {
             Some(pair) => self.pairs[pair].packet(&mut self.streams, key, &taken, datagram.time_ns),
             None => stream.keep(&taken, datagram.time_ns),
@@ -452,6 +512,7 @@ impl Analyzer {
         {
             self.pair(key);
         }
+        earlier
     }
 
     /// What the PTP domain a stream is held against says now: the domain
@@ -533,12 +594,20 @@ impl Analyzer {
         let mut capture = self.capture;
         let mut streams = Vec::new();
         let mut matched = vec![false; self.descriptions.len()];
+        // Arrival times a receiver said were PTP time are held against
+        // it, and no others, unless the caller said what the clock is.
+        let mut options = self.options.clone();
+        if self.receiver_ptp && options.capture_clock == CaptureClock::Unknown {
+            options.capture_clock = CaptureClock::Ptp;
+            options.stamped_only = true;
+        }
         let followed: u64 =
             self.evicted_packets + self.streams.values().map(|s| s.packets).sum::<u64>();
         capture.rtp = self.evicted_rtp;
         // The streams with the most packets, where there are more than
         // are reported one by one.
-        let least = match self.order.len().checked_sub(STREAMS_REPORTED_MAX) {
+        let most = self.options.streams_reported.min(STREAMS_REPORTED_MAX);
+        let least = match self.order.len().checked_sub(most) {
             Some(over @ 1..) => {
                 let mut packets: Vec<u64> =
                     self.order.iter().map(|k| self.streams[k].packets).collect();
@@ -553,7 +622,7 @@ impl Analyzer {
             .iter()
             .filter(|k| self.streams[*k].packets > least)
             .count();
-        let mut with_least = STREAMS_REPORTED_MAX.saturating_sub(more);
+        let mut with_least = most.saturating_sub(more);
         for key in &self.order {
             let stream = &self.streams[key];
             capture.rtp += stream.packets;
@@ -571,7 +640,7 @@ impl Analyzer {
                 stream.measures(self.clock_of(key).as_ref()),
                 described,
                 &self.ptp,
-                &self.options,
+                &options,
             ));
         }
         capture.other_udp += followed - capture.rtp;

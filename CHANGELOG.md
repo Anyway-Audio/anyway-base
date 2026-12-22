@@ -135,7 +135,14 @@ repository and are in
 - `anyway-analyzer`: `live`, measuring a stream as a program receives
   it: a lock-free tap of packet records (`tap`, `TapWriter`,
   `TapReader`) and `LiveAnalyzer`, which gives a rolling report in
-  windows and says what this way does not see. PTP path delay is kept
+  windows and says what this way does not see. Windows run on the
+  caller's clock (`poll(now)`), so they close when no packet comes and
+  when the packets' clock steps; a leg with no packet for 1 s fails
+  (`live_arrival`), and so does a window a leg had no packet in; a
+  window the tap dropped records in is said to be not judged
+  (`last_closed`); sequence state is carried between windows, so a
+  packet late across a window's end is not a loss; a report gives 4
+  streams a leg at most. PTP path delay is kept
   as a series for each requester, with a new verdict,
   `ptp_path_delay_jumps`. A measurement of senders that send 2 or 4
   packets a wake (`tests/burst_capture.rs`; the answer is in the

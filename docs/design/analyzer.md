@@ -337,34 +337,74 @@ no capture and no privilege.
   called on the thread that reads the socket. A full ring drops the new
   record and counts it; the next record written carries a mark that
   records were dropped before it.
-- Another thread, at any pace, calls `LiveAnalyzer::poll`, which takes
-  the records out and measures them, and `report` for a `LiveReport`:
-  the last whole window (a `Report`, as of a capture), the window still
-  filling, and totals since the start.
-- Windows (10 s unless set) keep memory bound: one `Analyzer` of one
-  stream or one pair, begun again at each window. A window begins with
-  each leg's last packet of the window before, so a loss between two
-  windows is counted, once, in the later one.
+- Another thread calls `LiveAnalyzer::poll(now)` a few times a second,
+  which takes the records out and measures them, and `report` for a
+  `LiveReport`: the last whole window judged (a `Report`, as of a
+  capture), the newest window that closed, judged or not
+  (`last_closed`), the window still filling, each leg, and totals since
+  the start.
+- Windows (10 s unless set) run on the caller's clock, the `now` it
+  gives to `poll`: any clock that only runs forward. They do not run on
+  the records' arrival times. So windows go on closing when no packet
+  comes, and when the clock the packets are timed on steps, back an
+  hour or forward. A window ends at the first poll at or after its
+  time.
+- Nothing that was not seen passes. A window in which a leg had no
+  packet fails, and says which leg. Each leg has a verdict of its own,
+  `live_arrival`: a failure once no packet has come for 1 s (a bound of
+  this tool's own, and marked so), whether the leg never came or died;
+  it is of the moment of the last poll, so a stream that stops is seen
+  within a poll or two of that second, not at the window's end. The
+  totals' `worst` takes it. Before any packet and any window, `worst`
+  is "not measured", which a caller must not read as a pass.
+- Windows keep memory bound: one `Analyzer` at a time, and one more
+  while a window that has ended waits to be judged. Each stream's place
+  in its numbering (the sequence state of the offline analyzer, whole),
+  its last packet and its rate are carried from a window to the next: a
+  loss between two windows is counted once, in the later one, and a
+  packet that comes late across a window's end is not a loss.
+- A window is judged half a second after it ends (a quarter of a
+  window, when that is less). A packet that comes in that time, late
+  for a gap of that window, is counted in it as reordered, as it would
+  have been had the window not ended. One later than that stays lost
+  there, and the next window counts it apart (`late_from_before`).
 - A window in which the tap dropped records is not judged, and nothing
   is measured across the hole: what the tap missed is this program
-  falling behind, not the network's loss. The totals say how many
-  windows and records.
+  falling behind, not the network's loss. The drop mark is acted on
+  before anything else the record says. A window still waiting to be
+  judged when records are dropped is not judged either: a packet late
+  for it may be among them. The totals say how many windows and
+  records; `last_closed.judged` is false and its level "not measured".
 - A record says whether its arrival time is PTP time (a receiver that
   follows the leader brings its stamps to it). RTP timestamps are held
-  against such times. Where that changes (the receiver locked, or lost
-  its lock) the window ends and a new one begins with nothing carried
-  over: times on two clocks are not measured together.
+  against such times, packet by packet, and against no others. Where
+  that changes (the receiver locked, or lost its lock) no window ends:
+  each stream begins a new run of timing at its next packet, so times
+  on two clocks are not measured together, while the numbering goes on,
+  so a loss at the change is counted. A receiver that changes clock
+  again and again gets whole windows whose timing is "not measured" or
+  "info" for want of a whole second on one clock.
+- The stream on each leg is reported, and at most 4 streams a leg one
+  by one (a sender that begins again with another source identifier is
+  a new stream): whatever else is sent to the leg's address is counted
+  (`streams_not_reported`), which is at least a warning. A report is
+  some tens of kilobytes whatever is sent to the socket. A source that
+  sends in one window and not the next has stopped; the stream that
+  goes on does not fail for it.
 - `LiveReport::not_seen` says in words what this way does not see: PTP
   messages (so no leader, no path delay, nothing of other hosts' PTP;
   RTP timestamps are held against the receiver's clock only when the
   caller says it is PTP time), VLAN tags, packets the socket did not
-  take, DSCP and time to live where the platform's socket hides them,
-  and, when arrival times are the program's own and not the kernel's or
-  the card's, that the timing figures hold the program's scheduling.
+  take, DSCP and time to live when no record carried them (the receiver
+  did not ask its socket, or the system cannot give them: the report
+  does not say which, because it cannot know), and, when arrival times
+  are the program's own and not the kernel's or the card's, that the
+  timing figures hold the program's scheduling.
 
 Anyway Route calls this once for each stream it receives: `tap(n)`, the
 writer to the receive thread, a `LiveAnalyzer` beside its other state,
-`poll` on its status cadence. `anyway analyze --live` (Anyway Stream) is
+`poll(now)` a few times a second and more often than the tap fills (a
+tap of 4096 records holds 4 s of 1 ms packets). `anyway analyze --live` (Anyway Stream) is
 the same on a socket of its own.
 
 ## Packets sent in bursts
@@ -405,7 +445,13 @@ Words only; the layout is a later pass. Everything named is a field of
 A stream's row in the routing page, always:
 
 - One state: good, warning, failing, or not measured, from
-  `totals.worst`, with the one verdict that set it in words.
+  `totals.worst`, with the one verdict that set it in words. It is
+  "good" only when `totals.windows` is over 0 and `worst` is a pass or
+  information: no window judged yet is "not measured". A leg whose
+  `live_arrival` fails is shown as "no packets" with `silent_ns`, at
+  once, and not as the last window's state.
+- When a window closes, its own word from `last_closed`: "not judged"
+  when `judged` is false, never the word of the window before.
 - Packets lost since the start (`totals.lost`), and when the last loss
   was.
 

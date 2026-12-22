@@ -49,6 +49,11 @@ pub struct SequenceReport {
     pub longest_gap: u64,
     /// How many times the numbering jumped as a restarted sender's does.
     pub restarts: u64,
+    /// Packets that came late for a gap of an earlier window of a
+    /// stream measured in windows ([`crate::live`]): counted lost there
+    /// unless that window was still open to them, and not here.
+    #[serde(default)]
+    pub late_from_before: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -63,6 +68,10 @@ pub(crate) struct Sequence {
     /// The time between packets in order: their sum and count.
     in_order_ns: f64,
     in_order: u64,
+    /// The newest sequence number of the window before, for a stream
+    /// measured in windows, while packets as old as it may still come;
+    /// and how far the numbers have gone on since.
+    rolled: Option<(u16, u32)>,
     report: SequenceReport,
 }
 
@@ -75,6 +84,8 @@ pub(crate) enum Arrival {
     AfterGap(u64),
     /// One that was missing, now here.
     Late,
+    /// One that was missing from a window before this one.
+    LateEarlier,
     /// Seen before.
     Duplicate,
     /// The numbering restarted here.
@@ -90,12 +101,24 @@ impl Default for Sequence {
             step: None,
             in_order_ns: 0.0,
             in_order: 0,
+            rolled: None,
             report: SequenceReport::default(),
         }
     }
 }
 
 impl Sequence {
+    /// This state for the next window of a stream measured in windows:
+    /// where the numbering is and what was seen stay, the counts begin
+    /// again.
+    pub(crate) fn carried(&self) -> Sequence {
+        Sequence {
+            rolled: self.newest.map(|newest| (newest, 0)),
+            report: SequenceReport::default(),
+            ..self.clone()
+        }
+    }
+
     fn bit(seq: u16) -> (usize, u64) {
         let i = seq % WINDOW;
         (usize::from(i / 64), 1 << (i % 64))
@@ -198,6 +221,12 @@ impl Sequence {
             self.mark(seq);
             self.newest = Some(seq);
             self.report.expected += on;
+            // Once the numbers have gone a window on, nothing from
+            // before the last window's end can be told any more.
+            self.rolled = self.rolled.and_then(|(at, gone)| {
+                let gone = u64::from(gone) + on;
+                (gone < u64::from(WINDOW)).then_some((at, gone as u32))
+            });
             let missing = on - 1;
             if missing == 0 {
                 self.step = Some(timestamp.wrapping_sub(self.newest_at.0));
@@ -219,12 +248,20 @@ impl Sequence {
                 return Arrival::Duplicate;
             }
             self.mark(seq);
+            if self
+                .rolled
+                .is_some_and(|(at, _)| at.wrapping_sub(seq) < WINDOW)
+            {
+                self.report.late_from_before += 1;
+                return Arrival::LateEarlier;
+            }
             self.report.lost = self.report.lost.saturating_sub(1);
             self.report.reordered += 1;
             return Arrival::Late;
         }
         // Far from the newest either way, and not the same run of packets
         // further on: a sender that began again.
+        self.rolled = None;
         self.seen.fill(0);
         self.mark(seq);
         self.newest = Some(seq);
@@ -252,6 +289,29 @@ mod tests {
             s.packet(*q, u32::from(*q).wrapping_mul(48), i as i64 * MS);
         }
         s.report()
+    }
+
+    #[test]
+    fn state_carried_to_the_next_window_counts_a_loss_once_and_a_late_packet_apart() {
+        let mut s = Sequence::default();
+        let packet =
+            |s: &mut Sequence, q: u16, at: i64| s.packet(q, u32::from(q).wrapping_mul(48), at * MS);
+        // 12 is missing when the window ends; 14 and 15 are lost
+        // across its end.
+        for q in [10u16, 11, 13] {
+            packet(&mut s, q, i64::from(q));
+        }
+        assert_eq!(s.report().lost, 1);
+        let mut next = s.carried();
+        assert_eq!(next.report(), SequenceReport::default());
+        assert_eq!(packet(&mut next, 16, 16), Arrival::AfterGap(2));
+        assert_eq!(packet(&mut next, 12, 17), Arrival::LateEarlier);
+        assert_eq!(packet(&mut next, 12, 18), Arrival::Duplicate);
+        // 14 is of this window's own gap.
+        assert_eq!(packet(&mut next, 14, 19), Arrival::Late);
+        let r = next.report();
+        assert_eq!((r.lost, r.reordered, r.late_from_before), (1, 1, 1));
+        assert_eq!((r.expected, r.duplicates), (3, 1));
     }
 
     #[test]

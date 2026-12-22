@@ -94,6 +94,7 @@ impl Pair {
                     sequence: k.sequence,
                     timestamp: k.timestamp,
                     duplicate: false,
+                    earlier: false,
                     payload: k.payload,
                 };
                 pair.packet(streams, key, &taken, k.arrival_ns);

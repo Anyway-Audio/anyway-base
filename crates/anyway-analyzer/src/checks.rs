@@ -123,6 +123,12 @@ pub(crate) fn stream_report(
     options: &Options,
 ) -> StreamReport {
     let m = &measures;
+    if m.packets == 0 {
+        // A stream of a window before, in a window it sent nothing in
+        // ([`crate::live`]): nothing was measured, and nothing passes.
+        // The live report fails the window for it.
+        return StreamReport::silent(measures);
+    }
     let mut v = Vec::new();
     let frames = m.frames_per_packet;
     let payload = mode(&m.payload_lengths);
@@ -316,10 +322,19 @@ pub(crate) fn stream_report(
     // the one offset the reference gives.
     let followed = time_reference
         .as_ref()
-        .filter(|r| r.kind == ReferenceKind::PtpInCapture)
-        .and_then(|r| m.reference_latency.filter(|l| Some(l.domain) == r.domain))
+        .and_then(|r| match r.kind {
+            ReferenceKind::PtpInCapture => m
+                .reference_latency
+                .filter(|l| l.domain.is_some() && l.domain == r.domain),
+            // Arrival times a receiver stamped on PTP time.
+            ReferenceKind::CaptureClockPtp => m.reference_latency.filter(|l| l.domain.is_none()),
+            ReferenceKind::CaptureClockUtc => None,
+        })
         .map(|l| l.latency);
-    let raw_latency = followed.or(m.capture_latency);
+    let raw_latency = match options.stamped_only {
+        true => followed,
+        false => followed.or(m.capture_latency),
+    };
     v.push(match (&time_reference, &raw_latency, m.sample_rate) {
         (Some(reference), Some(raw), Some(rate)) => {
             let offset = described.and_then(|d| d.info.media_clock_offset);

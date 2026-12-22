@@ -217,6 +217,31 @@ pub struct StreamReport {
     pub verdicts: Vec<Verdict>,
 }
 
+impl StreamReport {
+    /// The check a stream with no packet is given.
+    pub const PACKETS: &'static str = "packets";
+
+    /// The report of a stream that sent nothing in the time measured:
+    /// one verdict, which measures nothing and passes nothing.
+    pub(crate) fn silent(measures: Measures) -> StreamReport {
+        StreamReport {
+            measures,
+            description: None,
+            format_guesses: Vec::new(),
+            sender_timing: None,
+            st2110_30_levels: Vec::new(),
+            time_reference: None,
+            timestamp_latency: None,
+            verdicts: vec![Verdict::new(
+                Self::PACKETS,
+                Level::NotMeasured,
+                &[],
+                "No packet of this stream came in this window: it ran before.".into(),
+            )],
+        }
+    }
+}
+
 /// One leg of a redundant pair.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]

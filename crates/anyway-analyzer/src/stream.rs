@@ -114,7 +114,7 @@ struct Timing {
     /// The same less the capture clock's offset from a PTP leader's
     /// time as each packet came, and which domain's leader.
     reference: Acc,
-    reference_domain: Option<u8>,
+    reference_domain: Option<Option<u8>>,
     jitter: f64,
     jitter_max: f64,
     previous: Option<(i64, u32)>,
@@ -148,8 +148,9 @@ impl Timing {
     }
 
     /// Takes a packet. `reference` is a PTP domain and the capture
-    /// clock less its leader's time now, when that is known.
-    fn arrival(&mut self, arrival_ns: i64, timestamp: u32, reference: Option<(u8, i64)>) {
+    /// clock less its leader's time now, when that is known; with no
+    /// domain, the arrival time is PTP time itself (a receiver's stamp).
+    fn arrival(&mut self, arrival_ns: i64, timestamp: u32, reference: Option<(Option<u8>, i64)>) {
         let rate = i128::from(self.rate);
         if let Some(period) = self.ts_df.arrival(arrival_ns, timestamp) {
             self.ts_df_acc.add(period.ts_df_ns as i64);
@@ -232,6 +233,18 @@ struct Run {
     /// leader's Syncs showed: not the stream's.
     clock_steps: u64,
     timing: Option<Timing>,
+}
+
+/// What a packet is held against, as it comes.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Held<'a> {
+    /// The datagram's number among all given.
+    pub(crate) tick: u64,
+    /// What the PTP domain the stream is held against says now.
+    pub(crate) clock: Option<&'a ClockView>,
+    /// The packet's arrival time is PTP time: a receiver that follows
+    /// the leader stamped it.
+    pub(crate) receiver_ptp: bool,
 }
 
 /// One packet after another, as a [`Run`] takes it.
@@ -377,6 +390,9 @@ pub(crate) struct Stream {
     previous: Option<(i64, u16, u32, u64)>,
     run: Run,
     doubt: Option<Box<Doubt>>,
+    /// The clock the packets are timed on changed since the last
+    /// packet ([`crate::Analyzer::clock_changed`]).
+    pub(crate) clock_changed: bool,
     pending: Vec<(i64, u32, bool)>,
     /// The newest packets by sequence number: a few, and [`RECENT`] once
     /// the stream is a leg of a redundant pair.
@@ -388,6 +404,9 @@ pub(crate) struct Taken {
     pub(crate) sequence: u16,
     pub(crate) timestamp: u32,
     pub(crate) duplicate: bool,
+    /// It came late for a gap of the window before
+    /// ([`Arrival::LateEarlier`]).
+    pub(crate) earlier: bool,
     /// [`payload_hash`] of its payload.
     pub(crate) payload: u32,
 }
@@ -415,6 +434,7 @@ impl Stream {
             previous: None,
             run: Run::new(),
             doubt: None,
+            clock_changed: false,
             pending: Vec::new(),
             recent: vec![Kept::default(); RECENT_ALONE].into_boxed_slice(),
         }
@@ -433,9 +453,13 @@ impl Stream {
         described_rate: Option<u32>,
         payload: u32,
         pending_left: &mut usize,
-        tick: u64,
-        clock: Option<&ClockView>,
+        held: &Held<'_>,
     ) -> Taken {
+        let Held {
+            tick,
+            clock,
+            receiver_ptp,
+        } = *held;
         let now = datagram.time_ns;
         self.packets += 1;
         self.payload_bytes += payload_len as u64;
@@ -459,6 +483,11 @@ impl Stream {
             if settled {
                 self.run = doubt.world;
             }
+        }
+        // The clock itself was changed: nothing is measured across.
+        let changed = core::mem::take(&mut self.clock_changed);
+        if changed {
+            self.doubt = None;
         }
         let mut broke = false;
         if let Some((a0, s0, t0, tick0)) = self.previous {
@@ -486,7 +515,8 @@ impl Stream {
             // The clock and the timestamps part by a step of time, and
             // a PTP leader's Syncs are there to say whether the clock
             // stepped: measured both ways until they do.
-            let doubtful = step.forward
+            let doubtful = !changed
+                && step.forward
                 && self.run.timing.is_some()
                 && step.parted().saturating_abs() > crate::ptp::STEP_NS
                 && clock
@@ -509,12 +539,15 @@ impl Stream {
                 }
                 None => {}
             }
-            broke = self.run.packet(&step, false);
+            broke = self.run.packet(&step, changed);
         }
         self.previous = Some((now, header.sequence, header.timestamp, tick));
         self.last_ns = now;
         if arrival != Arrival::Duplicate {
-            let reference = clock.and_then(|c| Some((c.domain, c.offset_ns?)));
+            let reference = match receiver_ptp {
+                true => Some((None, 0)),
+                false => clock.and_then(|c| Some((Some(c.domain), c.offset_ns?))),
+            };
             self.time(
                 now,
                 header.timestamp,
@@ -533,7 +566,50 @@ impl Stream {
             sequence: header.sequence,
             timestamp: header.timestamp,
             duplicate: arrival == Arrival::Duplicate,
+            earlier: arrival == Arrival::LateEarlier,
             payload,
+        }
+    }
+
+    /// This stream for the next window of one measured in windows
+    /// ([`crate::live`]): where its numbering is, its last packet and
+    /// its rate stay, so that the first packet of the window is held
+    /// against the last of the one before; everything counted begins
+    /// again.
+    pub(crate) fn carried(&self) -> Stream {
+        Stream {
+            key: self.key,
+            source_port: self.source_port,
+            first_ns: self.last_ns,
+            last_ns: self.last_ns,
+            packets: 0,
+            payload_bytes: 0,
+            payload_types: Tally::default(),
+            payload_lengths: Tally::default(),
+            dscp: Tally::default(),
+            ttl: Tally::default(),
+            vlan: Tally::default(),
+            markers: 0,
+            udp_size_max: 0,
+            confirmed: true,
+            pair: None,
+            sequence: self.sequence.carried(),
+            in_order: 0,
+            previous: self
+                .previous
+                .map(|(at, sequence, timestamp, _)| (at, sequence, timestamp, 0)),
+            run: Run {
+                timing: self
+                    .run
+                    .timing
+                    .as_ref()
+                    .map(|t| Timing::new(t.rate, t.from)),
+                ..Run::new()
+            },
+            doubt: None,
+            clock_changed: self.clock_changed,
+            pending: Vec::new(),
+            recent: vec![Kept::default(); RECENT_ALONE].into_boxed_slice(),
         }
     }
 
@@ -564,7 +640,7 @@ impl Stream {
         described_rate: Option<u32>,
         broke: bool,
         pending_left: &mut usize,
-        reference: Option<(u8, i64)>,
+        reference: Option<(Option<u8>, i64)>,
     ) {
         if self.run.timing.is_none() {
             let named = match described_rate {
@@ -854,8 +930,10 @@ pub struct Measures {
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct ReferenceLatency {
-    /// The PTP domain whose leader's time it is against.
-    pub domain: u8,
+    /// The PTP domain whose leader's time it is against; none when the
+    /// packets' arrival times were PTP time themselves (a receiver
+    /// that follows the leader stamped them: [`crate::live`]).
+    pub domain: Option<u8>,
     /// Arrival less RTP timestamp against that time, read with a media
     /// clock offset of 0, in the half cycle either side of 0.
     pub latency: Spread,
@@ -915,8 +993,11 @@ mod tests {
                 None,
                 0,
                 &mut 1_000_000,
-                i as u64,
-                None,
+                &Held {
+                    tick: i as u64,
+                    clock: None,
+                    receiver_ptp: false,
+                },
             );
         }
         let m = s.measures(None);
@@ -940,8 +1021,11 @@ mod tests {
                 None,
                 0,
                 &mut 1_000_000,
-                i as u64,
-                None,
+                &Held {
+                    tick: i as u64,
+                    clock: None,
+                    receiver_ptp: false,
+                },
             );
         }
         let m = s.measures(None);
@@ -969,8 +1053,11 @@ mod tests {
                 Some(48_000),
                 0,
                 &mut 1_000_000,
-                i as u64,
-                None,
+                &Held {
+                    tick: i as u64,
+                    clock: None,
+                    receiver_ptp: false,
+                },
             );
         }
         let l = s.measures(None).capture_latency.unwrap();
@@ -993,8 +1080,11 @@ mod tests {
                 Some(48_000),
                 0,
                 &mut 1_000_000,
-                i as u64,
-                None,
+                &Held {
+                    tick: i as u64,
+                    clock: None,
+                    receiver_ptp: false,
+                },
             );
         }
         let t = s.measures(None).ts_df.unwrap();
