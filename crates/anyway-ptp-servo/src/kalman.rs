@@ -45,7 +45,9 @@
 //!   sure of the frequency).
 
 use crate::math::{abs, sqrt};
-use crate::{Decision, Estimate, Sample, Servo, ServoKind, ServoState, StampSource, StepPolicy};
+use crate::{
+    Decision, Estimate, Filtered, Sample, Servo, ServoKind, ServoState, StampSource, StepPolicy,
+};
 
 /// The Kalman servo's settings.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -145,6 +147,10 @@ const QUIET_SHARE: f64 = 0.5;
 const QUIET_SAMPLES: f64 = 16.0;
 /// The CUSUM's slack, in standard deviations.
 const CUSUM_SLACK: f64 = 0.5;
+/// A filtered sample ([`Servo::set_filtered`]) more than so many of its own
+/// standard deviations off is steered out in so many intervals.
+const FILTERED_NEWS: f64 = 2.0;
+const FILTERED_STEER_INTERVALS: f64 = 1.5;
 
 /// The Kalman servo. See the module documentation.
 #[derive(Clone, Debug)]
@@ -174,6 +180,8 @@ pub struct KalmanServo {
     share: f64,
     /// The noise the caller measured, one standard deviation, ns.
     told: Option<f64>,
+    /// See [`Servo::set_filtered`].
+    filtered: Option<Filtered>,
     gated: u64,
     rejected: u64,
     /// The measurement variance it started from, ns²: the floor of the
@@ -211,6 +219,7 @@ impl KalmanServo {
             bias: 0.0,
             share: 1.0,
             told: None,
+            filtered: None,
             gated: 0,
             rejected: 0,
             r_config: Self::default_r(&cfg, source),
@@ -293,6 +302,79 @@ impl KalmanServo {
         self.p = [[p00.max(0.0), p01], [p01, p11.max(1e-12)]];
     }
 
+    /// Takes a sample that is filtered already, and the rate that comes with
+    /// it, as the state.
+    fn take(&mut self, s: &Sample, f: Filtered) -> Decision {
+        if !self.started {
+            self.start(s);
+        } else {
+            self.count += 1;
+        }
+        self.last_local = s.local_ns;
+        self.stepped_ns = 0.0;
+        self.theta = s.offset_ns;
+        self.omega = self.freq - f.freq_ppb;
+        // The end of a line and its slope are off together.
+        let (offset, freq) = (f.offset_std_ns, f.freq_std_ppb);
+        self.p = [
+            [sq(offset) + R_FLOOR, offset * freq],
+            [offset * freq, sq(freq).max(1e-12)],
+        ];
+        self.cusum_hi = 0.0;
+        self.cusum_lo = 0.0;
+        self.hi_len = 0;
+        self.lo_len = 0;
+        self.scatter();
+        let first = core::mem::take(&mut self.first_update);
+        // An offset its own error does not explain is steered out sooner:
+        // while the reference's rate goes on changing, the rate given is
+        // always a little behind, and the offset it leaves is in
+        // proportion to the time taken to steer it out.
+        let intervals = if abs(self.theta) > FILTERED_NEWS * offset {
+            FILTERED_STEER_INTERVALS.min(self.cfg.steer_intervals)
+        } else {
+            self.cfg.steer_intervals
+        };
+        self.decide(first, true, intervals)
+    }
+
+    /// The scatter of the frequency estimate, for an honest holdover
+    /// bound: packet delay variation filtered through the delay median
+    /// is not white, so P can be more sure of the frequency than the
+    /// estimate's own wandering says it should be.
+    fn scatter(&mut self) {
+        let y = self.omega - self.freq;
+        if self.count <= 4 {
+            self.y_mean = y;
+            self.y_var = 0.0;
+        } else {
+            let a = 1.0 / ((self.count - 4) as f64).min(1024.0);
+            self.y_mean += (y - self.y_mean) * a;
+            self.y_var += (sq(y - self.y_mean) - self.y_var) * a;
+        }
+    }
+
+    /// Steps on the same rules as the PI servo: at the first decision, and
+    /// later on a confirmed change; then steers.
+    fn decide(&mut self, first: bool, confirmed_change: bool, intervals: f64) -> Decision {
+        let steps = self.cfg.steps;
+        let mut state = ServoState::Locked;
+        let mut step_ns = 0.0;
+        let big_first = first
+            && steps.first_step_threshold_ns > 0.0
+            && abs(self.theta) > steps.first_step_threshold_ns;
+        let big_later = (confirmed_change || first)
+            && steps.step_threshold_ns > 0.0
+            && abs(self.theta) > steps.step_threshold_ns;
+        if big_first || big_later {
+            state = ServoState::Jump;
+            step_ns = -self.theta;
+            self.theta = 0.0;
+            self.stepped_ns = step_ns;
+        }
+        self.steer(state, step_ns, intervals)
+    }
+
     fn start(&mut self, s: &Sample) {
         self.started = true;
         self.theta = s.offset_ns;
@@ -309,8 +391,8 @@ impl KalmanServo {
         self.bias = 0.0;
     }
 
-    fn steer(&mut self, state: ServoState, step_ns: f64) -> Decision {
-        let tau = (self.cfg.steer_intervals * self.interval_s).max(self.interval_s);
+    fn steer(&mut self, state: ServoState, step_ns: f64, intervals: f64) -> Decision {
+        let tau = (intervals * self.interval_s).max(self.interval_s);
         let m = self.cfg.steps.max_freq_ppb;
         let target = self.freq - self.omega - self.theta / tau;
         let new = target.clamp(-m, m);
@@ -345,6 +427,9 @@ impl Servo for KalmanServo {
             self.r_config = Self::default_r(&self.cfg, s.source);
             self.r = self.first_r();
         }
+        if let Some(filtered) = self.filtered.take() {
+            return self.take(s, filtered);
+        }
         if !self.started {
             self.start(s);
             return Decision {
@@ -373,7 +458,6 @@ impl Servo for KalmanServo {
         let nu = z - self.theta;
         let p_prior = self.p[0][0];
         let sv = p_prior + self.r;
-        let steps = self.cfg.steps;
 
         let g = self.cfg.gate_sigma;
         let u = nu / sqrt(sv);
@@ -453,41 +537,13 @@ impl Servo for KalmanServo {
             self.update(nu);
         }
 
-        // The scatter of the frequency estimate, for an honest holdover
-        // bound: packet delay variation filtered through the delay median
-        // is not white, so P can be more sure of the frequency than the
-        // estimate's own wandering says it should be.
-        let y = self.omega - self.freq;
-        if self.count <= 4 {
-            self.y_mean = y;
-            self.y_var = 0.0;
-        } else {
-            let a = 1.0 / ((self.count - 4) as f64).min(1024.0);
-            self.y_mean += (y - self.y_mean) * a;
-            self.y_var += (sq(y - self.y_mean) - self.y_var) * a;
-        }
-
-        // Step decisions, on the same rules as the PI servo: on the first
-        // decision (the second sample), and later on a confirmed change.
-        let mut state = ServoState::Locked;
-        let mut step_ns = 0.0;
+        self.scatter();
+        // The first decision is at the second sample.
         let first = self.first_update && self.count >= 2;
-        let big_first = first
-            && steps.first_step_threshold_ns > 0.0
-            && abs(self.theta) > steps.first_step_threshold_ns;
-        let big_later = (confirmed_change || first)
-            && steps.step_threshold_ns > 0.0
-            && abs(self.theta) > steps.step_threshold_ns;
         if first {
             self.first_update = false;
         }
-        if big_first || big_later {
-            state = ServoState::Jump;
-            step_ns = -self.theta;
-            self.theta = 0.0;
-            self.stepped_ns = step_ns;
-        }
-        self.steer(state, step_ns)
+        self.decide(first, confirmed_change, self.cfg.steer_intervals)
     }
 
     fn set_interval(&mut self, interval_s: f64) {
@@ -507,7 +563,12 @@ impl Servo for KalmanServo {
         }
     }
 
+    fn set_filtered(&mut self, filtered: Filtered) {
+        self.filtered = filtered.is_usable().then_some(filtered);
+    }
+
     fn reset(&mut self) {
+        self.filtered = None;
         self.started = false;
         self.count = 0;
         self.q_scale = 1.0;
@@ -596,6 +657,100 @@ mod tests {
         assert!(k.uncertainty(0.0).unwrap() < 20.0);
         // In holdover the bound grows.
         assert!(k.uncertainty(1000.0).unwrap() > k.uncertainty(10.0).unwrap());
+    }
+
+    fn filtered(freq_ppb: f64) -> Filtered {
+        Filtered {
+            freq_ppb,
+            freq_std_ppb: 100.0,
+            offset_std_ns: 500.0,
+        }
+    }
+
+    /// The offset of a clock whose reference's rate wants `wanted(i)` ppb
+    /// of it at each second `i`, given to `k` with that rate.
+    fn followed(k: &mut KalmanServo, from: i64, n: i64, wanted: impl Fn(i64) -> f64) -> Vec<f64> {
+        let mut theta = 0.0;
+        (from..from + n)
+            .map(|i| {
+                k.set_filtered(filtered(wanted(i)));
+                let d = k.sample(&Sample {
+                    local_ns: i * 1_000_000_000,
+                    offset_ns: theta,
+                    delay_ns: None,
+                    source: StampSource::Software,
+                });
+                assert_ne!(d.state, ServoState::Unlocked);
+                theta += d.step_ns + d.freq_ppb - wanted(i + 1);
+                theta
+            })
+            .collect()
+    }
+
+    /// The rate that comes with a filtered sample is taken, not learnt:
+    /// from the first one, and when it changes.
+    #[test]
+    fn a_filtered_rate_is_followed_from_the_first_sample() {
+        let mut k = KalmanServo::new(KalmanConfig::default(), StampSource::Software, 0.0);
+        let steady = followed(&mut k, 0, 10, |_| -25_000.0);
+        assert!(steady.iter().all(|e| e.abs() < 1.0), "{steady:?}");
+        assert!((k.freq_ppb() + 25_000.0).abs() < 1.0);
+        // Slewed by 179 ppm: one interval of it, then steered out.
+        let slewed = followed(&mut k, 10, 20, |i| {
+            -25_000.0 + if i > 12 { 179_000.0 } else { 0.0 }
+        });
+        assert!((slewed[2].abs() - 179_000.0).abs() < 1.0, "{slewed:?}");
+        // To within what the sample is good to, in five intervals.
+        assert!(slewed[7].abs() < 1_000.0, "{slewed:?}");
+    }
+
+    /// A large offset is a step at once, and the frequency stays.
+    #[test]
+    fn a_filtered_step_is_taken_at_once() {
+        let mut k = KalmanServo::new(KalmanConfig::default(), StampSource::Software, 0.0);
+        k.cfg.steps.step_threshold_ns = 128e6;
+        followed(&mut k, 0, 5, |_| 7_000.0);
+        k.set_filtered(filtered(7_000.0));
+        let d = k.sample(&Sample {
+            local_ns: 5_000_000_000,
+            offset_ns: 3e9,
+            delay_ns: None,
+            source: StampSource::Software,
+        });
+        assert_eq!((d.state, d.step_ns), (ServoState::Jump, -3e9));
+        assert!((d.freq_ppb - 7_000.0).abs() < 1.0, "{d:?}");
+    }
+
+    /// The bound afterwards is what the caller stated, and grows with the
+    /// error of the rate it stated.
+    #[test]
+    fn what_was_stated_of_a_filtered_sample_is_the_holdover_bound() {
+        let mut k = KalmanServo::new(KalmanConfig::default(), StampSource::Software, 0.0);
+        followed(&mut k, 0, 50, |_| 0.0);
+        let bound = |t| k.uncertainty(t).unwrap();
+        assert!((500.0..600.0).contains(&bound(0.0)), "{}", bound(0.0));
+        assert!((6_500.0..7_500.0).contains(&bound(60.0)), "{}", bound(60.0));
+    }
+
+    /// One that is not a number is not used, and the next sample is an
+    /// ordinary one.
+    #[test]
+    fn a_filtered_sample_holds_once_and_must_be_finite() {
+        let mut k = KalmanServo::new(KalmanConfig::default(), StampSource::Software, 0.0);
+        let sample = |i: i64| Sample {
+            local_ns: i * 1_000_000_000,
+            offset_ns: 0.0,
+            delay_ns: None,
+            source: StampSource::Software,
+        };
+        k.set_filtered(filtered(f64::NAN));
+        assert_eq!(k.sample(&sample(0)).state, ServoState::Unlocked);
+        k.set_filtered(filtered(5_000.0));
+        assert!((k.sample(&sample(1)).freq_ppb - 5_000.0).abs() < 1.0);
+        assert!(k.filtered.is_none());
+        k.set_filtered(filtered(5_000.0));
+        k.reset();
+        assert_eq!(k.sample(&sample(2)).state, ServoState::Unlocked);
     }
 
     /// A clock `freq_err_ppb` fast, measured every `dt_s` with white

@@ -18,6 +18,13 @@ repository and are in
   noisy readings "locked" also needs it to be within
   `locked_within_max_ns`. `SysSync::status_after` gives both some time
   after the last reading.
+- `anyway-ptp-servo`: `Servo::set_filtered` (and `SysSync::set_filtered`
+  in `anyway-clock-discipline`) for a sample whose offset comes from a
+  filter of the caller's that knows the reference's rate too, as a PTP
+  follower does. The Kalman servo then takes both as they are instead of
+  learning them again: it is in step from the first such sample, follows a
+  slewed reference and a step at once, and its bound in holdover is what
+  the caller stated. The PI servo ignores it.
 - `anyway-clock-discipline`: `phc::PhcReader` reads a card's clock (from
   Anyway Stream's `RealtimeReader`; a passing failure no longer ends the
   use of the best method), `pps::PpsReader` a kernel PPS source, and
