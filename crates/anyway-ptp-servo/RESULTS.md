@@ -189,6 +189,245 @@ millisecond times instead of the Sync grid). It prints:
 follower with `free_running 1` and software stamps, over a veth pair
 between two network namespaces of one host), read in CI.
 
+## The system clock: a Raspberry Pi 5, recorded and modelled (2026-12-22)
+
+`anyway phc sys` against phc2sys on a Pi 5 (aes-coordination
+`notes/phc-cmp*`, 2026-12-21: `PTP_SYS_OFFSET_EXTENDED`, 5 brackets,
+1 Hz, 600 s a run, two A-B-A sets) gave 17/66 ns median/p99 against
+phc2sys's 17/60. Why, and what can do better:
+
+- **The 6 ns is within the noise.** 540 samples after settling put the
+  p99 at the fifth or sixth largest; bootstrap 95 % intervals (samples
+  taken as independent, so if anything too narrow) are 55 to 71 ns
+  (ours) and 54 to 64 (phc2sys).
+- **No reading was late.** The widest of the 3600 judge brackets is
+  1074 ns against the usual 1037 to 1056, so filtering stretched
+  brackets, or SCHED_FIFO, has nothing to remove at this load.
+- **What sets the RMS in the quiet stretches:** white reading noise of
+  18 ns (the unsteered clock's TDEV at 1 s is 18 to 19 ns in all six
+  runs, about 12.5 at 2 s) against random-walk FM of about 1.75 × 10⁻⁹
+  at 1 s (TDEV rising as τ^1.5 from 8 s).
+  `bench::ClockModel::PI5_SYSTEM_CLOCK` is that model; PI on it has an
+  RMS of 19.6 ns, on the recorded phc2sys run 20.5.
+- **What makes the tail: moments when the clock's rate moves.** In each
+  of the four `anyway phc sys` runs the judge's bracket is about 55 ns
+  narrower for some five readings (set 1 A1 at 296 s and A2 at 432 s; set
+  2 A1 at the start and A2 at 47 s), and where there is a steady stretch
+  before to compare, the clock's rate moves. The largest errors of every
+  servo in set 1's two runs are at those moments. phc2sys's two runs had
+  none, so the recorded A-B-A was not a fair comparison of tails, in
+  either direction. See "The episodes" below.
+- **Why the Kalman servo with one fixed model was worse there:** it took
+  the change for noise. Its p99 against the 16 s stand-in for the truth
+  is 130 and 160 ns in those two runs where PI's is 92 and 59.
+
+An earlier version of this section said that the errors had no outliers,
+that all unusual brackets were at the start, and that the two bad runs
+were a warming board. The first two were wrong, and nothing recorded
+supports the third.
+
+### Replayed on the six recorded runs
+
+`anyway-servo replay LOG --oscillator 1e-9,3e-9` (Kalman with the
+crystal model of `anyway phc sys`). Each cell: RMS / p99 ns of the error
+against a two-sided line fit to the unsteered clock (the stand-in for
+the truth) over 16 s, after 60 s, as the tool prints it. Run 1 is the
+first set (recorded with the old Kalman model), run 2 the second.
+
+| Run | recorded | PI | Kalman, crystal | adaptive |
+|---|---|---|---|---|
+| 1, ours, A1 | 269 / 662 | 26.9 / 91.5 | 37.1 / 129.8 | 25.2 / 82.4 |
+| 1, phc2sys, B | 23.9 / 53.4 | 23.9 / 53.9 | 25.2 / 51.7 | 22.9 / 53.1 |
+| 1, ours, A2 | 105 / 316 | 25.8 / 59.4 | 32.4 / 159.5 | 24.0 / 55.5 |
+| 2, ours, A1 | 23.4 / 57.5 | 22.8 / 53.8 | 23.4 / 57.5 | 22.2 / 51.9 |
+| 2, phc2sys, B | 20.5 / 47.6 | 20.5 / 47.5 | 16.5 / 44.1 | 16.4 / 42.4 |
+| 2, ours, A2 | 20.2 / 55.6 | 21.7 / 49.2 | 20.2 / 55.6 | 19.2 / 48.3 |
+
+Against this stand-in the adaptive servo's RMS and its p99, as the tool
+counts it (the seventh largest of 540), are under PI's in all six; so
+they are against an 8 s one (p99 46.1 against 51.1 in run 1 A1). A p99 of
+540 samples turns on one event, so read little into any one of them.
+
+**These six runs are not a test of the adaptive servo**: its averaging
+time and steering were chosen on them. Runs made afterwards are, and
+`docs/phc-perf-protocol.md` in Anyway Stream has them.
+
+The replay is checked against itself: our own run 2 A1 replayed through
+the servo that recorded it gives back its recorded figures (23.4 ns RMS);
+and PI replayed on phc2sys's run gives back phc2sys's (20.5). Three of
+the logs are in `tests/data`, and `tests/replay.rs` holds the adaptive
+servo's RMS at or under PI's on them and its p99 within 5 %.
+
+The adaptive column has the warning described next.
+
+### The episodes, and a warning before them
+
+A second session (2026-12-22, the same Pi 5, 12 runs of 900 s) had runs
+that read the clock 8 times a second and took the mean of 24 brackets,
+a few ns of noise. They show what an episode is. The free clock's rate
+starts to move about when the bracket narrows, is about 75 ppb slower
+some six seconds later, and is back within a minute or two. It is a real
+change, not a false step of the reading: the phase it leaves, over 1 µs,
+never comes back.
+
+A third session watched for an hour with nothing steering either clock
+and logged the machine. It had four episodes, and in each the CPU ran at
+2.4 GHz for five seconds, raised by the `ondemand` governor, against 1.5
+the rest of the time; there was no such stretch without one. So the
+narrow bracket is the CPU's clock: the card is read faster. The next
+paragraphs say what moves the rate. Neither a servo nor the card's clock (its
+adjustment stood still) has a part in it. The first two sessions had no
+such log, so that their episodes are the same is inferred.
+
+A fourth (the same Pi 5, an hour, nothing steering) made them on purpose.
+The CPU was held at 1.5 GHz, and every three minutes one of four things
+was done for five seconds, in turn, five times each. The change of the
+rate is its mean from 4 to 8 s after the start against the 30 s before;
+the first round is left out, for the reason below.
+
+| Done for 5 s | bracket | rate, ppb: median (all four) | sensor |
+|---|---:|---:|---:|
+| nothing | within 18 ns | −3 (−15 to +3) | |
+| CPU at 2.4 GHz, no load | −56 to −74 ns | −75 (−84 to −64) | about +1.2 °C |
+| one core busy at 1.5 GHz | within 18 ns | −46 (−49 to −11) | about +1 °C |
+| both | −55 to −56 ns | −175 (−196 to −150) | about +4.3 °C |
+
+- **Shown:** the CPU's clock makes the narrow bracket, every time, and
+  load alone never does. Raising the clock moves the rate, and so does
+  load with the clock held still, so the rate's change is not made by the
+  clock alone. No narrow bracket came at another time.
+- **Points to heat, not shown to be it:** the rate goes on falling for
+  the five seconds, is half back some 12 to 20 s after the start, and the
+  order of the four is the order of the sensor's rise. Both together do
+  more than the sum (−175 against −121), as power would: a busy core
+  takes more at the higher clock and voltage. A change of the supply with
+  the load would have the same order, and nothing measured the crystal's
+  temperature. One board, and the four always came in the same order.
+- So the warning misses a change that comes from load alone.
+
+**The first round is left out** because the clock was still being moved
+by the time daemon the test had just stopped. Its report gives −5,860 ppb
+for the first "nothing" and −390 for the first "2.4 GHz". For the 120 s
+before the first event the rate falls by one exponential, from 64.6 ppm
+too high, with a time constant of 63.4 s, and 5 ppb RMS remain about it;
+the sensor stays at 41 °C. That is how the kernel works off a phase
+correction, by 1/64 of what remains each second (64 s), and it adds up to
+4.1 ms. That the daemon had asked for it is inferred: its log was not
+kept. At the first four events 9,700, 570, 33 and 2 ppb of it were left.
+With the fitted curve taken away the first round agrees with the others:
+−7, −82, −39 and −169.
+
+At one reading a second the servo sees 18 ns of noise and needs some
+seconds to be sure. The narrow bracket comes first, so it is used as a
+warning (`bracket::BracketWatch`, `Servo::expect_change`): for ten
+seconds no filter quieter than 10⁻⁸ at 1 s is followed. Doubting the
+step instead, by holding to a quieter filter, was tried and made the
+tail worse (p99.9 163 ns in the table below).
+
+Scored on that session's three runs of `anyway phc sys` at 1 Hz, against
+the judge's own readings (the mean of 24 brackets; no stand-in and no
+smoothing), after 120 s. All rows are on the same noise:
+
+| Servo | RMS | p99 | p99.9 | largest in each run |
+|---|---:|---:|---:|---|
+| as recorded live: adaptive as it then was, no warning | 14.7 | 40.6 | 107 | 107 / 131 / 109 |
+| the same, replayed | 14.7 | 40.6 | 107 | 107 / 131 / 109 |
+| PI (replayed) | 19.7 | 43.0 | 75 | 74 / 75 / 81 |
+| adaptive as it is, without the warning (replayed) | 14.7 | 39.7 | 106 | 106 / 132 / 112 |
+| adaptive as it is (replayed) | 13.4 | 36.6 | 68 | 68 / 67 / 70 |
+
+The replay gives back the live figures, so the others can be trusted as
+what would have been. **The warning was tuned on these runs and the six
+above**, so this is no evidence that it works elsewhere: the next bench
+run is (docs/phc-perf-protocol.md in Anyway Stream, set H2).
+
+One caution about the tables made with a stand-in for the truth: a line
+fitted over 16 s cannot follow an episode, and errs by up to 100 ns in
+one (the 8 Hz runs, within 12 ns by the judge, show 105 to 111 ns
+against it, and 41 against the 8 s one). Their largest errors are partly
+the stand-in's.
+
+### Outliers
+
+The bench's clocks give none, but a network does. An independent review
+(2026-12-22) found the servo's gate wrong in three ways: outliers raised
+the noise it estimated until they passed; the fourth in a row was taken
+whole; and the first 20 readings had no gate. All three are mended.
+Simulated, the clock modelled above, one reading a second unless said,
+RMS ns, the Kalman servo with the crystal model beside it (10 seeds):
+
+| Readings | Kalman | adaptive, before | adaptive |
+|---|---:|---:|---:|
+| 2 % of them 1 µs off | 17.7 | 52 | 16.8 |
+| 2 % of them 10 µs off | 17.7 | 156 | 16.8 |
+| 5 % of them 1 µs off, 8 a second | 7.1 | 68 | 6.9 |
+| four in a row 1 ms off, the 1,500 s after | 17.7 | 37,010 | 16.8 |
+| the fifth 1 ms off, readings 30 to 1,500 | 17.3 | 3,450 | 16.5 |
+
+A second review (2026-12-22) found two more faults, both mended. A rule
+that took three bad readings in proportion for a jump of the rate moved
+the clock by 198 µs after 18, 36 and 54 µs; it is gone, and so is a
+second rule for quick jumps. With stamps of a coarse tick the noise was
+taken for none and good readings were passed over; it is now at least the
+tick's own.
+
+Over the reviewer's 804 varied cases (runs of 2 to 10 bad readings, 3 to
+1,000 times the noise, equal, rising and of random size; steps, jumps,
+heavy shares of outliers, coarse ticks; 1 and 8 readings a second), the
+error was over 1.5 times the Kalman servo's, and 20 ns more, in 269
+before and is in 148 now.
+
+**Where it is still the worse one**, and the reason it is not the default:
+
+- 136 of the 148 are runs of bad readings. The worst of fewer than eight
+  readings: 3.1 µs against 0.7 (five of random size, about 30 times the
+  noise); rising runs of about ten times the noise, 1.6 to 2.9 µs against
+  0.1 to 0.2. The first ones pass the gate and turn the rate a little.
+  Runs of eight or more are taken for a step.
+- 11 are shares of 10 to 30 % of outliers on both sides, 50 or 1,000
+  times the noise: at 20 %, 2.7 µs against 0.46.
+- Noise of 5 µs, a reading a second: p99.9 6.4 µs against 3.2 (RMS 1.19
+  against 0.98).
+- Without the bracket's warning, the hotter of the first session's runs
+  has a p99 of 237 ns, where the removed quick rule had 99. With it, no
+  figure of the recorded runs in this file has changed.
+
+In holdover three of the standard deviations it states held in 98.5 % of
+trials or more, for five kinds of clock, 60 and 600 s on.
+
+It takes 2.3 kB (`KalmanServo`: 280 bytes) and 0.6 to 1.3 µs a sample on
+a laptop, some 15 times the Kalman servo. **Not measured** on a small
+device; a Raspberry Pi 5 is the first to do.
+
+### Modelled: read rate and reading noise
+
+`anyway-servo bench` (8 seeds × 3600 s, after 120 s; true error):
+
+| Servo | reads/s | median | p99 | p99.9 | max | RMS | settle to 100 ns, s |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| PI (phc2sys's defaults) | 1 | 13.2 | 50.5 | 64.6 | 80.6 | 19.6 | 2.0 |
+| Kalman, crystal (before) | 1 | 11.7 | 44.8 | 59.4 | 73.2 | 17.3 | 2.0 |
+| Kalman told the true model (a bound) | 1 | 10.8 | 41.7 | 54.5 | 71.2 | 16.1 | 2.0 |
+| adaptive | 1 | 11.1 | 42.9 | 56.2 | 78.2 | 16.5 | 2.0 |
+| PI | 8 | 4.8 | 18.4 | 23.5 | 35.0 | 7.1 | 1.8 |
+| adaptive | 8 | 4.4 | 17.0 | 22.0 | 31.5 | 6.6 | 0.2 |
+| adaptive, reading noise 8 ns (the mean of 5, if independent) | 8 | 2.5 | 9.4 | 12.1 | 18.1 | 3.7 | 0.2 |
+
+- At 1 Hz the adaptive servo is within 4 % of the bound and 15 % under
+  PI's p99. There is little more to win at 1 Hz on this clock: the
+  reading noise and the wander leave no servo much room.
+- The model is of the quiet stretches only: it has none of the sudden
+  frequency changes above, so read its p99.9 and maximum as a floor.
+- Reading 8 times a second takes the p99 from 43 to 17 ns; the mean of
+  a reading's brackets, if their errors are independent, halves it
+  again. Both assume the reading noise stays white and independent at
+  those rates. Anyway Stream's `scripts/phc-read-noise.py` measures it
+  on a card (its docs/phc-perf-protocol.md, step 1).
+- PI above 1 Hz here scales its gains with the interval as ptp4l(8)
+  documents (`pi_proportional_exponent` −0.3 and so on); phc2sys(8)
+  documents `-P` and `-I` as constants, so `phc2sys -R 8` may differ
+  from this row: the protocol's `l8` run measures it.
+
 ## How it plugs into Stream
 
 The servo is sans-IO and has no knowledge of ports. The follower (or a

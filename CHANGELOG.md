@@ -46,6 +46,22 @@ repository and are in
   is the variant `sim::Mode::Ntp`, and `sim::Mode` is not
   `#[non_exhaustive]`, so a `match` on it with no `_` arm must add the
   variant. No Anyway product matches on it.
+- `anyway-ptp-servo`: an adaptive servo (`adaptive`, a bank of Kalman
+  filters that needs no oscillator model), a model of a system clock read
+  against a card's clock (`bench`), replay of Anyway's own `phc sys`
+  logs, and the matching `anyway-servo` commands. Written in Anyway
+  Stream's pull request 155 and brought here before it merged there.
+- `anyway-ptp-servo`: `bracket::BracketWatch` tells from the width of a
+  reading's bracket that a clock's rate is about to move, as seen on a
+  Raspberry Pi 5, and `Servo::expect_change` takes it. The adaptive
+  servo then follows more closely for ten seconds; the others ignore it.
+  No program should take the adaptive servo as its default yet: it was
+  tuned on the runs it has been judged on.
+- **Breaking** (`anyway-ptp-servo`, settling): `ServoKind` gains
+  `Adaptive` and `replay::Program` gains `Anyway`, and both enums are now
+  `#[non_exhaustive]`, so a `match` on either needs a `_` arm. Later
+  variants are then no break. `replay::LogSample` and `replay::FreeRun`
+  gain `window_ns`.
 
 ### `anyway-conformance` (new)
 
@@ -89,6 +105,9 @@ repository and are in
   on TAI; `SysConfig`, `SysStatus`, `SysState`, `sys::Method`,
   `OffsetSource`, `Action` and `Tuning` are `#[non_exhaustive]`; no type
   of `libc` is in the API. `publish = false` until its first publish.
+  `make_servo` and `SysConfig::servo` take the adaptive servo by name; a
+  kind added later without its own arm there panics, and is not
+  replaced by another.
   Its `steerers` module, from Anyway Stream's `phc_tools::linux`, finds
   another program that already steers the clock. Since Anyway Stream's:
   it says so when it runs in a container, which sees its own processes

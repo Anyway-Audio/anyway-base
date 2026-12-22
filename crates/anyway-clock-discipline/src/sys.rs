@@ -577,7 +577,7 @@ mod tests {
 
     #[test]
     fn a_fast_system_clock_is_stepped_then_locked() {
-        for kind in [ServoKind::Pi, ServoKind::Kalman] {
+        for kind in [ServoKind::Pi, ServoKind::Kalman, ServoKind::Adaptive] {
             let mut sync = SysSync::new(
                 SysConfig {
                     servo: kind,
@@ -635,7 +635,7 @@ mod tests {
             entries: vec![(0, 37), (l, 38)],
             expires_unix: i64::MAX,
         };
-        for kind in [ServoKind::Pi, ServoKind::Kalman] {
+        for kind in [ServoKind::Pi, ServoKind::Kalman, ServoKind::Adaptive] {
             let mut sync = SysSync::new(
                 SysConfig {
                     servo: kind,
@@ -755,7 +755,7 @@ mod tests {
 
     #[test]
     fn a_restarted_servo_steps_again_on_its_first_decision() {
-        for kind in [ServoKind::Pi, ServoKind::Kalman] {
+        for kind in [ServoKind::Pi, ServoKind::Kalman, ServoKind::Adaptive] {
             let mut sync = SysSync::new(
                 SysConfig {
                     servo: kind,

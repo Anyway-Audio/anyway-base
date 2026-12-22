@@ -7,7 +7,8 @@
 
 pub use anyway_ptp_servo::ServoKind;
 use anyway_ptp_servo::{
-    KalmanConfig, KalmanServo, PiConfig, PiServo, Servo, StampSource, StepPolicy,
+    AdaptiveConfig, AdaptiveServo, KalmanConfig, KalmanServo, PiConfig, PiServo, Servo,
+    StampSource, StepPolicy,
 };
 
 /// The timescale a PHC keeps.
@@ -239,6 +240,19 @@ pub fn make_servo_tuned(
             source,
             current_freq_ppb,
         )),
+        // It finds the oscillator's wander and the noise itself, so neither
+        // `oscillator` nor `tuning` is for it. On trial: no default.
+        ServoKind::Adaptive => Box::new(AdaptiveServo::new(
+            AdaptiveConfig {
+                steps,
+                ..AdaptiveConfig::default()
+            },
+            source,
+            current_freq_ppb,
+        )),
+        // `ServoKind` may grow. Another servo in its place would steer a
+        // clock in a way nobody asked for.
+        other => unimplemented!("the {} servo", other.name()),
     }
 }
 

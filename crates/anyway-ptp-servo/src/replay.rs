@@ -36,8 +36,10 @@
 use crate::metrics::{summarize, Summary};
 use crate::{PiConfig, PiServo, Sample, Servo, ServoState, StampSource};
 
-/// Which program printed a line.
+/// Which program printed a line. More may come: a `match` needs a `_`
+/// arm.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Program {
     /// ptp4l.
     Ptp4l,
@@ -45,6 +47,9 @@ pub enum Program {
     Ts2phc,
     /// phc2sys.
     Phc2sys,
+    /// Anyway Stream's `anyway phc sys` (or `anyway ptp sys`): its status
+    /// lines, `t=... offset_ns=... freq_ppb=... steps=...`.
+    Anyway,
 }
 
 /// One per-sample line.
@@ -67,6 +72,10 @@ pub struct LogSample {
     pub freq_ppb: f64,
     /// The path delay printed, ns, if any.
     pub delay_ns: Option<f64>,
+    /// The width of the reading's bracket, ns, where the program reads a
+    /// clock against another and prints it (`anyway phc sys`'s `window_ns`,
+    /// phc2sys's `delay`).
+    pub window_ns: Option<i64>,
 }
 
 /// A parsed log.
@@ -91,8 +100,54 @@ fn program_of(line: &str) -> Option<(Program, usize)> {
     None
 }
 
-/// Parses one line; `None` for anything but a per-sample line.
+/// The value of `name=` in an `anyway` status line.
+fn field<'a>(line: &'a str, name: &str) -> Option<&'a str> {
+    line.split_whitespace()
+        .find_map(|t| t.strip_prefix(name)?.strip_prefix('='))
+}
+
+/// An `anyway phc sys` status line, with the steps it has made so far:
+///
+/// ```text
+/// t=5.001 state=locked offset_ns=129 mean_ns=107.8 ... freq_ppb=-22278.563 ... steps=1 ...
+/// ```
+///
+/// `offset_ns` is system clock minus reference (as linuxptp's), and
+/// `freq_ppb` is the adjustment set (positive = faster), so it is stored
+/// negated, as linuxptp prints it. The state is 2; [`parse`] makes it 1
+/// on the line where the step count went up (the offset printed is the
+/// one before that step), 0 on the first.
+fn parse_anyway(line: &str) -> Option<(LogSample, u64)> {
+    if !line.starts_with("t=") {
+        return None;
+    }
+    let time_s = field(line, "t")?.parse::<f64>().ok()?;
+    let offset_ns = field(line, "offset_ns")?.parse::<f64>().ok()?;
+    let freq_set = field(line, "freq_ppb")?.parse::<f64>().ok()?;
+    let steps = field(line, "steps")
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(0);
+    Some((
+        LogSample {
+            program: Program::Anyway,
+            time_s: Some(time_s),
+            label: field(line, "method").unwrap_or("").to_string(),
+            offset_ns,
+            state: 2,
+            freq_ppb: -freq_set,
+            delay_ns: None,
+            window_ns: field(line, "window_ns").and_then(|v| v.parse().ok()),
+        },
+        steps,
+    ))
+}
+
+/// Parses one line; `None` for anything but a per-sample line. An
+/// `anyway` line's state is always 2 here: [`parse`] finds its steps.
 pub fn parse_line(line: &str) -> Option<LogSample> {
+    if let Some((s, _)) = parse_anyway(line) {
+        return Some(s);
+    }
     let (program, after) = program_of(line)?;
     let rest = &line[after..];
     let close = rest.find(']')?;
@@ -139,6 +194,9 @@ pub fn parse_line(line: &str) -> Option<LogSample> {
         state,
         freq_ppb,
         delay_ns,
+        window_ns: delay_ns
+            .filter(|_| program == Program::Phc2sys)
+            .map(|d| d as i64),
     })
 }
 
@@ -151,8 +209,19 @@ fn is_summary(line: &str) -> bool {
 /// clocks.
 pub fn parse(text: &str, label: Option<&str>) -> Log {
     let mut log = Log::default();
+    let mut steps: Option<u64> = None;
     for line in text.lines() {
-        if let Some(s) = parse_line(line) {
+        if let Some((mut s, n)) = parse_anyway(line) {
+            s.state = match steps {
+                None => 0,
+                Some(before) if n > before => 1,
+                Some(_) => 2,
+            };
+            steps = Some(n);
+            if label.is_none_or(|l| s.label.contains(l)) {
+                log.samples.push(s);
+            }
+        } else if let Some(s) = parse_line(line) {
             if label.is_none_or(|l| s.label.contains(l)) {
                 log.samples.push(s);
             }
@@ -204,6 +273,8 @@ pub struct FreeRun {
     pub offset_ns: Vec<f64>,
     /// The delay printed, ns.
     pub delay_ns: Vec<Option<f64>>,
+    /// The width of each reading's bracket, ns, where printed.
+    pub window_ns: Vec<Option<i64>>,
     /// The offsets as recorded (under linuxptp's steering), ns.
     pub recorded_ns: Vec<f64>,
     /// The interval used, seconds.
@@ -282,6 +353,7 @@ pub fn reconstruct(log: &Log, cfg: &ReplayConfig) -> FreeRun {
         out.recorded_ns.push(x.offset_ns);
         out.offset_ns.push(x.offset_ns - control);
         out.delay_ns.push(x.delay_ns);
+        out.window_ns.push(x.window_ns);
         if !free_running {
             match x.state {
                 1 => {
@@ -370,6 +442,7 @@ pub fn replay(free: &FreeRun, servo: &mut dyn Servo, source: StampSource) -> Rep
     servo.set_interval(free.interval_s);
     let start_freq = servo.freq_ppb();
     let mut run = ReplayRun::default();
+    let mut watch = crate::bracket::BracketWatch::default();
     let mut control = 0.0;
     let mut stepped = 0.0;
     let mut applied = start_freq;
@@ -380,6 +453,11 @@ pub fn replay(free: &FreeRun, servo: &mut dyn Servo, source: StampSource) -> Rep
         let offset = free.offset_ns[k] + control;
         run.error_ns.push(free.reference_ns[k] + control);
         let local_ns = (free.t_s[k] * 1e9 + stepped) as i64;
+        // As `anyway phc sys` does.
+        let window = free.window_ns.get(k).copied().flatten();
+        if window.is_some_and(|w| watch.warns(w)) {
+            servo.expect_change();
+        }
         let d = servo.sample(&Sample {
             local_ns,
             offset_ns: offset,
