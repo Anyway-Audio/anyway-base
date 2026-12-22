@@ -8,12 +8,14 @@ use std::collections::BTreeMap;
 use std::format;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::string::String;
 use std::vec::Vec;
 
 use super::facts::{Evidence, Facts, ProductFacts};
-use super::names::{self, Test};
+use super::names::{self, Crate, Test};
 use super::render::{MARK, render, render_index};
+use super::workflow::{self, Step};
 
 /// The repository the evidence is looked up in: its tests, the steps of
 /// its workflows, and its files.
@@ -21,7 +23,7 @@ use super::render::{MARK, render, render_index};
 pub struct Sources {
     root: PathBuf,
     tests: BTreeMap<String, Vec<Test>>,
-    steps: BTreeMap<String, String>,
+    steps: Vec<Step>,
 }
 
 impl Sources {
@@ -32,32 +34,54 @@ impl Sources {
         let mut out = Sources {
             root: root.to_owned(),
             tests: BTreeMap::new(),
-            steps: BTreeMap::new(),
+            steps: Vec::new(),
         };
-        let mut dirs = Vec::from([root.to_owned()]);
-        while let Some(dir) = dirs.pop() {
-            let entries =
-                fs::read_dir(&dir).map_err(|e| format!("cannot read {}: {e}", dir.display()))?;
-            for entry in entries {
-                let entry = entry.map_err(|e| format!("cannot read {}: {e}", dir.display()))?;
-                let (path, name) = (entry.path(), entry.file_name());
-                let name = name.to_string_lossy();
-                // Not followed when a link: a loop would never end.
-                let kind = entry
-                    .file_type()
-                    .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-                if kind.is_dir() {
-                    if name != "target" && (!name.starts_with('.') || name == ".github") {
-                        dirs.push(path);
-                    }
-                } else if kind.is_file() && name.ends_with(".rs") {
-                    names::tests_in(&text(&path)?, name.trim_end_matches(".rs"), &mut out.tests);
-                } else if kind.is_file() && (name.ends_with(".yml") || name.ends_with(".yaml")) {
-                    names::steps_in(&text(&path)?, &mut out.steps);
+        out.walk(root, root, None)?;
+        Ok(out)
+    }
+
+    /// Reads `dir`, whose files belong to `krate`, rooted at `home`.
+    fn walk(&mut self, dir: &Path, home: &Path, krate: Option<&Rc<Crate>>) -> Result<(), String> {
+        let manifest = dir.join("Cargo.toml");
+        let own = if manifest.is_file() {
+            Crate::read(&text(&manifest)?).map(Rc::new)
+        } else {
+            None
+        };
+        let (home, krate) = match &own {
+            Some(own) => (dir, Some(own)),
+            None => (home, krate),
+        };
+        let entries =
+            fs::read_dir(dir).map_err(|e| format!("cannot read {}: {e}", dir.display()))?;
+        for entry in entries {
+            let entry = entry.map_err(|e| format!("cannot read {}: {e}", dir.display()))?;
+            let (path, name) = (entry.path(), entry.file_name());
+            let name = name.to_string_lossy();
+            // Not followed when a link: a loop would never end.
+            let kind = entry
+                .file_type()
+                .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+            if kind.is_dir() {
+                if name != "target" && (!name.starts_with('.') || name == ".github") {
+                    self.walk(&path, home, krate)?;
                 }
+            } else if kind.is_file() && name.ends_with(".rs") {
+                let below: Vec<_> = path
+                    .strip_prefix(home)
+                    .unwrap_or(&path)
+                    .components()
+                    .map(|c| c.as_os_str().to_string_lossy())
+                    .collect();
+                names::tests_in(&text(&path)?, krate, &below.join("/"), &mut self.tests);
+            } else if kind.is_file()
+                && dir.ends_with(".github/workflows")
+                && (name.ends_with(".yml") || name.ends_with(".yaml"))
+            {
+                workflow::steps_in(&text(&path)?, &mut self.steps);
             }
         }
-        Ok(out)
+        Ok(())
     }
 
     /// The test's last part is the function: `rates::name` reads well.
@@ -66,21 +90,16 @@ impl Sources {
         self.tests.get(name).map_or(&[], Vec::as_slice)
     }
 
-    /// A step's commands, and those of the repository's own scripts it
-    /// runs.
-    fn commands(&self, step: &str) -> Option<String> {
-        let mut body = self.steps.get(step)?.clone();
-        let scripts: Vec<String> = body
-            .split_whitespace()
-            .filter(|w| w.ends_with(".sh"))
-            .map(ToOwned::to_owned)
-            .collect();
-        for script in scripts {
-            if let Ok(more) = text(&self.root.join(script)) {
-                body.push_str(&more.replace("\\\n", " "));
-            }
+    /// The steps of this name; an error when there are none that count.
+    fn steps(&self, name: &str) -> Result<Vec<&Step>, String> {
+        let all: Vec<&Step> = self.steps.iter().filter(|s| s.name == name).collect();
+        let refused = all.iter().find_map(|s| s.refused.clone());
+        let count: Vec<&Step> = all.into_iter().filter(|s| s.refused.is_none()).collect();
+        match (count.is_empty(), refused) {
+            (false, _) => Ok(count),
+            (true, Some(why)) => Err(format!("the CI step \"{name}\" {why}")),
+            (true, None) => Err(format!("no CI step named \"{name}\"")),
         }
-        Some(body)
     }
 
     /// Why a piece of evidence is not there to look at, if it is not.
@@ -101,23 +120,22 @@ impl Sources {
             }
             Evidence::CiTest { test, step } => {
                 let found = self.tests(test);
-                let Some(commands) = self.commands(step) else {
-                    return Some(format!("no CI step named \"{step}\""));
-                };
                 let name = test.rsplit("::").next().unwrap_or(test);
-                if found.is_empty() {
-                    Some(format!("no #[test] `{test}`"))
-                } else if !found.iter().any(|t| names::runs(&commands, &t.file, name)) {
-                    Some(format!(
-                        "the CI step \"{step}\" does not run the test `{test}` with --ignored"
-                    ))
-                } else {
-                    None
+                match self.steps(step) {
+                    Err(why) => Some(why),
+                    Ok(_) if found.is_empty() => Some(format!("no #[test] `{test}`")),
+                    Ok(steps) => {
+                        let runs = |t: &Test| steps.iter().any(|s| s.runs(t, name));
+                        (!found.iter().any(runs)).then(|| {
+                            format!(
+                                "the CI step \"{step}\" has no plain `cargo test` that runs \
+                                 the ignored test `{test}` for certain"
+                            )
+                        })
+                    }
                 }
             }
-            Evidence::Ci(t) => {
-                (!self.steps.contains_key(t)).then(|| format!("no CI step named \"{t}\""))
-            }
+            Evidence::Ci(t) => self.steps(t).err(),
             Evidence::Base { krate, test } => base_missing(krate, test),
             Evidence::Hardware { record, .. } => {
                 let (file, heading) = record.split_once('#').unwrap_or((record, ""));

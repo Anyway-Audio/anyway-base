@@ -822,8 +822,12 @@ Built in the crate behind the feature `statement`, as section 5 plans, with thes
   answered. Added after the review of Base pull request 9: a facts file with one n/a and one
   invented record got the word for 26 pairs of a product and a standard. A standard with no form
   there never gets it.
+- **Evidence is counted.** One test, step or record carries at most 8 requirements by itself, and
+  the statement says how many distinct pieces it rests on. Without this, one CI step of any name
+  could carry the whole form.
 - **Guard 2** looks names up by text: a `#[test]` that is not ignored, an ignored one with the CI
-  step that runs it, a test in Base, a heading in a record, a file. It does not run
+  step that runs it (a plain `cargo test` outside every shell condition, in a step and a job with
+  no `if:` but `!cancelled()` and no `continue-on-error`; anything not known is refused), a test in Base, a heading in a record, a file. It does not run
   `cargo test -- --list`, so a test compiled out on every platform still counts.
 - **Guards 3 and 4** (every switch exists; `DEPARTURES_HANDLED`) are not built.
 - **Guard 5** is `--check`, or `statement::Job::check` from a product's own test.

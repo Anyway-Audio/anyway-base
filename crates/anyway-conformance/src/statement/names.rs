@@ -1,29 +1,110 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Chase Fiore
 
-//! Finding what the facts name as evidence: tests in Rust sources, steps
-//! in CI workflows, headings in documents. By text, not by a parser: what
+//! Finding what the facts name as evidence: tests in Rust sources,
+//! headings in documents (a CI workflow's steps are in `workflow`). By text, not by a parser: what
 //! it cannot find is refused, so its mistakes ask for more evidence, never
 //! for less. The one thing it takes on trust is that a test tests what
 //! the statement says, which is for review.
 
 use std::collections::BTreeMap;
+use std::rc::Rc;
 use std::string::{String, ToString};
 use std::vec::Vec;
+
+/// The crate a file belongs to, from the nearest `Cargo.toml` above it.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct Crate {
+    /// The package's name.
+    pub name: String,
+    /// The features it has, its optional dependencies' aside.
+    pub features: Vec<String>,
+    /// Its `[[test]]` targets with the features each asks for.
+    targets: BTreeMap<String, Vec<String>>,
+}
+
+impl Crate {
+    /// Reads a manifest; `None` for one with no package.
+    pub(super) fn read(manifest: &str) -> Option<Crate> {
+        let manifest: toml::Table = manifest.parse().ok()?;
+        let name = manifest.get("package")?.get("name")?.as_str()?.to_string();
+        let words = |v: &toml::Value| -> Vec<String> {
+            let list = v.as_array().into_iter().flatten();
+            list.filter_map(|w| w.as_str().map(String::from)).collect()
+        };
+        let tests = manifest.get("test").and_then(toml::Value::as_array);
+        Some(Crate {
+            name,
+            features: manifest
+                .get("features")
+                .and_then(toml::Value::as_table)
+                .map(|t| t.keys().cloned().collect())
+                .unwrap_or_default(),
+            targets: tests
+                .into_iter()
+                .flatten()
+                .filter_map(|t| {
+                    let asks = t.get("required-features").map(words).unwrap_or_default();
+                    Some((t.get("name")?.as_str()?.to_string(), asks))
+                })
+                .collect(),
+        })
+    }
+}
+
+/// Where in its crate a test is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Place {
+    /// Under `src`.
+    Library,
+    /// `tests/<name>.rs`, which `--test <name>` names.
+    Integration(String),
+    /// Anywhere else: no command is taken to run it.
+    Other,
+}
 
 /// A `#[test]` found.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Test {
     /// Whether `cargo test` leaves it out without `--ignored`.
     pub ignored: bool,
-    /// Its file's name without `.rs`, as `--test` names an integration
-    /// test.
-    pub file: String,
+    /// Its crate.
+    pub krate: Option<Rc<Crate>>,
+    /// Where it is.
+    pub place: Place,
+    /// The features its target asks for.
+    pub features: Vec<String>,
+}
+
+/// The place of the file at `path` below its crate's root, and the
+/// features it needs.
+pub(super) fn place(path: &str, krate: Option<&Crate>) -> (Place, Vec<String>) {
+    if path.starts_with("src/") {
+        return (Place::Library, Vec::new());
+    }
+    let name = path
+        .strip_prefix("tests/")
+        .and_then(|p| p.strip_suffix(".rs"));
+    match name {
+        Some(name) if !name.contains('/') => (
+            Place::Integration(name.to_string()),
+            krate
+                .and_then(|k| k.targets.get(name).cloned())
+                .unwrap_or_default(),
+        ),
+        _ => (Place::Other, Vec::new()),
+    }
 }
 
 /// The functions of `text` that carry `#[test]` (or a runtime's, as
 /// `#[tokio::test]`), by name. One name may be several tests.
-pub(super) fn tests_in(text: &str, file: &str, into: &mut BTreeMap<String, Vec<Test>>) {
+pub(super) fn tests_in(
+    text: &str,
+    krate: Option<&Rc<Crate>>,
+    path: &str,
+    into: &mut BTreeMap<String, Vec<Test>>,
+) {
+    let (place, features) = place(path, krate.map(|k| &**k));
     let (mut test, mut ignored) = (false, false);
     let mut attribute = String::new();
     let mut in_comment = false;
@@ -58,7 +139,9 @@ pub(super) fn tests_in(text: &str, file: &str, into: &mut BTreeMap<String, Vec<T
         if test && let Some(name) = function(line) {
             into.entry(name).or_default().push(Test {
                 ignored,
-                file: file.to_string(),
+                krate: krate.cloned(),
+                place: place.clone(),
+                features: features.clone(),
             });
         }
         (test, ignored) = (false, false);
@@ -78,61 +161,6 @@ fn function(line: &str) -> Option<String> {
         .take_while(|c| c.is_alphanumeric() || *c == '_')
         .collect();
     (!name.is_empty()).then_some(name)
-}
-
-/// The steps of a workflow with their text, one command a line.
-pub(super) fn steps_in(text: &str, into: &mut BTreeMap<String, String>) {
-    let mut now: Option<(String, usize)> = None;
-    for line in text.lines() {
-        let indent = line.len() - line.trim_start().len();
-        let inside = line.trim();
-        if inside.is_empty() || inside.starts_with('#') {
-            continue;
-        }
-        if let Some((_, at)) = &now
-            && indent <= *at
-        {
-            now = None;
-        }
-        if let Some(name) = inside.strip_prefix("- name:") {
-            let name = name.trim().trim_matches(['"', '\'']).to_string();
-            into.entry(name.clone()).or_default();
-            now = Some((name, indent));
-        } else if let Some((name, _)) = &now {
-            let body = into.entry(name.clone()).or_default();
-            match inside.strip_suffix('\\') {
-                Some(more) => body.push_str(more),
-                None => {
-                    body.push_str(inside);
-                    body.push('\n');
-                }
-            }
-        }
-    }
-}
-
-/// Whether one of a step's commands runs the ignored test `name` of
-/// `--test file`: it says `--ignored` (or `--include-ignored`), and what
-/// it gives after `--` to choose tests by does not leave this one out.
-pub(super) fn runs(body: &str, file: &str, name: &str) -> bool {
-    body.lines().any(|line| {
-        let words: Vec<&str> = line.split_whitespace().collect();
-        let Some(at) = words.iter().position(|w| *w == "--") else {
-            return false;
-        };
-        let (cargo, given) = (&words[..at], &words[at + 1..]);
-        let mut filters = given.iter().filter(|w| !w.starts_with('-')).peekable();
-        cargo.windows(2).any(|w| w == ["--test", file])
-            && given.iter().any(|w| {
-                matches!(
-                    w.trim_end_matches(['\'', '"']),
-                    "--ignored" | "--include-ignored"
-                )
-            })
-            && !given.contains(&"--skip")
-            && (filters.peek().is_none()
-                || filters.any(|f| name.contains(f.trim_matches(['\'', '"']))))
-    })
 }
 
 /// The anchors of a Markdown document's headings, as GitHub makes them.

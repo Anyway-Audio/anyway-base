@@ -156,9 +156,20 @@ impl Evidence {
         })
     }
 
-    /// Whether it shows the behaviour, not only that code exists.
-    pub const fn shows(&self) -> bool {
-        !matches!(self, Evidence::Code(_))
+    /// What makes two of these one piece of evidence: a step, a test, a
+    /// record's heading or a document, whatever is said of it. `None` for
+    /// code, which shows nothing.
+    fn piece(&self) -> Option<String> {
+        let last = |t: &str| t.rsplit("::").next().unwrap_or(t).to_string();
+        Some(match self {
+            Evidence::Test(t) => format!("test {}", last(t)),
+            Evidence::CiTest { test, .. } => format!("test {}", last(test)),
+            Evidence::Ci(step) => format!("step {step}"),
+            Evidence::Base { krate, test } => format!("base {krate} {}", last(test)),
+            Evidence::Hardware { record, .. } => format!("record {record}"),
+            Evidence::Doc(path) => format!("document {path}"),
+            Evidence::Code(_) => return None,
+        })
     }
 }
 
@@ -194,11 +205,6 @@ impl Statement {
             Mode::Delivered => self.answer,
             Mode::Strict => self.strict,
         }
-    }
-
-    /// Whether it rests on code alone.
-    pub fn code_only(&self) -> bool {
-        self.answer == Answer::Yes && !self.evidence.iter().any(Evidence::shows)
     }
 }
 
@@ -566,6 +572,18 @@ impl Facts {
             }
         }
         out
+    }
+
+    /// The pieces of evidence that show a statement: a test, a step, a
+    /// record; a document only where the statement asks for one. Empty
+    /// when it rests on code, or on nothing.
+    pub fn shown_by(&self, s: &Statement) -> BTreeSet<String> {
+        let document = forms::asks_for_a_document(self.standard, &s.id);
+        s.evidence
+            .iter()
+            .filter(|e| document || !matches!(e, Evidence::Doc(_)))
+            .filter_map(Evidence::piece)
+            .collect()
     }
 
     /// The statements the form asks and the facts do not answer; `None`

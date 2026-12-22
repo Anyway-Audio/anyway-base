@@ -57,10 +57,15 @@ cargo run --features statement -- statement \
   is in force, a departure no statement names, a retired one, an n/a with
   no reason or where the form takes none, a level that is not the form's.
 - Evidence has to be there to look at: `test:` is a `#[test]` that is not
-  ignored; `ci-test:NAME in STEP` an ignored one that the step runs;
+  ignored; `ci-test:NAME in STEP` an ignored one that a plain `cargo
+  test` in the step runs, with no condition on it that could leave it out;
   `base:CRATE NAME` a test of a crate of this repository; `hardware:` the
-  heading of a record in the product's documents. That a test shows what
-  the statement says is for review.
+  heading of a record in the product's documents. `doc:` shows only a
+  statement that asks for a document, and `code:` shows nothing. That a
+  test shows what the statement says is for review.
+- One piece of evidence carries at most 8 requirements by itself; past
+  that they are open. The statement says how many distinct pieces it
+  rests on, beside the word "conforms" too, and how many answers are n/a.
 - `--check` fails when a committed statement is not what the facts and
   the registry give now. A product's own test can do the same with
   `statement::Job::check`.

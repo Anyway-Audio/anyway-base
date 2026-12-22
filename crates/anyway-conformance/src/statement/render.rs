@@ -6,6 +6,7 @@
 //! machine it ran on, so two runs on the same inputs are the same bytes
 //! and a change shows as the lines that changed.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 use std::format;
 use std::string::{String, ToString};
@@ -98,7 +99,10 @@ pub enum Claim {
     /// "conforms to": nothing departs, every statement of the standard's
     /// form is answered, and every requirement was answered yes on
     /// evidence.
-    Conforms,
+    Conforms {
+        /// How many distinct pieces of evidence that rests on.
+        evidence: usize,
+    },
     /// "implements ..., with": this many departures in force and this
     /// many requirements open.
     Implements {
@@ -123,7 +127,9 @@ impl Claim {
         let (departures, open) = (on.len(), open(facts, mode).len());
         let unanswered = facts.unanswered().map(|ids| ids.len());
         if departures == 0 && open == 0 && unanswered == Some(0) {
-            Claim::Conforms
+            Claim::Conforms {
+                evidence: Rests::of(facts, mode).pieces.len(),
+            }
         } else {
             Claim::Implements {
                 departures,
@@ -138,7 +144,10 @@ impl Claim {
     fn sentence(self, who: &str, standard: Standard) -> String {
         let what = standard.document();
         match self {
-            Claim::Conforms => format!("{who} conforms to {what}."),
+            Claim::Conforms { evidence } => format!(
+                "{who} conforms to {what}, on {}.",
+                count(evidence, "distinct piece") + " of evidence"
+            ),
             Claim::Implements {
                 departures,
                 open,
@@ -167,7 +176,12 @@ impl Claim {
 
     fn short(self) -> String {
         match self {
-            Claim::Conforms => "conforms".to_string(),
+            Claim::Conforms { evidence } => {
+                format!(
+                    "conforms, on {} of evidence",
+                    count(evidence, "distinct piece")
+                )
+            }
             Claim::Implements {
                 departures, open, ..
             } => format!(
@@ -184,19 +198,70 @@ fn count(n: usize, what: &str) -> String {
     format!("{n} {what}{}", if n == 1 { "" } else { "s" })
 }
 
-/// The requirements ("shall") that bind in a mode and are not answered
-/// yes on evidence.
-fn open(facts: &Facts, mode: Mode) -> Vec<&Statement> {
+/// The most requirements that may rest on one piece of evidence and on
+/// nothing else. A test or a run shows a few related things; beyond that
+/// it is named for want of anything better, and shows none of them.
+pub const ALONE: usize = 8;
+
+/// What the answers in a mode rest on.
+struct Rests {
+    /// Every distinct piece of evidence for an answer of yes that binds.
+    pieces: BTreeSet<String>,
+    /// How many requirements each piece carries by itself.
+    alone: BTreeMap<String, usize>,
+}
+
+impl Rests {
+    fn of(facts: &Facts, mode: Mode) -> Rests {
+        let mut out = Rests {
+            pieces: BTreeSet::new(),
+            alone: BTreeMap::new(),
+        };
+        for s in binding(facts, mode).filter(|s| s.answer_in(mode) == super::Answer::Yes) {
+            let mut shown = facts.shown_by(s);
+            if s.level == Level::Shall
+                && shown.len() == 1
+                && let Some(one) = shown.first()
+            {
+                *out.alone.entry(one.clone()).or_default() += 1;
+            }
+            out.pieces.append(&mut shown);
+        }
+        out
+    }
+}
+
+/// The statements that bind in a mode: those of a part left out do not.
+fn binding(facts: &Facts, mode: Mode) -> impl Iterator<Item = &Statement> {
     facts
         .sections
         .iter()
-        .filter(|s| facts.applies(s, mode))
+        .filter(move |s| facts.applies(s, mode))
         .flat_map(|s| &s.statements)
-        .filter(|s| {
-            s.level == Level::Shall
-                && (s.answer_in(mode).is_open()
-                    || (s.answer_in(mode) == super::Answer::Yes
-                        && !s.evidence.iter().any(Evidence::shows)))
+}
+
+/// The requirements ("shall") that bind in a mode and are not answered
+/// yes on evidence, each with why.
+fn open(facts: &Facts, mode: Mode) -> Vec<(&Statement, &'static str)> {
+    let rests = Rests::of(facts, mode);
+    binding(facts, mode)
+        .filter(|s| s.level == Level::Shall)
+        .filter_map(|s| {
+            let answer = s.answer_in(mode);
+            if answer.is_open() {
+                return Some((s, answer.word()));
+            }
+            if answer != super::Answer::Yes {
+                return None;
+            }
+            let shown = facts.shown_by(s);
+            match shown.first() {
+                None => Some((s, "no test shows it")),
+                Some(one) if shown.len() == 1 && rests.alone[one] > ALONE => {
+                    Some((s, "rests only on what too many others rest on"))
+                }
+                Some(_) => None,
+            }
         })
         .collect()
 }
@@ -339,7 +404,7 @@ fn departures(out: &mut String, standard: Standard, product: Product, strict: bo
     }
 }
 
-fn evidence(s: &Statement) -> String {
+fn evidence(facts: &Facts, s: &Statement) -> String {
     let mut parts: Vec<String> = s
         .evidence
         .iter()
@@ -353,7 +418,7 @@ fn evidence(s: &Statement) -> String {
             Evidence::Code(t) => format!("code `{t}`"),
         })
         .collect();
-    if s.code_only() {
+    if s.answer == super::Answer::Yes && facts.shown_by(s).is_empty() {
         parts.push("**no test shows it**".to_string());
     }
     parts.join("; ")
@@ -419,7 +484,7 @@ fn section(out: &mut String, facts: &Facts, s: &Section, strict: bool) {
                 s.level.word(),
                 s.answer.word(),
                 if strict { s.strict.word() } else { "-" },
-                &evidence(s),
+                &evidence(facts, s),
                 &notes.join(". "),
             ],
         );
@@ -495,6 +560,33 @@ pub fn render(product: &ProductFacts, facts: &Facts) -> String {
             o.name, o.statement
         );
     }
+    let mut answers: Vec<(&str, usize)> = Vec::new();
+    for s in facts.statements() {
+        let word = match s.answer {
+            super::Answer::Information => "information only",
+            a => a.word(),
+        };
+        match answers.iter_mut().find(|(w, _)| *w == word) {
+            Some((_, n)) => *n += 1,
+            None => answers.push((word, 1)),
+        }
+    }
+    answers.sort();
+    let answers: Vec<String> = answers.iter().map(|(w, n)| format!("{n} {w}")).collect();
+    let _ = writeln!(
+        out,
+        "- **Answers, as delivered:** {} in all: {}.",
+        facts.statements().count(),
+        answers.join(", ")
+    );
+    let rests = Rests::of(facts, Mode::Delivered);
+    let _ = writeln!(
+        out,
+        "- **Evidence, as delivered:** {} (tests, CI steps, records). The most \
+         requirements that rest on one alone: {}; over {ALONE} would leave them open.",
+        count(rests.pieces.len(), "distinct piece"),
+        rests.alone.values().max().unwrap_or(&0)
+    );
     if let Some(missing) = facts.unanswered().filter(|m| !m.is_empty()) {
         let _ = writeln!(out, "- **Not answered here:** {}.", missing.join(", "));
     }
@@ -523,13 +615,7 @@ pub fn render(product: &ProductFacts, facts: &Facts) -> String {
         any = true;
         let list: Vec<String> = open
             .iter()
-            .map(|s| {
-                let why = match s.answer_in(mode) {
-                    super::Answer::Yes => "no test shows it",
-                    a => a.word(),
-                };
-                format!("{} ({})", s.id, why.to_lowercase())
-            })
+            .map(|(s, why)| format!("{} ({})", s.id, why.to_lowercase()))
             .collect();
         let _ = writeln!(
             out,

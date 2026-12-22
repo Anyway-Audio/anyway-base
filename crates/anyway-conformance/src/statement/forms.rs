@@ -40,6 +40,12 @@ pub const fn form(standard: Standard) -> Option<&'static [Asked]> {
     }
 }
 
+/// Whether a statement asks for a document, so that one shows it. Any
+/// other is about what the device does, and a document only says so.
+pub fn asks_for_a_document(standard: Standard, id: &str) -> bool {
+    matches!((standard, id), (Standard::Aes67, "7.2.0-5"))
+}
+
 /// AES67-2023 Annex G (G.3), read 2026-12-22. Left out: the numbers it
 /// deprecates, moves or skips. It numbers two statements A.2.2-11; the
 /// second, on announceReceiptTimeout, is A.2.2-13 here. `7` has no level

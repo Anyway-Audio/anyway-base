@@ -16,6 +16,9 @@ fn here(path: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join(path)
 }
 
+/// What a step says that runs the example's ignored test.
+const RUNS: &str = "run: cargo test -p example --features hooks --test wire -- --ignored";
+
 /// A directory of this test's own, removed at the end.
 struct Scratch(PathBuf);
 
@@ -25,7 +28,7 @@ impl Scratch {
         let dir =
             std::env::temp_dir().join(format!("anyway-conformance-{}-{name}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
-        for sub in ["facts", "src", ".github/workflows"] {
+        for sub in ["facts", "src", "tests", "other", ".github/workflows"] {
             fs::create_dir_all(dir.join(sub)).unwrap();
         }
         for file in ["product.toml", "st2059-2.toml"] {
@@ -41,26 +44,39 @@ impl Scratch {
         )
         .unwrap();
         fs::write(
-            dir.join("src/wire.rs"),
+            dir.join("tests/wire.rs"),
             "#[test]\n#[ignore = \"slow, \\\n  very\"]\nfn slow_one() {}\n// #[test]\nfn helper() {}\n",
         )
         .unwrap();
         fs::write(dir.join("runs.md"), "# Runs\n\n## The bench, 2026\n").unwrap();
         fs::write(
-            dir.join(".github/workflows/ci.yml"),
-            "      - name: The step\n        run: |\n          cargo test --test wire -- --ignored\n\
-             \x20     - name: Another file\n        run: cargo test --test other -- --ignored\n\
-             \x20     - name: Not ignored\n        run: cargo test --test wire -- --nocapture\n\
-             \x20     - name: Filtered\n        run: cargo test --test wire -- --ignored fast\n\
-             \x20     - name: By script\n        run: runs.sh\n",
+            dir.join("Cargo.toml"),
+            "[package]\nname = \"example\"\n[features]\nhooks = []\nmore = []\n\
+             [[test]]\nname = \"wire\"\nrequired-features = [\"hooks\"]\n",
         )
         .unwrap();
         fs::write(
-            dir.join("runs.sh"),
-            "cargo test --test wire \\\n  -- --ignored slow\n",
+            dir.join("other/Cargo.toml"),
+            "[package]\nname = \"other\"\n",
         )
         .unwrap();
-        Scratch(dir)
+        let scratch = Scratch(dir);
+        scratch.workflow("", RUNS);
+        scratch
+    }
+
+    /// A workflow of one job, with `job` among its keys, and one step
+    /// named `The step`, of these lines.
+    fn workflow(&self, job: &str, step: &str) {
+        let step: String = step.lines().map(|l| format!("        {l}\n")).collect();
+        fs::write(
+            self.0.join(".github/workflows/ci.yml"),
+            format!(
+                "name: CI\non: [push]\njobs:\n  build:\n{job}    runs-on: x\n    steps:\n      \
+                 # A comment\n      - uses: a/checkout@1\n      - name: The step\n{step}"
+            ),
+        )
+        .unwrap();
     }
 
     fn job(&self) -> Job {
@@ -169,12 +185,8 @@ fn evidence_that_is_gone_fails_the_check() {
         ("test:lib::the_example_test", false),
         ("test:helper", true),
         ("test:slow_one", true),
-        // An ignored test: by the step that runs it.
+        // An ignored test: by the step that runs it (more below).
         ("ci-test:slow_one in The step", false),
-        ("ci-test:slow_one in By script", false),
-        ("ci-test:slow_one in Another file", true),
-        ("ci-test:slow_one in Not ignored", true),
-        ("ci-test:slow_one in Filtered", true),
         ("ci-test:slow_one in No step", true),
         ("ci-test:none in The step", true),
         ("ci:The step", false),
@@ -202,6 +214,102 @@ fn evidence_that_is_gone_fails_the_check() {
     }
 }
 
+/// The review of #9: a step that names a test does not have to run it.
+#[test]
+fn a_ci_step_counts_only_where_it_runs_the_test() {
+    let s = Scratch::new("steps");
+    s.edit(
+        "facts/st2059-2.toml",
+        "test:the_example_test",
+        "ci-test:slow_one in The step",
+    );
+    let fails = |job: &str, step: &str| {
+        s.workflow(job, step);
+        s.job().files().err()
+    };
+    let cargo = "cargo test -p example --features hooks --test wire";
+    let line = |line: &str| format!("run: {line}");
+    let block = |lines: &str| format!("run: |\n  {}", lines.replace('\n', "\n  "));
+    for taken in [
+        RUNS.to_string(),
+        line(&format!(
+            "{cargo} -- --include-ignored --nocapture --test-threads=1 slow"
+        )),
+        line(&format!("{cargo} -- --ignored --exact slow_one")),
+        line("cargo test --release --locked --package=example -F hooks,more -- --ignored"),
+        line("cargo nextest run -p example --all-features --test wire --run-ignored all"),
+        block(&format!(
+            "ip link set lo up\n{cargo} \\\n  -- --ignored\necho done"
+        )),
+        format!("if: ${{{{ !cancelled() }}}}\ntimeout-minutes: 5\nenv:\n  A: \"1\"\n{RUNS}"),
+        format!("continue-on-error: false\nshell: bash\n{RUNS}"),
+    ] {
+        assert_eq!(fails("", &taken), None, "{taken}");
+    }
+    for refused in [
+        // The reviewer's.
+        format!("if: false\n{RUNS}"),
+        format!("{RUNS}\nif: false"),
+        format!("continue-on-error: true\n{RUNS}"),
+        line(&format!("{cargo} --no-run -- --ignored")),
+        line(&format!("echo {cargo} -- --ignored")),
+        line(&format!("{cargo} -- --ignored --exact slow")),
+        line("cargo test -p other --features never --test wire -- --ignored"),
+        // Others like them.
+        line("cargo test -p other --features hooks --test wire -- --ignored"),
+        line("cargo test -p example --features hooks,never --test wire -- --ignored"),
+        format!("\"if\": false\n{RUNS}"),
+        format!("if: ${{{{ github.event_name == 'never' }}}}\n{RUNS}"),
+        format!("continue-on-error: ${{{{ true }}}}\n{RUNS}"),
+        format!("shell: cat {{0}}\n{RUNS}"),
+        format!("working-directory: other\n{RUNS}"),
+        format!("run: >\n  {cargo}\n  -- --ignored"),
+        line("cargo test -p example --features never --test wire -- --ignored"),
+        line("cargo test -p example --test wire -- --ignored"),
+        line("cargo test --features hooks --test wire -- --ignored"),
+        line("cargo test -p example --features hooks --test other -- --ignored"),
+        line("cargo test -p example --features hooks --lib -- --ignored"),
+        line("cargo check -p example --features hooks --test wire -- --ignored"),
+        line("cargo nextest run -p example --features hooks --test wire"),
+        line("cargo nextest list -p example --features hooks --test wire --run-ignored all"),
+        line(&format!("{cargo} -- --nocapture")),
+        line(&format!("{cargo} -- --ignored --list")),
+        line(&format!("{cargo} -- --ignored --skip slow")),
+        line(&format!("{cargo} -- --ignored fast")),
+        line(&format!("{cargo} fast -- --ignored")),
+        line(&format!("{cargo} --config x -- --ignored")),
+        line(&format!("{cargo} -- --ignored || true")),
+        line(&format!("false && {cargo} -- --ignored")),
+        line(&format!("# {cargo} -- --ignored")),
+        block(&format!("if false; then\n  {cargo} -- --ignored\nfi")),
+        block(&format!("exit 0\n{cargo} -- --ignored")),
+        block(&format!("set +e\n{cargo} -- --ignored\ntrue")),
+        block(&format!("cat <<END\n{cargo} -- --ignored\nEND")),
+        block(&format!("run_it() {{\n{cargo} -- --ignored\n}}")),
+        block(&format!("cargo() {{ :; }}\n{cargo} -- --ignored")),
+        block(&format!("alias cargo=true\n{cargo} -- --ignored")),
+    ] {
+        assert!(fails("", &refused).is_some(), "taken:\n{refused}");
+    }
+    for job in ["    if: false\n", "    continue-on-error: true\n"] {
+        assert!(fails(job, RUNS).is_some(), "taken: {job}");
+    }
+    // The same for a step that is no Rust test.
+    s.edit(
+        "facts/st2059-2.toml",
+        "ci-test:slow_one in The step",
+        "ci:The step",
+    );
+    assert_eq!(fails("", "run: ./check.sh"), None);
+    for refused in [
+        "if: false\nrun: ./check.sh",
+        "continue-on-error: true\nrun: ./check.sh",
+    ] {
+        assert!(fails("", refused).is_some(), "{refused}");
+    }
+    assert!(fails("    if: false\n", "run: ./check.sh").is_some());
+}
+
 /// The registry's own word is not evidence: with no facts there is no
 /// claim, for any product and any standard.
 #[test]
@@ -223,10 +331,8 @@ fn no_facts_no_claim() {
     }
     let (facts, problems) = aes67(Product::Control, "");
     assert!(problems[0].contains("nothing to claim"), "{problems:?}");
-    assert_ne!(
-        Claim::of(&facts, Product::Control, Mode::Delivered),
-        Claim::Conforms
-    );
+    let claim = Claim::of(&facts, Product::Control, Mode::Delivered);
+    assert!(!matches!(claim, Claim::Conforms { .. }));
 }
 
 /// A product that does not read the setting says nothing about strict.
@@ -257,11 +363,64 @@ fn whole_form(change: impl Fn(&str, Level) -> Option<String>) -> String {
         .collect()
 }
 
-fn yes(_: &str, level: Level) -> Option<String> {
+/// A yes on a test of the statement's own.
+fn yes(id: &str, level: Level) -> Option<String> {
+    on(
+        id,
+        level,
+        &format!("test:t{}", id.replace(['.', '-', ',', ' '], "_")),
+    )
+}
+
+fn on(_: &str, level: Level, evidence: &str) -> Option<String> {
     Some(match level {
         Level::Information => "value = \"v\"".into(),
-        _ => "answer = \"yes\"\nevidence = [\"test:t\"]".into(),
+        _ => format!("answer = \"yes\"\nevidence = [\"{evidence}\"]"),
     })
+}
+
+/// The review of #9: 163 answers on one CI step, or on one heading of a
+/// record, got "conforms".
+#[test]
+fn one_piece_of_evidence_does_not_carry_the_whole_form() {
+    let claim = |evidence: &dyn Fn(&str) -> String| {
+        let body = whole_form(|id, level| on(id, level, &evidence(id)));
+        Claim::of(
+            &aes67(Product::Control, &body).0,
+            Product::Control,
+            Mode::Delivered,
+        )
+    };
+    for one in [
+        "ci:Any step",
+        "ci-test:t in Any step",
+        "test:t",
+        "base:anyway-dns t",
+        // A record is one piece whatever is said of it.
+        "hardware:runs.md#bench ID",
+    ] {
+        let claim = claim(&|id| one.replace("ID", id));
+        assert!(
+            matches!(claim, Claim::Implements { open: 20.., .. }),
+            "{one}: {claim:?}"
+        );
+    }
+    // A document shows a requirement on documents (7.2.0-5) and no other.
+    let claim = claim(&|id| format!("doc:docs/{id}.md"));
+    let shalls = form(Standard::Aes67)
+        .unwrap()
+        .iter()
+        .filter(|(_, l, _)| *l == Level::Shall);
+    // Annex A binds here too: there is no [[section]] that depends.
+    let open = shalls.count() - 1;
+    assert_eq!(
+        claim,
+        Claim::Implements {
+            departures: 0,
+            open,
+            unanswered: Some(0)
+        }
+    );
 }
 
 /// "Conforms" needs no departure, residual or shortfall, every statement
@@ -278,7 +437,17 @@ fn conforms_only_when_nothing_is_left() {
         )
     };
     let (whole, problems) = claim(&whole_form(yes));
-    assert_eq!((whole, problems), (Claim::Conforms, vec![]));
+    assert_eq!(problems, Vec::<String>::new());
+    let pieces = form(Standard::Aes67)
+        .unwrap()
+        .iter()
+        .filter(|(_, l, _)| *l != Level::Information);
+    assert_eq!(
+        whole,
+        Claim::Conforms {
+            evidence: pieces.count()
+        }
+    );
     // Each statement of the form left out, by itself.
     for (left_out, ..) in form(Standard::Aes67).unwrap() {
         let (claim, _) = claim(&whole_form(
@@ -336,7 +505,7 @@ fn a_few_lines_of_facts_never_conform() {
             for body in [body, &whole_form(yes)] {
                 let (facts, _) = of(s.key(), p, body);
                 for mode in [Mode::Delivered, Mode::Strict] {
-                    let conforms = Claim::of(&facts, p, mode) == Claim::Conforms;
+                    let conforms = matches!(Claim::of(&facts, p, mode), Claim::Conforms { .. });
                     // The whole form for AES67, by the two products that
                     // have no row against it or PTP.
                     let may = s == Standard::Aes67 && p == Product::Control && body.len() > 1_000;
