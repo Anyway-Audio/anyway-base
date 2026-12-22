@@ -39,8 +39,10 @@ fn strict_turns_off_what_has_a_switch_and_lists_the_rest() {
     let r = resolve(&setting("strict"), Product::Stream, DepartureSet::EMPTY).unwrap();
     assert!(r.active().is_empty(), "active: {}", r.active());
     // Owner, Q2: strict starts, and lists what it cannot turn off.
-    assert!(r.residual().contains(id("ptp.serve-hold")));
+    assert!(r.residual().contains(id("sap.ttl")));
     assert!(r.residual().contains(id("ptp.manufacturer-identity")));
+    // The standard election has a switch now (phase 2): off, not residual.
+    assert!(!r.is_on(id("ptp.serve-hold")));
     assert!(r.residual().contains(id("ptp.port-states")));
     assert!(
         !r.residual().contains(id("aes67.priority1")),
@@ -76,7 +78,7 @@ fn a_standard_override_beats_the_global() {
         r.effective(Standard::Ptp).origin,
         Origin::Referenced(Standard::Aes67)
     );
-    assert!(r.residual().contains(id("ptp.serve-hold")));
+    assert!(!r.is_on(id("ptp.serve-hold")));
     // SAP is not profiled by AES67 here: still today's.
     assert!(r.active().contains(id("sap.interval")));
 }
@@ -305,6 +307,23 @@ fn the_command_line_pins_the_setting() {
     f.apply(Source::Runtime, &Spec::parse("anyway").unwrap())
         .unwrap();
     assert_eq!(f.global(), (Level::Anyway, Source::Runtime));
+}
+
+#[test]
+fn retired_rows_are_never_on() {
+    for text in ["anyway", "strict", "strict,ptp.clock-identity=on"] {
+        for p in Product::ALL {
+            let Ok(r) = resolve(&setting(text), p, DepartureSet::EMPTY) else {
+                continue;
+            };
+            for name in ["ptp.clock-identity", "aes67.master-ranges"] {
+                assert!(!r.is_on(id(name)), "{text}: {name} on {p}");
+            }
+        }
+    }
+    // Still parseable, and listed for a warning.
+    let spec = Spec::parse("strict,ptp.clock-identity=on").unwrap();
+    assert_eq!(spec.retired(), flags(&["ptp.clock-identity"]));
 }
 
 #[test]

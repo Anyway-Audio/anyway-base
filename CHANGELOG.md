@@ -17,6 +17,10 @@ To be released as `0.1.0-beta.8`, the first release from this repository.
 - New crate `anyway-conformance` (settling): the conformance switch
   every Anyway product reads its setting with. Written in Anyway
   Stream's pull request 157 and brought here before it merged there.
+- `anyway-conformance`, for Stream's phase 2: rows retired once Stream
+  carries them out (`ptp.clock-identity`, `aes67.master-ranges`,
+  `ptp.profile-identifier`) are never on and the resolver skips them;
+  the election rows name `--conformance` as their switch.
 - The three crates are released from this repository
   (https://github.com/Anyway-Audio/anyway-base), with one version for all
   of them. Their names, their APIs and their features are as they were.

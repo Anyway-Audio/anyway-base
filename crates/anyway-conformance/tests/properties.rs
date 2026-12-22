@@ -97,11 +97,7 @@ fn ids(names: &[&str]) -> DepartureSet {
 fn residual_snapshot(p: Product) -> DepartureSet {
     match p {
         Product::Stream => ids(&[
-            "ptp.follow-then-take-over",
-            "ptp.serve-hold",
-            "ptp.two-worse-announces",
             "ptp.manufacturer-identity",
-            "ptp.profile-identifier",
             "aes67.domain-mismatch",
             "aes67.rtcp",
             "aes67.unicast-keepalive",
@@ -110,7 +106,6 @@ fn residual_snapshot(p: Product) -> DepartureSet {
             "sap.hold-cap",
             "sap.ttl",
             "mdns.conflict-hold",
-            "aes67.master-ranges",
             "ptp.port-states",
             "ptp.time-source",
             "aes67.gmid-eui64",
@@ -128,13 +123,10 @@ fn residual_snapshot(p: Product) -> DepartureSet {
             "aes70.no-listener",
             "aes70.client-version",
         ]),
-        // Route runs Stream's PTP service (review finding 7).
+        // Route runs Stream's PTP service (review finding 7); the
+        // election has its switch in that service since phase 2.
         Product::Route => ids(&[
-            "ptp.follow-then-take-over",
-            "ptp.serve-hold",
-            "ptp.two-worse-announces",
             "ptp.manufacturer-identity",
-            "ptp.profile-identifier",
             "st2110-10.ipv4-only",
             "mdns.conflict-hold",
             "nmos.bcp-003-01",
@@ -184,7 +176,8 @@ fn strict_with_no_overrides_leaves_only_the_residuals() {
 /// tables (2.2, the Product column), not recomputed from the registry by
 /// the resolver's own rule: a wrong kind or product on a row shows here.
 fn today_snapshot(p: Product) -> DepartureSet {
-    const PTP_STREAM: [&str; 11] = [
+    // ptp.clock-identity and ptp.profile-identifier retired in phase 2.
+    const PTP_STREAM: [&str; 9] = [
         "aes67.priority1",
         "aes67.announce-interval",
         "aes67.announce-timeout",
@@ -192,9 +185,7 @@ fn today_snapshot(p: Product) -> DepartureSet {
         "ptp.follow-then-take-over",
         "ptp.serve-hold",
         "ptp.two-worse-announces",
-        "ptp.clock-identity",
         "ptp.manufacturer-identity",
-        "ptp.profile-identifier",
         "aes67.sync-fallback",
     ];
     let mut names: Vec<&str> = Vec::new();
@@ -217,7 +208,6 @@ fn today_snapshot(p: Product) -> DepartureSet {
             "aes67.priority1",
             "aes67.announce-interval",
             "aes67.delay-req-interval",
-            "ptp.clock-identity",
             "st2110-10.ipv4-only",
             "st2059-2.sm-tlv-off",
             "ptp.management-filtered",
@@ -316,7 +306,7 @@ fn a_departure_override_beats_every_level() {
             let Some(on) = spec.departure(i) else {
                 continue;
             };
-            if !d.applies_to(p) {
+            if !d.applies_to(p) || d.status != anyway_conformance::Status::Live {
                 assert!(!r.is_on(i));
                 continue;
             }

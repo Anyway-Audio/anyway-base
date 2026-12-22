@@ -26,7 +26,7 @@
 //! let setting = Setting::from_spec(Source::CommandLine, &spec);
 //! let resolved = resolve(&setting, Product::Stream, DepartureSet::EMPTY).unwrap();
 //! assert!(resolved.active().contains(id("ptp.serve-hold")));
-//! assert!(resolved.residual().contains(id("ptp.two-worse-announces")));
+//! assert!(resolved.residual().contains(id("sap.ttl")));
 //! ```
 //!
 //! No I/O, no allocation, no dependencies; `no_std`. Phase 1 of the

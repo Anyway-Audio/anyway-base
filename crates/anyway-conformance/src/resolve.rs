@@ -6,7 +6,7 @@
 use core::fmt;
 
 use crate::ptp::{self, Instance, PtpParameters, PtpRefusal};
-use crate::registry::{DEPARTURE_COUNT, DepartureSet, Id, Kind};
+use crate::registry::{DEPARTURE_COUNT, DepartureSet, Id, Kind, Status};
 use crate::setting::{Setting, Source};
 use crate::spec::Spec;
 use crate::standard::{Level, Product, STANDARD_COUNT, Standard};
@@ -261,7 +261,8 @@ pub fn resolve(
     let mut flagged = DepartureSet::EMPTY;
     for id in Id::all() {
         let d = id.departure();
-        if !d.applies_to(product) {
+        // A retired row is never in force (its ID still parses).
+        if !d.applies_to(product) || d.status != Status::Live {
             continue;
         }
         let over = spec.departure(id);

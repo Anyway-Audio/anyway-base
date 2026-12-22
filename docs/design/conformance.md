@@ -743,3 +743,46 @@ Unchanged, by design, for the owner to know: `--conformance strict` on the comma
 file's `id=on` or `std=anyway` in force (the status line shows it); global `strict` on the phone
 is refused (3.6); Route's private page is off under strict, which assumes Route can close it
 (not checked here).
+
+## 10. Phase 2: Stream (2026-12-22)
+
+What landed in Anyway Stream, and where it differs from the plan above.
+
+- `--conformance <SPEC>` on every command (Stream's `tools/anyway-cli/src/conformance.rs`):
+  resolved once for Stream, the flags given counted as departures, a
+  refusal said in the crate's words with exit status 2. `--aes67-defaults`
+  is an alias at the old-flags source (3.2) and warns. A status line
+  (3.4) is said at start when a setting is given.
+- What strict asks of Stream: `Election::STANDARD` in `PtpConfig` (the
+  three election rows, each its own switch); `PtpProfile::Aes67Defaults`
+  for the four Annex A rows, which must be all on or all off in this
+  version (a mix is refused, not run half-way); `send` says TSMODE and
+  TSDELAY, except with `--card`, whose delay is not known, where the row
+  stays on and a line says so; `receive --sync-failure` defaults to
+  `report`.
+- Retired: `ptp.clock-identity` (the local plan, 2.3, in every mode;
+  **Breaking**), `aes67.master-ranges` (the interval flags under the AES67
+  profiles, within A.2.2: announce 0 to 4, sync -4 to 1, delay request
+  -3 to 5 and the Sync interval's to 5 more, timeout 2 to 10), and
+  `ptp.profile-identifier` (1588-2019 I.3.1 and I.4.1 identifiers in
+  PTP 2.1, J.3.1 and J.4.1's in 2.0).
+- The identity's key: a 16-octet secret per account, made once, kept
+  owner-only in the state directory (`clock-identity.key`). The built-in
+  public key only where no file can be kept. The secret's file going
+  changes the identity.
+- Found in review of the stream, applied in every mode, not departures:
+  the own-versus-foreign comparison is 1588-2019 9.3.4 in full (the same
+  grandmaster branch, stepsRemoved and port identities); TAI − UTC comes
+  from the kernel or a leap-seconds.list in date, or the leader, and is
+  announced valid only then; a twin makes a clock with a made identity
+  take a new random one, rate-limited by `DuplicateBackoff` (the #157
+  rule), and the limit left by forged Announces under this clock's
+  identity is in docs/robustness.md.
+- Wire checks (6.2): Stream's `crates/anyway-stream/tests/conformance_wire.rs`, on
+  loopback in a network namespace, domain 110: a strict clock's
+  Announces (interval, priority1, currentUtcOffsetValid) against the same
+  clock in Anyway's mode, and the election (takeover, no serve hold)
+  against Anyway's.
+- Not done in phase 2: Route and Clock adopting the setting (their
+  repositories), the status line in `anyway doctor`, the file source
+  (`Source::File`) for Stream.

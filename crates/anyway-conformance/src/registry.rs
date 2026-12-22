@@ -383,6 +383,15 @@ const fn noted(mut row: Departure, note: &'static str) -> Departure {
     row
 }
 
+/// The release that retires rows in phase 2: the next Anyway Stream
+/// release after 0.1.0-beta.7.
+const PHASE_2: &str = "0.1.0-beta.8";
+
+const fn retired(mut row: Departure) -> Departure {
+    row.status = Status::Retired { release: PHASE_2 };
+    row
+}
+
 const fn strict_ok(mut row: Departure) -> Departure {
     row.strict_ok = true;
     row
@@ -410,7 +419,7 @@ pub const DEPARTURES: &[Departure] = &[
         "priority1 250: Stream when serving by quality; Clock with an XO",
         "priority1 128",
         "A computer or an XO gives way to a better grandmaster without set-up",
-        Some("--aes67-defaults, --priority1; Clock: priority1 ="),
+        Some("--conformance, --priority1; Clock: priority1 ="),
     ),
     d(
         "aes67.announce-interval",
@@ -421,7 +430,9 @@ pub const DEPARTURES: &[Departure] = &[
         "logAnnounceInterval 0 (1/s)",
         "logAnnounceInterval 1",
         "A faster change-over when a master goes",
-        Some("--aes67-defaults; Clock: timing = \"aes67\""),
+        Some(
+            "--conformance (with aes67.announce-timeout and ptp.foreign-window-floor); Clock: timing = \"aes67\"",
+        ),
     ),
     d(
         "aes67.delay-req-interval",
@@ -443,7 +454,7 @@ pub const DEPARTURES: &[Departure] = &[
         "announceReceiptTimeout 4, with a 6 s floor",
         "announceReceiptTimeout 3",
         "No false loss on lossy links",
-        Some("--aes67-defaults"),
+        Some("--conformance (with aes67.announce-interval and ptp.foreign-window-floor)"),
     ),
     d(
         "ptp.foreign-window-floor",
@@ -454,7 +465,7 @@ pub const DEPARTURES: &[Departure] = &[
         "a 4 s floor on the foreign-master window",
         "four announce intervals",
         "Slow masters qualify the same way as fast ones",
-        Some("--aes67-defaults"),
+        Some("--conformance (with aes67.announce-interval and aes67.announce-timeout)"),
     ),
     d(
         "ptp.follow-then-take-over",
@@ -465,7 +476,7 @@ pub const DEPARTURES: &[Departure] = &[
         "a better clock follows the current master, then takes over",
         "the state decision applies at once",
         "No time step when a clock joins",
-        None,
+        Some("--conformance: the standard election (these three switch together)"),
     ),
     d(
         "ptp.serve-hold",
@@ -477,7 +488,7 @@ pub const DEPARTURES: &[Departure] = &[
          (each at most 16 s; 6 s at least; 48 s while fewer than two are known) before serving",
         "serves when the receipt timeout expires",
         "No two masters when a lost master comes back",
-        None,
+        Some("--conformance: the standard election (these three switch together)"),
     ),
     d(
         "ptp.two-worse-announces",
@@ -488,9 +499,9 @@ pub const DEPARTURES: &[Departure] = &[
         "takes over at the second worse Announce",
         "takes over at the first",
         "One bad Announce cannot move the network (ER 1009 5.11)",
-        None,
+        Some("--conformance: the standard election (these three switch together)"),
     ),
-    noted(
+    retired(noted(
         d(
             "ptp.clock-identity",
             "S9, K6",
@@ -506,9 +517,9 @@ pub const DEPARTURES: &[Departure] = &[
             "The old form; the local-plan identity (the identity module) replaces it",
             Some("--clock-id"),
         ),
-        "Retires once the identity module is wired in (phase 2); owner, 2026-12-22 (Q4): \
-         the local-plan identity applies in every mode from the next release",
-    ),
+        "Retired in phase 2: the local-plan identity applies in every mode (owner, \
+         2026-12-22, Q4)",
+    )),
     d(
         "ptp.manufacturer-identity",
         "S11",
@@ -520,7 +531,8 @@ pub const DEPARTURES: &[Departure] = &[
         "None is owned, and an Administrator CID is not owned (IEEE 802-2024 8.4.4.1)",
         None,
     ),
-    d(
+    // Retired in phase 2: the 2019 identifiers in PTP 2.1, 2008's in 2.0.
+    retired(d(
         "ptp.profile-identifier",
         "S11a",
         Kind::D,
@@ -534,7 +546,7 @@ pub const DEPARTURES: &[Departure] = &[
         "the 1588-2019 identifiers of I.3.1 and I.4.1",
         "Not changed yet: fixed with the identifiers in phase 2",
         None,
-    ),
+    )),
     d(
         "aes67.sync-fallback",
         "S13",
@@ -906,8 +918,8 @@ pub const DEPARTURES: &[Departure] = &[
          the row is against the 2018 edition only",
         None,
     ),
-    // --- Shortfalls (G): 11 ---
-    d(
+    // --- Shortfalls (G): 11, of which one is retired ---
+    retired(d(
         "aes67.master-ranges",
         "S8",
         Kind::G,
@@ -915,9 +927,9 @@ pub const DEPARTURES: &[Departure] = &[
         &[cl(St::Aes67, AES67, "A.2.2", Shall)],
         "interval ranges are fixed when serving under the AES67 profiles",
         "the configurable ranges",
-        "Not built",
+        "Built in phase 2: the --ptp-*-interval flags take the A.2.2 ranges",
         None,
-    ),
+    )),
     d(
         "ptp.port-states",
         "A2",

@@ -15,13 +15,16 @@ fn count(kind: Kind) -> usize {
 #[test]
 fn the_counts_of_the_design() {
     // 35 departures against the current editions: 24 D, 9 O and 2 X.
-    assert_eq!(count(Kind::D), 24);
+    // ptp.clock-identity (Q4) and ptp.profile-identifier retired in phase
+    // 2, which leaves 22 D live.
+    assert_eq!(count(Kind::D), 22);
     assert_eq!(count(Kind::O), 9);
     assert_eq!(count(Kind::X), 2);
     // 5 older-edition rows and 11 shortfalls (the control network row
     // moved to AES70-2018 after the #157 review).
     assert_eq!(count(Kind::E), 5);
-    assert_eq!(count(Kind::G), 11);
+    // aes67.master-ranges retired in phase 2: the ranges are settable.
+    assert_eq!(count(Kind::G), 10);
 }
 
 #[test]
@@ -112,6 +115,18 @@ fn the_owner_answers_are_recorded() {
 }
 
 #[test]
-fn no_row_is_retired_yet() {
-    assert!(DEPARTURES.iter().all(|d| d.status == Status::Live));
+fn the_retired_rows() {
+    let retired: Vec<&str> = DEPARTURES
+        .iter()
+        .filter(|d| matches!(d.status, Status::Retired { .. }))
+        .map(|d| d.id)
+        .collect();
+    assert_eq!(
+        retired,
+        [
+            "ptp.clock-identity",
+            "ptp.profile-identifier",
+            "aes67.master-ranges"
+        ]
+    );
 }
