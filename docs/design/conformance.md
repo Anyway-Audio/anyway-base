@@ -234,14 +234,14 @@ Numbers in the "Was" column are the scorecard's 3.2 row labels.
 | `ptp.manufacturer-identity` | S11 | Stream, Route | 1588-2019 8.2.5.2 | 00-00-00 | An OUI or CID that the manufacturer owns | None is owned. An Administrator CID is not owned (802-2024 8.4.4.1) | none (stays residual) |
 | `ptp.profile-identifier` | S11a | Stream, Route | 1588-2019 I.3.1, I.4.1 | Reports the 2008 default profiles' identifiers (J.3.1, J.4.1) in CLOCK_DESCRIPTION | The 2019 identifiers | Not changed yet; the fix is phase 2 (added after the #157 review) | none |
 | `aes67.sync-fallback` | S13 | Stream, Route | AES67-2023 4.0 | Falls back to stream timing after 15 s without a lock | Time from PTP | Keeps playing | `--sync-failure` |
-| `aes67.domain-mismatch` | S14 | Stream | AES67-2023 8.2 (row 8.2-4, should) | Joins the stream's domain | Does not connect | Works with no set-up | none |
-| `aes67.rtcp` | S17 | Stream | AES67-2023 6.3 (6.3-11/12, should) | No RTCP | RTCP per RFC 3550 clause 6 | Not built | none |
+| `aes67.domain-mismatch` | S14 | Stream, Route | AES67-2023 8.2 (row 8.2-4, should) | Joins the stream's domain | Does not connect | Works with no set-up | none |
+| `aes67.rtcp` | S17 | Stream, Route | AES67-2023 6.3 (6.3-11/12, should) | No RTCP | RTCP per RFC 3550 clause 6 | Not built | none |
 | `aes67.unicast-keepalive` | S17 | Stream | AES67-2023 6.3 (6.3-13, should) | Sends on to a receiver that has gone | Stops within 60 s | Not built | none |
-| `st2110-10.tsmode` | S16 | Stream | ST 2110-10 8.7 (should) | Not written | Written | Older readers | `--timestamp-mode` |
+| `st2110-10.tsmode` | S16 | Stream, Route | ST 2110-10 8.7 (should) | Not written | Written | Older readers | `--timestamp-mode` |
 | `st2110-10.ipv4-only` | S19 | all | ST 2110-10 6.1 (should) | IPv4 only | IPv6 too | Not built | none |
-| `sap.interval` | S15 | Stream | RFC 2974 3.1 (SHOULD) | 1, 2, 4, 8, 16 s, then every 30 s | From the bandwidth, at least 300 s | As AES67 devices do | none |
-| `sap.hold-cap` | S15 | Stream | RFC 2974 3.2 | At most one hour | Ten intervals or one hour, whichever is greater | Sessions that have gone drop off | none |
-| `sap.ttl` | S15 | Stream | RFC 2974 (TTL rule; clause to confirm when the entry is written) | The stream's TTL | 255 | The SAP scope matches the stream's | none |
+| `sap.interval` | S15 | Stream, Route | RFC 2974 3.1 (SHOULD) | 1, 2, 4, 8, 16 s, then every 30 s | From the bandwidth, at least 300 s | As AES67 devices do | none |
+| `sap.hold-cap` | S15 | Stream, Route | RFC 2974 3.2 | At most one hour | Ten intervals or one hour, whichever is greater | Sessions that have gone drop off | none |
+| `sap.ttl` | S15 | Stream, Route | RFC 2974 (TTL rule; clause to confirm when the entry is written) | The stream's TTL | 255 | The SAP scope matches the stream's | none |
 | `mdns.conflict-hold` | S18 | Stream, Control, Route | RFC 6762 9 | Keeps the held name while it checks a conflict | As clause 9 says | No rename on a glitch | none |
 | `st2059-2.sm-tlv-off` | K3 | Clock | ST 2059-2:2021 6.12 (shall) | Off | Sent | linuxptp followers answer each one with a multicast error | `[st2059] sm_tlv` |
 | `ptp.management-filtered` | K5 | Clock | AES67-2023 A.2.3 | The firewall drops PTP management except from `PTP_MANAGERS` | Reachable | ER 1009 hardening | the list |
@@ -253,7 +253,7 @@ Numbers in the "Was" column are the scorecard's 3.2 row labels.
 |---|---|---|---|---|---|
 | `ptp.management-off` | S20 | Stream | AES67-2023 A.2.3; ST 2059-2 6.3 | No management answers | `--ptp-management off` |
 | `ptp.step-guard` | S21, R7 | Stream, Route | 1588-2019, following the master (clause to confirm); the reason is ER 1009 | Refuses a time step larger than the limit | `--ptp-max-step` |
-| `ptp.leader-allow-list` | S21 | Stream | 1588-2019 9.3 (BMCA input); 17.5 | Follows only listed grandmasters. Not `strict_ok` (revised after the #157 review): the standard's option, the acceptable master table of 17.5, filters by the sending port, not by grandmaster identity, so the list is refused under strict | allow-list flag |
+| `ptp.leader-allow-list` | S21 | Stream, Route | 1588-2019 9.3 (BMCA input); 17.5 | Follows only listed grandmasters. Not `strict_ok` (revised after the #157 review): the standard's option, the acceptable master table of 17.5, filters by the sending port, not by grandmaster identity, so the list is refused under strict | allow-list flag |
 | `st2110-10.no-traceable` | S22 | Stream | ST 2110-10 8.2 | No traceable line | `--name-grandmaster` |
 | `aes67.delay-mechanism-p2p` | S24 | Stream | AES67-2023 A.2.3 (E2E is the default) | P2P under the media profile. Whether A.2.3 allows it as an option: re-read when the entry is written | `--ptp-delay-mechanism p2p` |
 | `aes70.lock-silence-off` | C5 | Control | AES70-1-2024 26, rule 9 | Never releases a silent controller's locks | `Limits::lock_silence_ms = None` |
@@ -284,8 +284,8 @@ are built.
 | ID | Product | Standard, clause or audit row | What is missing |
 |---|---|---|---|
 | `aes67.master-ranges` | Stream, Route | AES67-2023 A.2.2 ranges (S8) | Interval ranges are fixed when serving under the AES67 profiles |
-| `ptp.port-states` | Stream | 1588-2019, audit row A2 | PRE_MASTER, UNCALIBRATED, PASSIVE |
-| `ptp.time-source` | Stream | 1588-2019, audit rows A27, A29 | timeSource fixed at 0xA0; currentUtcOffsetValid taken from the NTP-kept clock |
+| `ptp.port-states` | Stream, Route | 1588-2019, audit row A2 | PRE_MASTER, UNCALIBRATED, PASSIVE |
+| `ptp.time-source` | Stream, Route | 1588-2019, audit rows A27, A29 | timeSource fixed at 0xA0; currentUtcOffsetValid taken from the NTP-kept clock |
 | `aes67.p2p-profile` | Clock | AES67-2023 4.0 (default profile I.4) | ptp4l is rendered E2E only (K4) |
 | `aes67.gmid-eui64` | Stream, Clock, Route | AES67-2023 3.19, 3.20 (definitions) | After 2.3 the grandmaster ID is an ELI-based identity, not an EUI-64. Declared: 4.0 lets the 1588-2019 basis stand |
 | `aes70.exception-events` | Control | AES70-3-2024, rows R26, M27 | No exception notification |

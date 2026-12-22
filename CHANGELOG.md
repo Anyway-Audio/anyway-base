@@ -21,6 +21,9 @@ repository and are in
   Route and Clock until they do the same (`Departure::retired`,
   `status(product)`, `is_live(product)`); each election row names
   `--conformance` as its own switch.
+- `anyway-conformance`: nine rows of Stream's library are Route's too
+  (PTP states, time source and allow-list, the PTP domain, RTCP, TSMODE,
+  SAP), so a statement for Route no longer leaves them out.
 - `anyway-conformance`: a row a product has on by default with nothing to
   turn it off is residual under strict (Route's private listener); the
   built-in default cannot be replaced (`SettingRefused`, which was
