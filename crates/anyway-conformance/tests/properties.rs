@@ -208,6 +208,7 @@ fn today_snapshot(p: Product) -> DepartureSet {
             names.extend([
                 "aes67.domain-mismatch",
                 "aes67.rtcp",
+                "aes67.late-burst",
                 "aes67.unicast-keepalive",
                 "st2110-10.tsmode",
                 "st2110-10.ipv4-only",
@@ -241,6 +242,7 @@ fn today_snapshot(p: Product) -> DepartureSet {
                 "mdns.conflict-hold",
                 "aes70.lock-managers",
                 "aes67.domain-mismatch",
+                "aes67.late-burst",
                 "aes67.rtcp",
                 "st2110-10.tsmode",
                 "sap.interval",

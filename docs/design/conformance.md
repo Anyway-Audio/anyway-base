@@ -218,7 +218,7 @@ The registry is a static table in `anyway-conformance`. Its source is one data f
 
 Numbers in the "Was" column are the scorecard's 3.2 row labels.
 
-**On by default (D): 24**
+**On by default (D): 25**
 
 | ID | Was | Product | Standard, clause | Ours | Standard's | Why | Switch today |
 |---|---|---|---|---|---|---|---|
@@ -237,6 +237,7 @@ Numbers in the "Was" column are the scorecard's 3.2 row labels.
 | `aes67.domain-mismatch` | S14 | Stream, Route | AES67-2023 8.2 (row 8.2-4, should) | Joins the stream's domain | Does not connect | Works with no set-up | none |
 | `aes67.rtcp` | S17 | Stream, Route | AES67-2023 6.3 (6.3-11/12, should) | No RTCP | RTCP per RFC 3550 clause 6 | Not built | none |
 | `aes67.unicast-keepalive` | S17 | Stream | AES67-2023 6.3 (6.3-13, should) | Sends on to a receiver that has gone | Stops within 60 s | Not built | none |
+| `aes67.late-burst` | S29 | Stream, Route | AES67-2023 7.5 (7.5-5, shall) | A sender woken late sends every packet that is due, up to 100 ms late (then it skips) | Never later than 17 packet times, or 17 ms if less: later ones are skipped | A receiver whose buffer is deep enough loses nothing; a skip is a gap for every receiver. Under the clause's limit an ordinary computer would skip often | `--conformance` (in Stream from its next release after this row) |
 | `st2110-10.tsmode` | S16 | Stream, Route | ST 2110-10 8.7 (should) | Not written | Written | Older readers | `--timestamp-mode` |
 | `st2110-10.ipv4-only` | S19 | all | ST 2110-10 6.1 (should) | IPv4 only | IPv6 too | Not built | none |
 | `sap.interval` | S15 | Stream, Route | RFC 2974 3.1 (SHOULD) | 1, 2, 4, 8, 16 s, then every 30 s | From the bandwidth, at least 300 s | As AES67 devices do | none |
@@ -309,9 +310,9 @@ are built.
 Not departures at all: `--nmos-allow-origin`, `--send-on-wifi`, and anonymous AES70 access
 (a security posture, F4).
 
-**Count.** 35 departures against the current editions: 24 D, 9 O and 2 X. There are also 5
+**Count.** 36 departures against the current editions: 25 D, 9 O and 2 X. There are also 5
 older-edition rows and 11 shortfalls. Once 2.3 ships, `ptp.clock-identity` retires, which leaves
-33.
+34.
 
 ### 2.3 Identity under the IEEE 802 local address plan
 
@@ -490,6 +491,7 @@ The phone never runs PTP. It plays packet-timed (owner rule, 12-17).
 | `ptp.clock-identity` | The identity module in `anyway-conformance` (2.3). `ClockIdentity` in `anyway-stream-proto/src/ptp.rs` takes it in place of the MAC form (`ptp.rs:109`). Conflict re-slotting in the duplicate path (`main.rs:1585`). Clock renders `clockIdentity` into the ptp4l config |
 | `aes67.domain-mismatch` | Under strict, the receive session refuses a stream whose domain differs, and says why |
 | `aes67.sync-fallback` | Under strict, the default `--sync-failure` becomes `report` (`main.rs:1622`) |
+| `aes67.late-burst` | Under strict, the sender skips what is later than 7.5's limit, in place of 100 ms (`RESYNC_NS` in `send_session.rs`); the skip and its sequence numbers are the ones it has |
 | `st2110-10.tsmode` | Under strict, TSMODE and TSDELAY are written by default (`main.rs:646`). `--card` refuses them today, so that needs fixing too |
 | `sap.interval`, `sap.hold-cap`, `sap.ttl` | The SAP schedule and hold constants (#139) and the TTL become resolved values. Strict: RFC 2974 timing and TTL 255 |
 | `mdns.conflict-hold` | A switch on the responder's conflict path in `anyway-dns` |
@@ -1001,6 +1003,7 @@ refusal: strict is never dropped to make the engine start.
 | the four Annex A rows, the three election rows | `Runner::start_ptp` calls `config.set_conformance(&resolved)` after `ptp_config` |
 | `aes67.priority1` | An automatic clock is at **128**, not 250, in every place that says 250: `ENGINE_PRIORITY1` in `take_roles`, in `control/host.rs` (GetClock, SetClockSettings) and in `ClockPin::from_priority1`'s second argument. Make it `Core::automatic_priority1()`. Otherwise `take_roles` puts 250 back on a strict clock |
 | `aes67.sync-fallback` | Four places, below |
+| `aes67.late-burst` | `send_runner.rs` passes it to Stream on the `SendConfig` |
 | `aes67.no-ptp`, `ptp.step-guard`, `ptp.leader-allow-list` | Refused at the start or at the change (12.4) |
 | `aes70.lock-managers` | `FaceOptions::from(&resolved)` in `control/mod.rs`. Read when the face is built, so a change at run time holds from the next start, and the history line says so |
 | `aes70.private-listener` | Nothing: the page keeps 8080. Residual |

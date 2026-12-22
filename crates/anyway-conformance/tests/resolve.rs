@@ -457,6 +457,26 @@ fn the_built_in_default_cannot_be_replaced() {
     assert_eq!(s, Setting::new());
 }
 
+/// The burst after a late wake (AES67-2023 7.5): on by default where a
+/// product sends, off under strict, and its own switch.
+#[test]
+fn the_burst_after_a_late_wake_is_given_up_under_strict() {
+    let burst = id("aes67.late-burst");
+    let on = |spec: &str, product| {
+        let r = resolve(&setting(spec), product, DepartureSet::EMPTY).unwrap();
+        assert!(!r.residual().contains(burst), "{spec}: it has a switch");
+        r.is_on(burst)
+    };
+    for product in [Product::Stream, Product::Route] {
+        assert!(on("anyway", product));
+        assert!(!on("strict", product));
+        assert!(!on("anyway,aes67=strict", product));
+        assert!(on("strict,aes67.late-burst=on", product));
+        assert!(!on("anyway,aes67.late-burst=off", product));
+    }
+    assert!(!on("anyway", Product::Clock), "it sends no audio");
+}
+
 /// Review of #4, A3: each election row is its own switch, and its text
 /// says so.
 #[test]
