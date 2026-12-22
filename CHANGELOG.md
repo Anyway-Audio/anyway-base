@@ -12,6 +12,15 @@ repository and are in
 
 ## Unreleased
 
+- `anyway-link-core` (new, settling): the logic of audio links between two
+  sites, with no I/O: the address rule (private networks and VPNs only),
+  calling and answering, the messages (version 2), requests for lost
+  packets and the cap on copies, the delay that is measured and then held,
+  and the breaker for a line that carries too little. `no_std` with
+  `alloc`, no dependencies. Written in Anyway Stream (its pull request
+  166), which uses it for `anyway link`; never published from there. It
+  has been through a security review there.
+
 ## 0.1.0-beta.8
 
 The first release from this repository.

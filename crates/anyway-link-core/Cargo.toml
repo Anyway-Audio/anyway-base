@@ -7,13 +7,14 @@ version.workspace = true
 rust-version.workspace = true
 repository.workspace = true
 homepage.workspace = true
-keywords.workspace = true
-categories.workspace = true
+keywords = ["aes67", "audio", "aoip", "rtp", "vpn"]
+categories = ["multimedia::audio", "network-programming", "no-std"]
 readme = "README.md"
-# Never published from here: it moves to Anyway Base first, and
-# anyway-stream then takes it from there.
-publish = false
 
-# No dependencies: it is to move to the shared base repository, for every
-# Anyway product and for small devices (`no_std` with `alloc`).
+# How settled the API is (README.md, "Versions and stability"); read by
+# scripts/workspace-crates.py for the semver check and the release.
+[package.metadata.anyway]
+stability = "settling"
+
+# No dependencies, and no features: `no_std` with `alloc`, always.
 [dependencies]
