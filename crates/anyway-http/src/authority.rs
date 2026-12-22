@@ -19,6 +19,8 @@
 //! `.local` name, `localhost`, or a host the program listed. A public
 //! address literal is not served unless it is listed: the stricter of the
 //! two rules this crate was made from (the other served every literal).
+//! A `.local` name is the one case where the wider answer was kept; the
+//! reason is beside the rule, in [`host_allowed`].
 
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
@@ -45,6 +47,15 @@ pub fn host_allowed(text: &str, listed: &[String]) -> bool {
             let first = ip.segments()[0];
             *ip == Ipv6Addr::LOCALHOST || (first & 0xfe00) == 0xfc00 || (first & 0xffc0) == 0xfe80
         }
+        // A `.local` name is served without being listed. Of the two
+        // rules this one was made from, the stricter answer was kept
+        // wherever they differed, except here (the API listener refused
+        // such a name unless listed; decided 2026-12-22). The reason: a
+        // `.local` name is answered by multicast DNS on the link only
+        // (RFC 6762 section 3), so a page of another site cannot make
+        // one resolve to a device; whoever can is already on the link
+        // and needs no browser. And a device's own page is reached by
+        // its `.local` name, which the device may not know to list.
         Key::Name(name) => {
             name == "localhost"
                 || name
