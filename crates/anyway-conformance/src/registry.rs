@@ -426,11 +426,11 @@ const fn default_on(mut row: Departure, products: Products) -> Departure {
 /// How many rows the registry has.
 pub const DEPARTURE_COUNT: usize = DEPARTURES.len();
 
-/// The registry. Design 2.2: 34 D, 9 O and 2 X rows against the current
-/// editions (the 45 departures), 5 E rows, 18 G rows, and the S rows that
+/// The registry. Design 2.2: 35 D, 9 O and 2 X rows against the current
+/// editions (the 46 departures), 5 E rows, 18 G rows, and the S rows that
 /// have IDs.
 pub const DEPARTURES: &[Departure] = &[
-    // --- On by default (D): 34 ---
+    // --- On by default (D): 35 ---
     d(
         "aes67.priority1",
         "S1, K2",
@@ -853,6 +853,26 @@ pub const DEPARTURES: &[Departure] = &[
         "every Source and Flow is advertised",
         "The Senders are multicast RTP, and their Flows raw audio of a stated bit depth",
         None,
+    ),
+    noted(
+        d(
+            "nmos.cors-listed",
+            "(none)",
+            Kind::D,
+            ROUTE,
+            &[
+                row(St::Nmos, IS04, "APIs", "4-API-d", Shall),
+                row(St::Nmos, IS04, "APIs", "4-API-f", Shall),
+                row(St::Nmos, IS05, "APIs", "5-API-d", Shall),
+            ],
+            "a web page is answered, with CORS headers, only if its origin is listed; any other gets 403",
+            "every answer has CORS headers, for any page",
+            "With no authorization (IS-10), a page allowed in can change the node: with '*', any web \
+             page open in a browser that reaches the node may start, stop and re-route its streams",
+            Some("--nmos-allow-origin '*'"),
+        ),
+        "Route does not read the conformance setting yet. When it does, strict must not open the \
+         node to every page unasked: how it carries this row out is to be decided then",
     ),
     // --- Opt-in (O): 9 ---
     d(

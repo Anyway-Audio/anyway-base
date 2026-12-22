@@ -283,6 +283,7 @@ fn today_snapshot(p: Product) -> DepartureSet {
                 "aes70.private-listener",
                 "nmos.no-reapply",
                 "nmos.sends-left-out",
+                "nmos.cors-listed",
             ]);
         }
         Product::Phone => {
