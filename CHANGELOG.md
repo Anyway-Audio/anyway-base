@@ -45,10 +45,11 @@ repository and are in
 - **Breaking** (`anyway-ptp-servo`, settling): one of those additions
   is the variant `sim::Mode::Ntp`, on an enum that was exhaustive in
   0.1.0-beta.8. No Anyway product matches on it.
-- **Breaking** (`anyway-ptp-servo`, settling): `sim::Mode`, `sim::Pdv`
-  and `sim::Event` are `#[non_exhaustive]`: a `match` on any of them
-  outside the crate needs a `_` arm. Each of them is expected to grow,
-  and a new variant is then no break.
+- **Breaking** (`anyway-ptp-servo`, settling): `ServoKind`,
+  `ServoState`, `StampSource`, `replay::Program`, `sim::Mode`,
+  `sim::Pdv` and `sim::Event` are `#[non_exhaustive]`: a `match` on any
+  of them outside the crate needs a `_` arm. Each of them is expected to
+  grow, and a new variant is then no break.
 
 ### `anyway-conformance` (new)
 
@@ -98,7 +99,9 @@ repository and are in
   `OffsetSource`, `Action` and `Tuning` are `#[non_exhaustive]`; no type
   of `libc` is in the API. `publish = false` until its first publish.
 - `anyway-clock-discipline`: published from this release
-  (`publish = false` is gone).
+  (`publish = false` is gone). `make_servo_tuned` panics for a
+  `ServoKind` it does not know, now that the enum can grow, and never
+  makes another servo in its place.
 
 ## 0.1.0-beta.8
 
