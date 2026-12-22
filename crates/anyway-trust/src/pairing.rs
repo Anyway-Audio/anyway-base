@@ -19,7 +19,7 @@
 //! cannot search for a pair that agrees: each try is one draw in a million.
 //! The number of tries is held down by the limits of [`Approver`].
 
-use crate::book::{By, Peer, Role, Use};
+use crate::book::{By, Peer, Use};
 use crate::hash::{hash, mac, mac_ok};
 use crate::invite::{Address, Invite};
 use crate::key::Fingerprint;
@@ -468,11 +468,11 @@ pub struct Approval {
 
 impl Approval {
     /// The peer to keep: approved for what it asked for and nothing else,
-    /// so `role` counts for control only. `added` and `by`: as
+    /// so `terms` counts for control only. `added` and `by`: as
     /// [`Peer::added`] and [`Peer::added_by`].
-    pub fn peer(&self, role: Role, added: u64, by: By) -> Peer {
+    pub fn peer<T>(&self, terms: T, added: u64, by: By) -> Peer<T> {
         let r#use = match self.request.purpose {
-            Purpose::Control => Use::Control { role },
+            Purpose::Control => Use::Control(terms),
             Purpose::Link => Use::Link {},
         };
         Peer::new(

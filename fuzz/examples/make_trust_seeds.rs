@@ -6,9 +6,10 @@
 
 use anyway_trust::rand_core::{TryCryptoRng, TryRng};
 use anyway_trust::{
-    Address, Approver, By, Channel, Decision, DeviceKey, DeviceLock, Fingerprint, Mode, Outcome,
-    Peer, PeerBook, Purpose, Requester, Role, Rotation, Use,
+    Address, Approver, By, Channel, Decision, DeviceKey, Fingerprint, Outcome, Peer, PeerBook,
+    Purpose, Requester, Rotation, Use,
 };
+use serde_json::{json, Value};
 use std::fs;
 
 /// Fixed bytes: the seeds are the same at every run, and no secret.
@@ -89,10 +90,11 @@ fn main() {
         &[steps[0].encode(), steps[1].encode()].concat(),
     );
 
-    let mut book = PeerBook::new();
+    // A host's part as Anyway Control writes it.
+    let mut book: PeerBook<Value, Value> = PeerBook::new(json!({ "mode": "open" }));
     put("trust_book", "empty", book.to_json().as_bytes());
     let uses = [
-        Use::Control { role: Role::Admin },
+        Use::Control(json!({ "role": "admin" })),
         Use::Link {},
         Use::Device {},
     ];
@@ -107,14 +109,11 @@ fn main() {
     }
     book.rotate(&steps[1].new_key(), &both).unwrap();
     book.remove(&Fingerprint([1; 32]), 2).unwrap();
-    book.mode = Mode::Secure;
-    book.lock = Some(DeviceLock::new(
-        By::Peer {
-            name: "FOH".into(),
-            key: steps[1].new_key(),
-        },
-        3,
-    ));
+    let by = By::Peer {
+        name: "FOH".into(),
+        key: steps[1].new_key(),
+    };
+    book.settings = json!({ "mode": "secure", "lock": { "by": by, "at": 3 } });
     put("trust_book", "full", book.to_json().as_bytes());
     let newer = book.to_json().replace("\"admin\"", "\"steward\"");
     put("trust_book", "newer", newer.as_bytes());

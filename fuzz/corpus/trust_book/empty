@@ -1,5 +1,7 @@
 {
   "anyway_trust": 1,
-  "mode": "open",
+  "settings": {
+    "mode": "open"
+  },
   "peers": []
 }

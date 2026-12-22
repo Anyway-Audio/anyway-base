@@ -11,6 +11,8 @@ dependencies = [
  "anyway-stream-proto",
  "anyway-trust",
  "libfuzzer-sys",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

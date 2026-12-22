@@ -3,6 +3,10 @@
 
 //! The store of approved peers: what a device keeps between runs, and the
 //! file format it is kept in.
+//!
+//! What a controller may do, and what the host itself keeps beside its peers
+//! (a mode, a lock), are the host's to define: the store carries them as the
+//! types `T` and `S` of [`PeerBook`], and gives them no meaning.
 
 use crate::key::Fingerprint;
 use crate::rotation::{MAX_CHAIN, RotationError, links};
@@ -11,6 +15,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt;
 use core::net::IpAddr;
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::value::{RawValue, to_raw_value};
 
@@ -25,30 +30,26 @@ pub const MAX_BOOK_BYTES: usize = 256 * 1024;
 /// The file's version.
 const VERSION: u32 = 1;
 
-/// What an approved controller may do.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-#[non_exhaustive]
-pub enum Role {
-    /// Reads.
-    Viewer,
-    /// Reads and everyday changes.
-    Operator,
-    /// Everything, pairing others included.
-    Admin,
-}
+/// What a host puts in the store as [`PeerBook`]'s `T` or `S`: a struct with
+/// serde's traits. Give it `#[serde(deny_unknown_fields)]`, so that what an
+/// older program does not know is refused and not passed over.
+pub trait Part: Clone + PartialEq + fmt::Debug + Serialize + DeserializeOwned {}
+
+impl<P: Clone + PartialEq + fmt::Debug + Serialize + DeserializeOwned> Part for P {}
+
+/// The [`Part`] of a host that has nothing to say there.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Nothing {}
 
 /// What a peer is approved for. Never more than one thing: a link's peer
 /// has no say over the controls.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase", tag = "for", deny_unknown_fields)]
 #[non_exhaustive]
-pub enum Use {
-    /// It controls this device, with a role.
-    Control {
-        /// The role.
-        role: Role,
-    },
+pub enum Use<T> {
+    /// It controls this device, on the host's terms (a role, say).
+    Control(T),
     /// It is a device this controller controls.
     Device {},
     /// It is the other end of an audio link.
@@ -57,20 +58,6 @@ pub enum Use {
     /// gives nothing. Kept as it was written, for the newer one.
     #[serde(skip)]
     Unknown {},
-}
-
-/// Who may change a device.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-#[non_exhaustive]
-pub enum Mode {
-    /// Everyone who can reach it, as before secure control.
-    #[default]
-    Open,
-    /// Approved controllers by their role; everyone else reads.
-    Secure,
-    /// Approved controllers only; nobody else reads either.
-    SecureStrict,
 }
 
 /// Who made a change: to show and to log, never to decide by. A peer's name
@@ -141,9 +128,9 @@ impl<'de> Deserialize<'de> for By {
         let raw = Box::<RawValue>::deserialize(d)?;
         Ok(match serde_json::from_str(raw.get()) {
             Ok(KnownBy::ThisMachine {}) => By::ThisMachine,
-            Ok(KnownBy::Peer { name, key }) => By::Peer { name, key },
-            Ok(KnownBy::Other { name }) => By::Other { name },
-            Err(_) => By::Unknown(Written(String::from(raw.get()))),
+            Ok(KnownBy::Peer { name, key }) if crate::name_ok(&name) => By::Peer { name, key },
+            Ok(KnownBy::Other { name }) if crate::name_ok(&name) => By::Other { name },
+            _ => By::Unknown(Written(String::from(raw.get()))),
         })
     }
 }
@@ -170,24 +157,6 @@ impl fmt::Display for By {
     }
 }
 
-/// A device lock: operators change nothing until an admin takes it off.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-#[non_exhaustive]
-pub struct DeviceLock {
-    /// Who set it, to show.
-    pub by: By,
-    /// When, in seconds since 1970 by this device's clock, to show only.
-    pub at: u64,
-}
-
-impl DeviceLock {
-    /// A lock set by `by`, at `at`.
-    pub fn new(by: By, at: u64) -> DeviceLock {
-        DeviceLock { by, at }
-    }
-}
-
 /// An address a peer was seen at. Not printed.
 #[derive(Clone, PartialEq, Eq)]
 struct SeenAt(IpAddr);
@@ -201,13 +170,13 @@ impl fmt::Debug for SeenAt {
 /// One approved peer.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
-pub struct Peer {
+pub struct Peer<T = Nothing> {
     /// Its key now.
     pub key: Fingerprint,
     /// Its name.
     pub name: String,
     /// What it is approved for.
-    pub r#use: Use,
+    pub r#use: Use<T>,
     /// When it was approved, in seconds since 1970 by this device's clock:
     /// to show, never to decide.
     pub added: u64,
@@ -222,15 +191,15 @@ pub struct Peer {
     raw: Option<String>,
 }
 
-impl Peer {
+impl<T> Peer<T> {
     /// A peer newly approved: see the fields.
     pub fn new(
         key: Fingerprint,
         name: impl Into<String>,
-        r#use: Use,
+        r#use: Use<T>,
         added: u64,
         added_by: By,
-    ) -> Peer {
+    ) -> Peer<T> {
         Peer {
             key,
             name: name.into(),
@@ -262,8 +231,8 @@ struct PeerEntry {
     last_address: Option<IpAddr>,
 }
 
-impl From<PeerEntry> for Peer {
-    fn from(e: PeerEntry) -> Peer {
+impl<T: Part> From<PeerEntry> for Peer<T> {
+    fn from(e: PeerEntry) -> Peer<T> {
         let text = e.r#use.get();
         let (r#use, raw) = match serde_json::from_str(text) {
             Ok(known) => (known, None),
@@ -282,8 +251,8 @@ impl From<PeerEntry> for Peer {
     }
 }
 
-impl From<&Peer> for PeerEntry {
-    fn from(p: &Peer) -> PeerEntry {
+impl<T: Part> From<&Peer<T>> for PeerEntry {
+    fn from(p: &Peer<T>) -> PeerEntry {
         let r#use = match &p.raw {
             Some(text) => RawValue::from_string(text.clone()),
             None => to_raw_value(&p.r#use),
@@ -344,27 +313,35 @@ impl fmt::Display for BookError {
 
 impl core::error::Error for BookError {}
 
-/// The approved peers, the mode and the device lock: one file, replaced
-/// whole. Nothing in it is secret, but whoever can write it can approve
-/// themselves.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct PeerBook {
-    /// Who may change the device.
-    pub mode: Mode,
-    /// The device lock, when on.
-    pub lock: Option<DeviceLock>,
-    peers: Vec<Peer>,
+/// The approved peers, and what the host keeps with them: one file,
+/// replaced whole. Nothing in it is secret, but whoever can write it can
+/// approve themselves.
+///
+/// `T` is what the host says of an approved controller, a role for one
+/// ([`Use::Control`]); `S` is the host's own part of the file, a mode or a
+/// lock. Both are [`Part`]s. A `T` that does not read gives that peer
+/// nothing; an `S` that does not read makes the file damaged.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PeerBook<T = Nothing, S = Nothing> {
+    /// The host's part.
+    pub settings: S,
+    peers: Vec<Peer<T>>,
     removed: Vec<Removed>,
+}
+
+/// Nobody approved, and the host's part at its default (`T` needs none).
+impl<T: Part, S: Part + Default> Default for PeerBook<T, S> {
+    fn default() -> PeerBook<T, S> {
+        PeerBook::new(S::default())
+    }
 }
 
 /// The file as written.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct File {
+struct File<S> {
     anyway_trust: u32,
-    mode: Mode,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    lock: Option<DeviceLock>,
+    settings: S,
     peers: Vec<PeerEntry>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     removed: Vec<Removed>,
@@ -377,14 +354,18 @@ struct Head {
     anyway_trust: u32,
 }
 
-impl PeerBook {
-    /// Nobody approved, [`Mode::Open`].
-    pub fn new() -> PeerBook {
-        PeerBook::default()
+impl<T: Part, S: Part> PeerBook<T, S> {
+    /// Nobody approved, and the host's part.
+    pub fn new(settings: S) -> PeerBook<T, S> {
+        PeerBook {
+            settings,
+            peers: Vec::new(),
+            removed: Vec::new(),
+        }
     }
 
     /// The approved peers, in the order they were approved.
-    pub fn peers(&self) -> &[Peer] {
+    pub fn peers(&self) -> &[Peer<T>] {
         &self.peers
     }
 
@@ -394,15 +375,24 @@ impl PeerBook {
     }
 
     /// The peer whose key is `key` now. A key it had before does not count.
-    pub fn get(&self, key: &Fingerprint) -> Option<&Peer> {
+    pub fn get(&self, key: &Fingerprint) -> Option<&Peer<T>> {
         self.peers.iter().find(|p| p.key == *key)
     }
 
-    /// The role `key` controls this device with; `None` for a stranger, a
-    /// link or a device.
-    pub fn role(&self, key: &Fingerprint) -> Option<Role> {
-        match self.get(key)?.r#use {
-            Use::Control { role } => Some(role),
+    /// The terms `key` controls this device on; `None` for a stranger, a
+    /// link, a device, or a use not known here.
+    pub fn control(&self, key: &Fingerprint) -> Option<&T> {
+        match &self.get(key)?.r#use {
+            Use::Control(terms) => Some(terms),
+            _ => None,
+        }
+    }
+
+    /// [`PeerBook::control`], to change them.
+    pub fn control_mut(&mut self, key: &Fingerprint) -> Option<&mut T> {
+        let peer = self.peers.iter_mut().find(|p| p.key == *key)?;
+        match &mut peer.r#use {
+            Use::Control(terms) => Some(terms),
             _ => None,
         }
     }
@@ -412,17 +402,10 @@ impl PeerBook {
         self.removed.iter().find(|r| r.key == *key).map(|r| r.at)
     }
 
-    /// Whether an admin is approved.
-    pub fn has_admin(&self) -> bool {
-        self.peers
-            .iter()
-            .any(|p| p.r#use == Use::Control { role: Role::Admin })
-    }
-
     /// Approves `peer`. A key approved already for the same kind of use
-    /// takes the new name and role; a removed one is no longer remembered
+    /// takes the new name and terms; a removed one is no longer remembered
     /// as removed.
-    pub fn approve(&mut self, peer: Peer) -> Result<(), BookError> {
+    pub fn approve(&mut self, peer: Peer<T>) -> Result<(), BookError> {
         if !crate::name_ok(&peer.name) || !peer.added_by.sound() {
             return Err(BookError::BadName);
         }
@@ -470,25 +453,13 @@ impl PeerBook {
     pub fn controller_seen_at(&self, at: IpAddr) -> bool {
         self.peers
             .iter()
-            .any(|p| p.seen_at == Some(SeenAt(at)) && self.role(&p.key).is_some())
-    }
-
-    /// Changes the role of an approved controller; whether `key` is one.
-    pub fn set_role(&mut self, key: &Fingerprint, role: Role) -> bool {
-        let peer = self.peers.iter_mut().find(|p| p.key == *key);
-        match peer.map(|p| &mut p.r#use) {
-            Some(Use::Control { role: r }) => {
-                *r = role;
-                true
-            }
-            _ => false,
-        }
+            .any(|p| p.seen_at == Some(SeenAt(at)) && self.control(&p.key).is_some())
     }
 
     /// Revokes the peer that holds or ever held `key`, so that a thief who
     /// changed a stolen key is cut off by either. It is a stranger at once
     /// and only a new approval lets it in again.
-    pub fn remove(&mut self, key: &Fingerprint, now: u64) -> Option<Peer> {
+    pub fn remove(&mut self, key: &Fingerprint, now: u64) -> Option<Peer<T>> {
         let i = self
             .peers
             .iter()
@@ -519,7 +490,7 @@ impl PeerBook {
         }
         // One approved for something unknown is not moved: what a move
         // would mean for it is unknown too.
-        let known = |p: &Peer| p.r#use != Use::Unknown {};
+        let known = |p: &Peer<T>| p.r#use != Use::Unknown {};
         let held = |k: &Fingerprint| self.peers.iter().position(|p| p.key == *k && known(p));
         if let Some(p) = self.get(session) {
             // Its own already, or another peer's: only the first is fine.
@@ -558,8 +529,7 @@ impl PeerBook {
     pub fn to_json(&self) -> String {
         let file = File {
             anyway_trust: VERSION,
-            mode: self.mode,
-            lock: self.lock.clone(),
+            settings: self.settings.clone(),
             peers: self.peers.iter().map(PeerEntry::from).collect(),
             removed: self.removed.clone(),
         };
@@ -572,9 +542,9 @@ impl PeerBook {
     /// long is [`BookError::Damaged`], never skipped. One exception, so that
     /// going back to an older version costs one peer and not all: what a
     /// peer is approved for, when this version does not know it in every
-    /// detail (a new use, a new role, a new condition), is
+    /// detail (a new use, new terms, a new condition), is
     /// [`Use::Unknown`], which gives that peer nothing.
-    pub fn from_json(bytes: &[u8]) -> Result<PeerBook, BookError> {
+    pub fn from_json(bytes: &[u8]) -> Result<PeerBook<T, S>, BookError> {
         if bytes.len() > MAX_BOOK_BYTES {
             return Err(BookError::Damaged);
         }
@@ -584,10 +554,9 @@ impl PeerBook {
             v if v > VERSION => return Err(BookError::Version),
             _ => return Err(BookError::Damaged),
         }
-        let file: File = serde_json::from_slice(bytes).map_err(|_| BookError::Damaged)?;
+        let file: File<S> = serde_json::from_slice(bytes).map_err(|_| BookError::Damaged)?;
         let book = PeerBook {
-            mode: file.mode,
-            lock: file.lock,
+            settings: file.settings,
             peers: file.peers.into_iter().map(Peer::from).collect(),
             removed: file.removed,
         };
@@ -602,8 +571,7 @@ impl PeerBook {
         let names = self
             .peers
             .iter()
-            .all(|p| crate::name_ok(&p.name) && p.added_by.sound())
-            && self.lock.iter().all(|l| l.by.sound());
+            .all(|p| crate::name_ok(&p.name) && p.added_by.sound());
         let mut keys: Vec<&Fingerprint> = self
             .peers
             .iter()

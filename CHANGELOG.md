@@ -12,6 +12,15 @@ repository and are in
 
 ## Unreleased
 
+- **New crate `anyway-trust`** (settling), from Anyway Control before its
+  first release: a device's identity key, pairing by six digits and by a
+  pasted line, the store of approved peers, removal, and changing a key
+  without pairing again; `no_std` with `alloc`, no I/O. The design is
+  `docs/design/pairing.md`. Against the crate as it was in Anyway Control,
+  the roles, the mode and the device lock are gone from it: `PeerBook<T,
+  S>` takes them as the host's own types (`Use::Control(T)`, `settings:
+  S`), and the file has them under `settings`. A new name: the owner
+  publishes its first version by hand (RELEASING.md, "A new crate").
 - `anyway-clock-discipline`: `SysStatus::estimated_error_ns` is how far
   off the clock is estimated to be, to be said beside "locked" (none
   with the PI servo, which has no model of its error); with

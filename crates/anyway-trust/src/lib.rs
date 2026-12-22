@@ -19,8 +19,8 @@ mod tests;
 mod wire;
 
 pub use book::{
-    BookError, By, DeviceLock, MAX_BOOK_BYTES, MAX_PEERS, MAX_REMOVED, Mode, Peer, PeerBook,
-    Removed, Role, Use, Written,
+    BookError, By, MAX_BOOK_BYTES, MAX_PEERS, MAX_REMOVED, Nothing, Part, Peer, PeerBook, Removed,
+    Use, Written,
 };
 pub use invite::{Address, Invite, InviteError, MAX_ADDRESSES, MAX_INVITE_CHARS};
 pub use key::{DeviceKey, Fingerprint, KeyError, PublicKey};

@@ -5,12 +5,12 @@
 //! store follows only a chain that is properly signed from its peer on.
 #![no_main]
 
-use anyway_trust::{By, Fingerprint, Peer, PeerBook, Role, Rotation, Use};
+use anyway_trust::{By, Fingerprint, Nothing, Peer, PeerBook, Rotation, Use};
 use libfuzzer_sys::fuzz_target;
 
 fn book(key: Fingerprint) -> PeerBook {
-    let mut book = PeerBook::new();
-    let control = Use::Control { role: Role::Admin };
+    let mut book = PeerBook::new(Nothing {});
+    let control = Use::Control(Nothing {});
     book.approve(Peer::new(key, "x", control, 0, By::ThisMachine))
         .unwrap();
     book
@@ -30,6 +30,6 @@ fuzz_target!(|data: &[u8]| {
     assert_eq!(stranger, book(nobodys));
     let mut peers = book(first);
     if peers.rotate(&last, data).is_ok() {
-        assert_eq!(peers.role(&last), Some(Role::Admin));
+        assert!(peers.control(&last).is_some());
     }
 });

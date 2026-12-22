@@ -1,13 +1,15 @@
 {
   "anyway_trust": 1,
-  "mode": "secure",
-  "lock": {
-    "by": {
-      "as": "peer",
-      "name": "FOH",
-      "key": "40f5ccec4350fd377f2d52ac92cac8cd175a3cef278890c33803812304b5a3e1"
+  "settings": {
+    "lock": {
+      "at": 3,
+      "by": {
+        "as": "peer",
+        "key": "40f5ccec4350fd377f2d52ac92cac8cd175a3cef278890c33803812304b5a3e1",
+        "name": "FOH"
+      }
     },
-    "at": 3
+    "mode": "secure"
   },
   "peers": [
     {

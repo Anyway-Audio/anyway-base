@@ -165,7 +165,7 @@ fn key_vectors() {
 
 /// The digits, the commitment, the line and its proof, against values
 /// computed outside this crate from the written protocol
-/// (docs/design/secure-control.md).
+/// (docs/design/pairing.md).
 #[test]
 fn pairing_vectors() {
     let (at, rt) = channel(fp(0x11), fp(0x22), 0x33);
@@ -667,24 +667,98 @@ fn a_line_has_somewhere_to_call() {
 
 // ---- The store ----
 
-fn peer(key: Fingerprint, r#use: Use) -> Peer {
+/// What a host adds: Anyway Control's roles, mode and device lock, as it
+/// writes them.
+mod host {
+    use crate::{By, Fingerprint, Use};
+    use serde::{Deserialize, Serialize};
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "lowercase")]
+    pub(super) enum Role {
+        Viewer,
+        Operator,
+        Admin,
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    pub(super) struct Terms {
+        pub(super) role: Role,
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "kebab-case")]
+    pub(super) enum Mode {
+        Open,
+        SecureStrict,
+    }
+
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    pub(super) struct DeviceLock {
+        pub(super) by: By,
+        pub(super) at: u64,
+    }
+
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    pub(super) struct Settings {
+        pub(super) mode: Mode,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub(super) lock: Option<DeviceLock>,
+    }
+
+    pub(super) type Book = crate::PeerBook<Terms, Settings>;
+
+    pub(super) fn book() -> Book {
+        Book::new(Settings {
+            mode: Mode::Open,
+            lock: None,
+        })
+    }
+
+    /// What such a host asks of the store.
+    pub(super) trait Roles {
+        fn role(&self, key: &Fingerprint) -> Option<Role>;
+        fn set_role(&mut self, key: &Fingerprint, role: Role) -> bool;
+        fn has_admin(&self) -> bool;
+    }
+
+    impl Roles for Book {
+        fn role(&self, key: &Fingerprint) -> Option<Role> {
+            self.control(key).map(|t| t.role)
+        }
+        fn set_role(&mut self, key: &Fingerprint, role: Role) -> bool {
+            self.control_mut(key).map(|t| t.role = role).is_some()
+        }
+        fn has_admin(&self) -> bool {
+            let admin = Use::Control(Terms { role: Role::Admin });
+            self.peers().iter().any(|p| p.r#use == admin)
+        }
+    }
+}
+
+use host::{Book, DeviceLock, Mode, Role, Roles, Terms, book};
+
+fn peer(key: Fingerprint, r#use: Use<Terms>) -> Peer<Terms> {
     Peer::new(key, "FOH laptop", r#use, 1_766_400_000, By::ThisMachine)
 }
 
-fn control(role: Role) -> Use {
-    Use::Control { role }
+fn control(role: Role) -> Use<Terms> {
+    Use::Control(Terms { role })
 }
 
 #[test]
 fn the_store_file() {
-    let mut b = PeerBook::new();
-    assert_eq!(b.mode, Mode::Open);
+    let mut b = book();
+    assert_eq!(b.settings.mode, Mode::Open);
     b.approve(peer(fp(0x11), control(Role::Admin))).unwrap();
     b.approve(peer(fp(0x22), Use::Link {})).unwrap();
     b.approve(peer(fp(0x33), Use::Device {})).unwrap();
     b.remove(&fp(0x22), 1_766_400_001).unwrap();
-    b.mode = Mode::SecureStrict;
-    b.lock = Some(DeviceLock {
+    b.settings.mode = Mode::SecureStrict;
+    b.settings.lock = Some(DeviceLock {
         by: By::Peer {
             name: "FOH laptop".into(),
             key: fp(0x11),
@@ -694,14 +768,16 @@ fn the_store_file() {
     // Pinned: a file written today reads in every later version.
     let want = r#"{
   "anyway_trust": 1,
-  "mode": "secure-strict",
-  "lock": {
-    "by": {
-      "as": "peer",
-      "name": "FOH laptop",
-      "key": "1111111111111111111111111111111111111111111111111111111111111111"
-    },
-    "at": 5
+  "settings": {
+    "mode": "secure-strict",
+    "lock": {
+      "by": {
+        "as": "peer",
+        "name": "FOH laptop",
+        "key": "1111111111111111111111111111111111111111111111111111111111111111"
+      },
+      "at": 5
+    }
   },
   "peers": [
     {
@@ -732,7 +808,7 @@ fn the_store_file() {
 }
 "#;
     assert_eq!(b.to_json(), want);
-    assert_eq!(PeerBook::from_json(want.as_bytes()), Ok(b));
+    assert_eq!(Book::from_json(want.as_bytes()), Ok(b));
 
     // Nothing doubtful is skipped or taken for less.
     for (from, to) in [
@@ -754,24 +830,23 @@ fn the_store_file() {
         ),
         ("\"added\"", "\"until\": 1, \"added\""),
         ("\"anyway_trust\": 1", "\"anyway_trust\": 0"),
-        ("  \"mode\": \"secure-strict\",\n", ""),
+        ("    \"mode\": \"secure-strict\",\n", ""),
+        ("\"settings\": {", "\"settings\": {\"new\": 1, "),
+        ("\"settings\"", "\"setting\""),
     ] {
         assert!(want.contains(from), "{from}");
         let bad = want.replacen(from, to, 1);
         assert_eq!(
-            PeerBook::from_json(bad.as_bytes()),
+            Book::from_json(bad.as_bytes()),
             Err(BookError::Damaged),
             "{to}"
         );
     }
     let newer = want.replacen("\"anyway_trust\": 1", "\"anyway_trust\": 2, \"new\": 1", 1);
-    assert_eq!(
-        PeerBook::from_json(newer.as_bytes()),
-        Err(BookError::Version)
-    );
-    assert_eq!(PeerBook::from_json(b""), Err(BookError::Damaged));
+    assert_eq!(Book::from_json(newer.as_bytes()), Err(BookError::Version));
+    assert_eq!(Book::from_json(b""), Err(BookError::Damaged));
     let huge = alloc::vec![b' '; MAX_BOOK_BYTES + 1];
-    assert_eq!(PeerBook::from_json(&huge), Err(BookError::Damaged));
+    assert_eq!(Book::from_json(&huge), Err(BookError::Damaged));
 }
 
 /// An older version reads a newer one's store: what a peer is approved for
@@ -779,7 +854,7 @@ fn the_store_file() {
 /// the others alone, and is written back as it was.
 #[test]
 fn an_unknown_use_fails_closed_for_that_peer_only() {
-    let mut b = PeerBook::new();
+    let mut b = book();
     b.approve(peer(fp(1), control(Role::Admin))).unwrap();
     b.approve(peer(fp(2), control(Role::Admin))).unwrap();
     let file = b.to_json();
@@ -792,7 +867,7 @@ fn an_unknown_use_fails_closed_for_that_peer_only() {
         r#""control""#,
     ] {
         let file = file.replacen(known, newer, 1);
-        let mut b = PeerBook::from_json(file.as_bytes()).expect(newer);
+        let mut b = Book::from_json(file.as_bytes()).expect(newer);
         assert_eq!(b.get(&fp(1)).unwrap().r#use, Use::Unknown {});
         assert_eq!((b.role(&fp(1)), b.role(&fp(2))), (None, Some(Role::Admin)));
         assert_eq!(b.to_json(), file);
@@ -809,7 +884,7 @@ fn an_unknown_use_fails_closed_for_that_peer_only() {
     // Who did it, unknown: nothing hangs on it.
     let by = r#""as": "this-machine""#;
     let file = file.replacen(by, r#""as": "robot", "arm": 2"#, 1);
-    let b = PeerBook::from_json(file.as_bytes()).unwrap();
+    let b = Book::from_json(file.as_bytes()).unwrap();
     assert!(matches!(b.peers()[0].added_by, By::Unknown(_)));
     assert_eq!(b.to_json(), file);
     assert_eq!(b.role(&fp(1)), Some(Role::Admin));
@@ -850,7 +925,11 @@ fn an_approval_is_for_what_was_asked() {
         let c = channel(fp(1), fp(2), 1);
         let shown = ask(&mut a, 0, &c, purpose, Some(&line), &mut rng).unwrap();
         let ok = a.approve(0, &shown.code(0).unwrap()).unwrap();
-        assert_eq!(ok.peer(Role::Admin, 7, By::ThisMachine).r#use, want);
+        assert_eq!(
+            ok.peer(Terms { role: Role::Admin }, 7, By::ThisMachine)
+                .r#use,
+            want
+        );
     }
 }
 
@@ -869,7 +948,7 @@ fn signatures_are_checked_last() {
     // The second link's, by the old key.
     chain[ROTATION_BYTES + 132..][..64].fill(0);
     let last = k[2].fingerprint();
-    let mut b = PeerBook::new();
+    let mut b = book();
     assert_eq!(b.rotate(&last, &chain), Err(RotationError::Unknown));
     b.approve(peer(k[0].fingerprint(), control(Role::Admin)))
         .unwrap();
@@ -881,7 +960,7 @@ fn signatures_are_checked_last() {
 /// Where a peer was last seen is kept, as text, and not made up.
 #[test]
 fn the_last_address_is_kept() {
-    let mut b = PeerBook::new();
+    let mut b = book();
     b.approve(peer(fp(1), control(Role::Admin))).unwrap();
     assert!(!b.to_json().contains("last_address"));
     let at = "192.0.2.7".parse().unwrap();
@@ -890,14 +969,49 @@ fn the_last_address_is_kept() {
     assert!(b.controller_seen_at(at));
     // Not shown by a debug print, so not by a log of an event either.
     assert!(!alloc::format!("{b:?}{:?}", b.peers()).contains("192.0.2.7"));
-    assert_eq!(PeerBook::from_json(b.to_json().as_bytes()).as_ref(), Ok(&b));
+    assert_eq!(Book::from_json(b.to_json().as_bytes()).as_ref(), Ok(&b));
     b.remove(&fp(1), 1);
     assert!(!b.controller_seen_at(at));
 }
 
+/// A store is empty by default whatever a controller's terms are: terms
+/// have no default, as nobody is approved on them unasked.
+#[test]
+fn an_empty_store_needs_no_default_terms() {
+    let b = crate::PeerBook::<Terms, Nothing>::default();
+    assert!(b.peers().is_empty());
+}
+
+/// A host with nothing to add (an audio link's, say) uses the store as it
+/// is; another host's file is not taken for its own.
+#[test]
+fn a_host_with_nothing_to_add() {
+    let mut b = crate::PeerBook::<Nothing, Nothing>::default();
+    let link = Peer::new(fp(1), "Studio B", Use::Link {}, 1, By::ThisMachine);
+    b.approve(link).unwrap();
+    assert!(b.to_json().contains("\"settings\": {}"));
+    let read = crate::PeerBook::<Nothing, Nothing>::from_json(b.to_json().as_bytes());
+    assert_eq!(read, Ok(b));
+    let others = crate::PeerBook::<Nothing, Nothing>::from_json(book().to_json().as_bytes());
+    assert_eq!(others, Err(BookError::Damaged));
+}
+
+/// A name that may not be shown is not read as one, in who did something.
+#[test]
+fn a_hidden_name_in_who_did_it_is_unknown() {
+    let mut b = book();
+    b.approve(peer(fp(1), control(Role::Admin))).unwrap();
+    let by = r#"{"as":"other","name":"a\u202eb"}"#;
+    let file = b
+        .to_json()
+        .replacen("{\n        \"as\": \"this-machine\"\n      }", by, 1);
+    let read = Book::from_json(file.as_bytes()).unwrap();
+    assert!(matches!(read.peers()[0].added_by, By::Unknown(_)));
+}
+
 #[test]
 fn approving_and_removing() {
-    let mut b = PeerBook::new();
+    let mut b = book();
     b.approve(peer(fp(1), control(Role::Operator))).unwrap();
     assert!(!b.has_admin());
     assert_eq!(b.role(&fp(1)), Some(Role::Operator));
@@ -926,7 +1040,7 @@ fn approving_and_removing() {
     let mut bad = peer(fp(1), control(Role::Viewer));
     bad.name = "a\u{202e}".into();
     assert_eq!(b.approve(bad), Err(BookError::BadName));
-    assert_eq!(PeerBook::from_json(b.to_json().as_bytes()), Ok(b));
+    assert_eq!(Book::from_json(b.to_json().as_bytes()), Ok(b));
 }
 
 // ---- Rotation ----
@@ -937,7 +1051,7 @@ fn a_key_change_is_followed_and_a_removed_key_is_not() {
     let k: Vec<DeviceKey> = (0..4).map(|_| DeviceKey::generate(&mut rng)).collect();
     let f = |i: usize| k[i].fingerprint();
     let step = |a: usize, b: usize| Rotation::sign(&k[a], &k[b]);
-    let mut b = PeerBook::new();
+    let mut b = book();
     b.approve(peer(f(0), control(Role::Admin))).unwrap();
 
     let bytes = [step(0, 1).encode(), step(1, 2).encode()].concat();
@@ -968,7 +1082,7 @@ fn a_key_change_is_followed_and_a_removed_key_is_not() {
     );
 
     // Never onto another peer's key.
-    let mut b = PeerBook::new();
+    let mut b = book();
     b.approve(peer(f(0), control(Role::Admin))).unwrap();
     b.approve(peer(f(1), control(Role::Viewer))).unwrap();
     assert_eq!(
@@ -1056,7 +1170,7 @@ proptest! {
         if let Ok(m) = Reveal::decode(&b) { prop_assert_eq!(m.encode(), b.clone()); }
         if let Ok(m) = Decision::decode(&b) { prop_assert_eq!(m.encode(), b.clone()); }
         let _ = Rotation::decode_chain(&b);
-        let _ = PeerBook::from_json(&b);
+        let _ = Book::from_json(&b);
         let _ = Invite::from_line(&String::from_utf8_lossy(&b));
     }
 
@@ -1081,7 +1195,7 @@ proptest! {
     /// reads back the same, with nobody in it twice.
     #[test]
     fn the_store_stays_sound(ops in proptest::collection::vec((0u8..4, 0u8..12, 0u8..3), 0..80)) {
-        let mut b = PeerBook::new();
+        let mut b = book();
         for (op, who, role) in ops {
             let role = [Role::Viewer, Role::Operator, Role::Admin][usize::from(role)];
             match op {
@@ -1093,7 +1207,7 @@ proptest! {
                     prop_assert_eq!(b.role(&fp(who)), None);
                 }
             }
-            let back = PeerBook::from_json(b.to_json().as_bytes());
+            let back = Book::from_json(b.to_json().as_bytes());
             prop_assert_eq!(back.as_ref(), Ok(&b));
         }
     }

@@ -5,7 +5,7 @@ by six digits (and, over a distance, a pasted line), the store of approved
 peers, removal, and changing a key without pairing again. No I/O: no
 sockets, no files, no clock and no random numbers of its own. `no_std` with
 `alloc`. Used by Anyway Control for AES70 (`anyway-control-net`, feature
-`secure`); made to be shared by the other Anyway programs.
+`secure`); shared by the other Anyway products.
 
 It needs a channel that is already encrypted and in which both ends proved
 their keys (TLS or DTLS with certificates that are not otherwise checked),
@@ -34,10 +34,11 @@ fn pair(rng: &mut impl rand_core::CryptoRng) -> Option<()> {
     let digits = shown.code(5_000)?.to_string();
     let approval = approver.approve(5_000, &digits.parse().ok()?).ok()?;
 
-    let mut book = PeerBook::new();
-    book.approve(approval.peer(Role::Operator, 1_766_400_000, By::ThisMachine))
+    // What a controller may do is the host's to say: here, nothing more.
+    let mut book: PeerBook = PeerBook::new(Nothing {});
+    book.approve(approval.peer(Nothing {}, 1_766_400_000, By::ThisMachine))
         .ok()?;
-    assert_eq!(book.role(&p), Some(Role::Operator));
+    assert!(book.control(&p).is_some());
     Some(())
 }
 ```
@@ -47,7 +48,7 @@ million for each request, and at most eight requests in the life of a code.
 The digits are no secret and may be read out. Every message, line and file
 is read strictly and bounded. The protocol, its reasons and the table of
 what it stops and does not are in
-[`docs/design/secure-control.md`](https://github.com/Anyway-Audio/anyway-control/blob/main/docs/design/secure-control.md).
+[`docs/design/pairing.md`](https://github.com/Anyway-Audio/anyway-base/blob/main/docs/design/pairing.md).
 
 **What the host must do.** Give it the system's random numbers and a clock
 that never goes back. Let only someone who may approve call
