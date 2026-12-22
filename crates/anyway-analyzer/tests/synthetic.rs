@@ -7,8 +7,8 @@
 mod common;
 
 use anyway_analyzer::{
-    CaptureClock, CaptureError, Level, Options, RateFrom, ReferenceKind, Report, SenderTiming,
-    Verdict, analyze_capture,
+    CaptureClock, CaptureError, Level, Options, Outcome, RateFrom, ReferenceKind, Report,
+    SenderTiming, Verdict, analyze_capture,
 };
 use anyway_stream_proto::ptp::{self, Header, Message};
 use anyway_stream_proto::sdp::RefClock;
@@ -23,7 +23,8 @@ fn analyze(capture: &Capture, descriptions: &[&str]) -> Report {
         .iter()
         .flat_map(|s| &s.verdicts)
         .chain(report.ptp.iter().flat_map(|p| &p.verdicts))
-        .chain(report.redundant.iter().flat_map(|r| &r.verdicts));
+        .chain(report.redundant.iter().flat_map(|r| &r.verdicts))
+        .chain(&report.capture_verdicts);
     for v in all {
         assert!(
             v.own_bound || !v.text.contains("this tool"),
@@ -1693,5 +1694,314 @@ fn an_outage_of_about_a_cycle_of_sequence_numbers_fails_as_its_loss() {
         assert_eq!(level(&s.verdicts, "sequence"), Level::Fail, "{lost} lost");
         assert_eq!(report.worst, Level::Fail, "{lost} lost");
         assert_eq!(level(&s.verdicts, "sdp_sample_rate"), Level::Pass);
+    }
+}
+
+#[test]
+fn a_described_stream_that_loses_every_other_packet_from_its_start_fails_as_loss() {
+    let mut capture = Capture::default();
+    let rtp = Rtp::default();
+    rtp.run(&mut capture, START, 4000, |n| (n % 2 == 0).then_some(0));
+    let report = analyze(&capture, &[&rtp.info().to_sdp()]);
+    assert_eq!(report.streams.len(), 1, "{report}");
+    let s = &report.streams[0];
+    assert_eq!(s.measures.packets, 2000);
+    assert_eq!(s.measures.sequence.lost, 1999);
+    assert_eq!(level(&s.verdicts, "sequence"), Level::Fail);
+    assert_eq!(report.worst, Level::Fail);
+    assert_eq!(report.outcome, Outcome::Fail);
+    // With no description it is found too.
+    let report = analyze(&capture, &[]);
+    assert_eq!(report.streams.len(), 1, "{report}");
+    assert_eq!(report.streams[0].measures.sequence.lost, 1999);
+    assert_eq!(report.outcome, Outcome::Fail);
+
+    // Two legs, one losing every other packet: both are streams, the
+    // loss is counted on its leg.
+    let mut capture = Capture::default();
+    let second = Rtp {
+        source: std::net::Ipv4Addr::new(198, 51, 100, 10).into(),
+        destination: std::net::Ipv4Addr::new(239, 70, 1, 1).into(),
+        ..Rtp::default()
+    };
+    rtp.run(&mut capture, START, 4000, |_| Some(0));
+    second.run(&mut capture, START + 2 * MS, 4000, |n| {
+        (n % 2 == 0).then_some(0)
+    });
+    let report = analyze(&capture, &[&rtp.info().to_sdp(), &second.info().to_sdp()]);
+    assert_eq!(report.streams.len(), 2, "{report}");
+    let lossy = report
+        .streams
+        .iter()
+        .find(|s| s.measures.destination == second.destination)
+        .unwrap();
+    assert_eq!(lossy.measures.sequence.lost, 1999);
+    assert_eq!(report.outcome, Outcome::Fail);
+}
+
+#[test]
+fn packets_at_a_described_address_that_make_no_stream_are_a_verdict_of_their_own() {
+    // Packets whose numbers follow no order, from one source, to the
+    // address a description names: no stream can be followed.
+    let mut capture = Capture::default();
+    let rtp = Rtp::default();
+    for n in 0..500u32 {
+        let wild = Rtp {
+            first_sequence: (n.wrapping_mul(40_503) % 65_536) as u16,
+            first_timestamp: n.wrapping_mul(2_654_435_761),
+            ..rtp.clone()
+        };
+        wild.run(&mut capture, START + i64::from(n) * MS, 1, |_| Some(0));
+    }
+    let report = analyze(&capture, &[&rtp.info().to_sdp()]);
+    assert_eq!(report.streams.len(), 0, "{report}");
+    let v = verdict(&report.capture_verdicts, "described_traffic");
+    assert_eq!(v.level, Level::Fail, "{}", v.text);
+    assert!(v.text.contains("500 packet"), "{}", v.text);
+    assert_eq!(report.worst, Level::Fail);
+    assert_eq!(report.outcome, Outcome::Fail);
+    assert!(report.to_string().contains("described_traffic"), "{report}");
+
+    // A good stream, and a packet each from 50 other sources to its
+    // address: the stream passes its checks, and the packets that were
+    // not judged are a warning, not nothing.
+    let mut capture = Capture::default();
+    for n in 0..50u32 {
+        junk(
+            &mut capture,
+            &rtp,
+            START + i64::from(n) * 7 * MS,
+            0x9000_0000 + n,
+            n as u16,
+        );
+    }
+    rtp.run(&mut capture, START, 4000, |_| Some(0));
+    let report = analyze(&capture, &[&rtp.info().to_sdp()]);
+    assert_eq!(report.streams.len(), 1);
+    let v = verdict(&report.capture_verdicts, "described_traffic");
+    assert_eq!(v.level, Level::Warn, "{}", v.text);
+    assert!(v.text.contains("50 packet"), "{}", v.text);
+    assert_eq!(report.outcome, Outcome::Warn);
+
+    // Nothing but the stream: no such verdict.
+    let mut capture = Capture::default();
+    rtp.run(&mut capture, START, 4000, |_| Some(0));
+    let report = analyze(&capture, &[&rtp.info().to_sdp()]);
+    assert!(
+        report.capture_verdicts.is_empty(),
+        "{:?}",
+        report.capture_verdicts
+    );
+}
+
+#[test]
+fn a_second_source_at_a_described_address_is_a_warning() {
+    // The sender begins again with another source identifier, with no
+    // pause: two streams, each clean, at the one address described.
+    let mut capture = Capture::default();
+    let rtp = Rtp::default();
+    rtp.run(&mut capture, START, 3000, |_| Some(0));
+    let again = Rtp {
+        ssrc: 0x0bad_cafe,
+        first_sequence: 3000,
+        first_timestamp: 3000 * 48,
+        ..Rtp::default()
+    };
+    again.run(&mut capture, START + 3 * SECOND, 3000, |_| Some(0));
+    let report = analyze(&capture, &[&rtp.info().to_sdp()]);
+    assert_eq!(report.streams.len(), 2);
+    let v = verdict(&report.capture_verdicts, "described_sources");
+    assert_eq!(v.level, Level::Warn, "{}", v.text);
+    assert!(v.own_bound);
+    assert_eq!(report.outcome, Outcome::Warn);
+}
+
+#[test]
+fn of_more_streams_than_are_listed_the_worst_are_listed_first() {
+    // 300 streams: 299 long and clean, and one short one that lost
+    // packets, which has the fewest packets of all.
+    let mut capture = Capture::default();
+    for n in 0..300u32 {
+        let stream = Rtp {
+            ssrc: 0x5000_0000 + n,
+            destination: std::net::Ipv4Addr::new(239, 71, (n / 250) as u8, (n % 250) as u8 + 1)
+                .into(),
+            ..Rtp::default()
+        };
+        match n {
+            150 => stream.run(&mut capture, START, 40, |n| (n % 4 != 1).then_some(0)),
+            _ => stream.run(&mut capture, START, 60, |_| Some(0)),
+        }
+    }
+    let report = analyze(&capture, &[]);
+    assert_eq!(report.streams.len(), anyway_analyzer::STREAMS_REPORTED_MAX);
+    assert_eq!(report.capture.streams_not_reported, 44);
+    let lossy = report
+        .streams
+        .iter()
+        .find(|s| s.measures.ssrc == 0x5000_0000 + 150)
+        .expect("the stream that lost packets is listed");
+    assert_eq!(lossy.measures.sequence.lost, 10);
+    assert_eq!(report.worst, Level::Fail);
+    assert_eq!(report.outcome, Outcome::Fail);
+    let v = verdict(&report.capture_verdicts, "streams_left_out");
+    assert_eq!(v.level, Level::Warn);
+}
+
+#[test]
+fn a_capture_with_nothing_to_judge_is_not_judged() {
+    // Datagrams that are no stream and no PTP.
+    let mut capture = Capture::default();
+    let rtp = Rtp::default();
+    for n in 0..5u32 {
+        junk(
+            &mut capture,
+            &rtp,
+            START + i64::from(n) * MS,
+            n,
+            (n * 9000) as u16,
+        );
+    }
+    let report = analyze(&capture, &[]);
+    assert_eq!(report.worst, Level::NotMeasured);
+    assert_eq!(report.outcome, Outcome::NotJudged);
+    // A clean stream and leader are judged, and good.
+    let (capture, _, _) = clean();
+    let report = analyze(&capture, &[]);
+    assert_eq!(report.outcome, Outcome::Good, "{report}");
+    let json = serde_json::to_value(&report).unwrap();
+    assert_eq!(json["outcome"], "good");
+}
+
+#[test]
+fn with_no_ptp_a_break_says_a_stall_and_a_clock_step_cannot_be_told_apart() {
+    let mut capture = Capture::default();
+    let rtp = Rtp::default();
+    // Every packet from 2000 on is seen 3 s later: the sender stalled,
+    // or the capture's clock stepped.
+    rtp.run(&mut capture, START, 4000, |n| {
+        Some(if n < 2000 { 0 } else { 3 * SECOND })
+    });
+    let report = analyze(&capture, &[&rtp.info().to_sdp()]);
+    let v = verdict(&report.streams[0].verdicts, "continuity");
+    assert_eq!(v.level, Level::Warn);
+    assert!(v.text.contains("cannot be told apart"), "{}", v.text);
+    assert_ne!(report.outcome, Outcome::Good);
+    // With a leader's Syncs in the capture nothing of the kind is said.
+    let (capture, _, _) = clean();
+    let report = analyze(&capture, &[]);
+    assert!(!report.to_string().contains("cannot be told apart"));
+}
+
+/// A small generator of numbers, the same on every run.
+struct Dice(u64);
+
+impl Dice {
+    fn next(&mut self) -> u64 {
+        self.0 = self
+            .0
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        self.0 >> 33
+    }
+
+    fn below(&mut self, n: u64) -> u64 {
+        self.next() % n
+    }
+}
+
+/// The rule the reviews kept finding broken in a new place, held for
+/// captures: a described stream with a fault put in (packets lost from
+/// the start or later, a stall or a step of the capture's clock, another
+/// source in its place, packets in no order) is never "good", whatever
+/// the fault's size and place; and the same stream with no fault is.
+#[test]
+fn no_capture_with_a_fault_reads_good() {
+    let rtp = Rtp::default();
+    let sdp = rtp.info().to_sdp();
+    let mut capture = Capture::default();
+    rtp.run(&mut capture, START, 6000, |_| Some(0));
+    assert_eq!(analyze(&capture, &[&sdp]).outcome, Outcome::Good);
+
+    let mut dice = Dice(0x5eed);
+    for run in 0..400u32 {
+        let mut capture = Capture::default();
+        let kind = dice.below(6);
+        let at = dice.below(5000) as u32;
+        let what = match kind {
+            0 => {
+                // One packet in `every` lost from `at` on, or from the start.
+                let every = 2 + dice.below(40) as u32;
+                let from = if dice.below(2) == 0 {
+                    0
+                } else {
+                    at.min(5000 - every)
+                };
+                rtp.run(&mut capture, START, 6000, |n| {
+                    (n < from || n % every != 1).then_some(0)
+                });
+                format!("1 in {every} lost from {from}")
+            }
+            1 => {
+                // A burst lost, with packets after it (a stream that
+                // only ends early has no fault to see).
+                let at = at.clamp(1, 5990);
+                let length = 1 + dice.below(u64::from(5999 - at)) as u32;
+                rtp.run(&mut capture, START, 6000, |n| {
+                    (n < at || n >= at + length).then_some(0)
+                });
+                format!("{length} lost at {at}")
+            }
+            2 | 3 => {
+                // Every packet from `at` on seen later (a stall, or the
+                // clock forward) or earlier (the clock back).
+                let size = (20 + dice.below(5000) as i64) * MS;
+                let step = if kind == 2 { size } else { -size };
+                let at = at.max(1);
+                rtp.run(&mut capture, START + 6 * SECOND, 6000, |n| {
+                    Some(if n < at { 0 } else { step })
+                });
+                format!("arrivals step {step} ns at {at}")
+            }
+            4 => {
+                // Another source takes over, with or without a pause.
+                let at = at.max(1);
+                let pause = dice.below(3) as i64 * 700 * MS;
+                rtp.run(&mut capture, START, at, |_| Some(0));
+                let other = Rtp {
+                    ssrc: 0x7000_0000 + run,
+                    first_sequence: dice.below(65_536) as u16,
+                    first_timestamp: dice.next() as u32,
+                    ..Rtp::default()
+                };
+                other.run(
+                    &mut capture,
+                    START + i64::from(at) * MS + pause,
+                    6000 - at,
+                    |_| Some(0),
+                );
+                format!("another source from {at} after {pause} ns")
+            }
+            _ => {
+                // The numbering in no order from the start.
+                let count = 2 + dice.below(400) as u32;
+                for n in 0..count {
+                    let wild = Rtp {
+                        first_sequence: dice.below(65_536) as u16,
+                        first_timestamp: dice.next() as u32,
+                        ..Rtp::default()
+                    };
+                    wild.run(&mut capture, START + i64::from(n) * MS, 1, |_| Some(0));
+                }
+                format!("{count} packets in no order")
+            }
+        };
+        let report = analyze(&capture, &[&sdp]);
+        assert!(
+            matches!(report.outcome, Outcome::Warn | Outcome::Fail),
+            "run {run} ({what}) reads {:?}:\n{report}",
+            report.outcome
+        );
+        assert!(report.worst >= Level::Warn, "run {run} ({what})");
     }
 }

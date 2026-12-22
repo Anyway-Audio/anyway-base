@@ -17,7 +17,7 @@ exclude = ["fuzz"]
 license = "AGPL-3.0-or-later"
 # One version line for every crate here: the next release. Raised only by
 # the release change (RELEASING.md).
-version = "0.1.0-beta.8"
+version = "0.1.0-beta.9"
 rust-version = "1.95"
 repository = "https://github.com/Anyway-Audio/anyway-base"
 homepage = "https://anyway.audio"
@@ -25,6 +25,6 @@ homepage = "https://anyway.audio"
 # The workspace's own crates, for each other: a caret requirement on the
 # workspace's version, never `=` (README.md, "Versions and stability").
 [workspace.dependencies]
-anyway-dns = { path = "crates/anyway-dns", version = "0.1.0-beta.8", default-features = false }
-anyway-ptp-servo = { path = "crates/anyway-ptp-servo", version = "0.1.0-beta.8", default-features = false }
-anyway-stream-proto = { path = "crates/anyway-stream-proto", version = "0.1.0-beta.8" }
+anyway-dns = { path = "crates/anyway-dns", version = "0.1.0-beta.9", default-features = false }
+anyway-ptp-servo = { path = "crates/anyway-ptp-servo", version = "0.1.0-beta.9", default-features = false }
+anyway-stream-proto = { path = "crates/anyway-stream-proto", version = "0.1.0-beta.9" }

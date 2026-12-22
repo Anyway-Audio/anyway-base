@@ -167,19 +167,44 @@ requester and the leader gives a path delay that is not a follower's.
 
 A stream is the packets of one RTP synchronisation source from one IP
 source to one destination address and port. A flow is reported as a
-stream when it shows 8 packets nearly all (3 in 4) each the next in
-sequence, or, to an address a description names, a second packet that
-follows its first (a description names an address, not who may send to
-it: one packet of a source is not a stream); payload types 72 to 76
-(RTCP) are left out. Up to 4096 flows are followed; when all are
+stream when it shows 8 packets nearly all (3 in 4) further on in one
+numbering than the packet before, or, to an address a description
+names, a second packet that is (a description names an address, not who
+may send to it: one packet of a source is not a stream). "Further on"
+is by the sequence number, the RTP timestamp and the time gone, not
+"the next in sequence": a stream that loses every other packet from its
+first is a stream, and its loss is reported; packets whose numbers
+follow no order are not one. Payload types 72 to 76 (RTCP) are left
+out. Up to 4096 flows are followed; when all are
 taken, the oldest that has not shown a stream gives its place to a new
 one (`flows_evicted`); when all are streams, the one with the fewest
 packets among those silent for 10 s does (`streams_evicted`), and with
 none silent the new flow is not followed (`flows_not_followed`). The
-report gives the 256 streams with the most packets one by one and
-counts the rest (`streams_not_reported`). Whenever something that was
-or may have been a stream is not in the report, the report's worst
-verdict is WARN at least (`CaptureReport::left_out`).
+Every stream is judged. The report lists 256 one by one, those with
+the worst verdicts first and among equals those with the most packets,
+and counts the rest (`streams_not_reported`): a stream that lost
+packets is not the one left out.
+
+### What was there and was not judged
+
+"Not seen" and "not judged" never read as a pass. The report is judged
+as a whole in one place (`Judgement`, `Report::outcome`): it begins as
+"not judged" and is `good` only when a verdict passed or informed and
+nothing warned or failed. So that this holds, whatever was in the
+capture and is not judged stream by stream is a verdict of the capture
+(`capture_verdicts`), each by this tool's own judgement:
+
+| Check | WARN | FAIL |
+|---|---|---|
+| `streams_left_out` | flows not followed, streams dropped from the table or not listed, or the capture breaks off | |
+| `described_traffic` | packets to a described address that belong to no stream that was followed (other sources, numbers in no order) | such packets at a described address where no stream could be followed at all |
+| `described_sources` | more than one synchronisation source sent a stream to one described address | |
+
+A capture with no stream and no PTP has the outcome "not judged", not
+"good". A test puts a fault of a random kind, size and place into a
+described stream 400 times (loss from the start or later, a burst
+lost, arrivals that step forward or back, another source, numbers in
+no order) and holds that none reads good.
 
 A stream is measured in runs. A run ends where the sender restarts
 (sequence and timestamp both jump), where the capture's clock steps
@@ -189,7 +214,9 @@ timestamps say. Intervals,
 TS-DF, jitter and the measured rate are taken within runs and never
 across a break; the breaks are counted (`discontinuities`) and the
 `continuity` verdict says them. The rate is the timestamps' advance
-over the runs' own time (`measured_span_ns`).
+over the runs' own time (`measured_span_ns`). With no PTP leader's Syncs
+in the capture a step of its clock and a real stall of the stream look
+the same, and the verdict's text says that either may be what broke.
 
 | Measure | How | Defined by |
 |---|---|---|
@@ -504,7 +531,8 @@ measured.
 A capture is input from the network: nothing in it may make the analyzer
 use memory without bound or panic. 4096 flows (when full, the oldest
 that showed no stream is dropped, then a stream silent for 10 s, and
-counted); 256 streams reported one by one; 4096 descriptions
+counted); every stream judged and 256 listed one by one, the worst
+first; 4096 descriptions
 (further ones are counted and said, as are ones that do not read); 256
 ST 2022-7 pairs; 1024 ports and 1024 requesters a PTP domain; 256 of
 each kind of event kept one by one (the counts cover all); 600 TS-DF

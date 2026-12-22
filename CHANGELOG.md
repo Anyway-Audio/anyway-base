@@ -12,6 +12,80 @@ repository and are in
 
 ## Unreleased
 
+### `anyway-analyzer`
+
+- New crate `anyway-analyzer`: measures AES67 and ST 2110-30/-31 audio
+  streams and the PTP beside them from packets (or, with the `pcap`
+  feature, a pcap or pcapng file's bytes), and reports each check as a
+  verdict that names its clause. Written in Anyway Stream's repository
+  (its pull request 158) and moved here before its first release,
+  because Anyway Route uses it too. `no_std` with `alloc` without the
+  `pcap` feature. Settling: the report's types may still change. The
+  `anyway analyze` command stays in Anyway Stream. Design:
+  `docs/design/analyzer.md`.
+  From its second review, before any release: an outage of about one
+  cycle of sequence numbers or more is counted as its loss, by the RTP
+  timestamp and the time gone; a step of the capture clock that the
+  PTP leader's Syncs show is not held against a stream or the leader's
+  intervals; RTP timestamps are held against the leader's time as each
+  packet comes, so a capture clock that drifts does not move them; a
+  flow to a described address is a stream from its second packet, not
+  its first, silent streams give way when 4096 are followed, and a
+  report gives 256 streams at most one by one; a report that leaves a
+  stream out is never a pass; and every level a bound of the tool's
+  own gives is marked (`OWN_BOUNDS_IN_PART`).
+  From its third review: a flow is a stream when its packets go
+  further on in one numbering, not when each is the next, so a stream
+  that loses every other packet from its first is reported with its
+  loss; packets to a described address that belong to no stream that
+  was followed are a verdict of the capture (`described_traffic`), as
+  are a second source there (`described_sources`) and streams left out
+  (`streams_left_out`); every stream is judged and the 256 listed are
+  the worst, not the ones with the most packets; and a report has an
+  `outcome` (`good`, `warn`, `fail`, `not_judged`) made in one place,
+  `Judgement`, which is good only by evidence: a capture with nothing
+  to judge is "not judged". With no PTP in the capture a break's text
+  says that a clock step and a stall cannot be told apart.
+- `anyway-analyzer`: `live`, measuring a stream as a program receives
+  it: a lock-free tap of packet records (`tap`, `TapWriter`,
+  `TapReader`) and `LiveAnalyzer`, which gives a rolling report in
+  windows and says what this way does not see. Windows run on the
+  caller's clock (`poll(now)`), so they close when no packet comes and
+  when the packets' clock steps; a leg with no packet for 1 s fails
+  (`live_arrival`), and so does a window a leg had no packet in; a
+  window the tap dropped records in is said to be not judged
+  (`last_closed`); sequence state is carried between windows, so a
+  packet late across a window's end is not a loss; a report gives 4
+  streams a leg at most. PTP path delay is kept
+  as a series for each requester, with a new verdict,
+  `ptp_path_delay_jumps`. A measurement of senders that send 2 or 4
+  packets a wake (`tests/burst_capture.rs`; the answer is in the
+  design document, "Packets sent in bursts").
+
+## 0.1.0-beta.9
+
+Six crates: `anyway-dns`, `anyway-stream-proto` and `anyway-ptp-servo`,
+and three new ones, `anyway-conformance`, `anyway-clock-discipline` and
+`anyway-link-core`.
+
+Moving from 0.1.0-beta.8:
+
+- `anyway-dns` and `anyway-stream-proto` (frozen): nothing to change in
+  code that builds today. Three behaviours differ. `Responder::register`
+  and `Txt::push` now refuse names and keys the RFCs forbid, where they
+  took them before, so handle the error if such input can reach them. A
+  description with no `a=ptime` at 44.1 kHz or 88.2 kHz is read as 48 or
+  96 frames a packet, not 44 or 88. With the `std` feature, `anyway-dns`
+  brings `socket2` 0.6 and, on Windows, `windows-sys` 0.101.
+- `anyway-ptp-servo` (settling) has three breaks, each marked below. Add
+  a `_` arm to any `match` on `ServoKind`, `ServoState`, `StampSource`,
+  `replay::Program`, `sim::Mode`, `sim::Pdv` or `sim::Event`. End any
+  `KalmanConfig { .. }` literal with `..KalmanConfig::default()`. A
+  crate with that `_` arm should require `anyway-ptp-servo` as
+  `"0.1.0-beta.9"`: against 0.1.0-beta.8 the arm is an unreachable
+  pattern.
+- The three new crates have no earlier release to move from.
+
 ### `anyway-dns`
 
 - `anyway-dns`: a reply to a legacy query (a resolver not on port 5353)
@@ -43,9 +117,20 @@ repository and are in
 - `anyway-ptp-servo`: `sim` gains what the NTP poll tests need (from
   the same pull request); additions only.
 - **Breaking** (`anyway-ptp-servo`, settling): one of those additions
-  is the variant `sim::Mode::Ntp`, and `sim::Mode` is not
-  `#[non_exhaustive]`, so a `match` on it with no `_` arm must add the
-  variant. No Anyway product matches on it.
+  is the variant `sim::Mode::Ntp`, on an enum that was exhaustive in
+  0.1.0-beta.8. No Anyway product matches on it.
+- **Breaking** (`anyway-ptp-servo`, settling): `ServoKind`,
+  `ServoState`, `StampSource`, `replay::Program`, `sim::Mode`,
+  `sim::Pdv` and `sim::Event` are `#[non_exhaustive]`: a `match` on any
+  of them outside the crate needs a `_` arm. Each of them is expected to
+  grow, and a new variant is then no break.
+- `anyway-ptp-servo`: `Servo::set_measurement_std` (does nothing by
+  default), `KalmanConfig::unknown_noise` (off by default) and
+  `KalmanConfig::ntp()`, whose documentation says which false servers no
+  servo can see through. PTP's settings behave as they did.
+- **Breaking** (`anyway-ptp-servo`, settling): `KalmanConfig` has the
+  new field `unknown_noise`, so a `KalmanConfig` literal without
+  `..KalmanConfig::default()` no longer builds.
 
 ### `anyway-conformance` (new)
 
@@ -72,6 +157,11 @@ repository and are in
   every statement of the standard's form (`statement::forms`) answered,
   on evidence that is there to look at. Off by default, so the
   library stays `no_std` with no dependencies.
+- `anyway-conformance`: `Standard`, `PtpParam`, `Profile`, `PtpRefusal`,
+  `IdentityRefusal` and `ParseErrorKind` are `#[non_exhaustive]`, so a
+  standard, a constrained value, a profile or a reason can be added
+  without a break. `Product` is not: a new product is meant to stop the
+  build wherever products are listed.
 
 ### `anyway-clock-discipline` (new)
 
@@ -88,7 +178,7 @@ repository and are in
   reading near a leap second for a reference on UTC as it does for one
   on TAI; `SysConfig`, `SysStatus`, `SysState`, `sys::Method`,
   `OffsetSource`, `Action` and `Tuning` are `#[non_exhaustive]`; no type
-  of `libc` is in the API. `publish = false` until its first publish.
+  of `libc` is in the API.
   Its `steerers` module, from Anyway Stream's `phc_tools::linux`, finds
   another program that already steers the clock. Since Anyway Stream's:
   it says so when it runs in a container, which sees its own processes
@@ -106,12 +196,9 @@ repository and are in
   changes later and for a first figure that was wrong. "Locked" allows
   for the noise, up to 5 ms off and no more
   (`SysConfig::locked_within_max_ns`).
-- `anyway-ptp-servo`: `Servo::set_measurement_std` (does nothing by
-  default), `KalmanConfig::unknown_noise` (off by default) and
-  `KalmanConfig::ntp()`, whose documentation says which false servers no
-  servo can see through. PTP's settings behave as they did.
-  **Breaking**: a `KalmanConfig` literal without
-  `..KalmanConfig::default()` no longer builds.
+- `anyway-clock-discipline`: `make_servo_tuned` panics for a
+  `ServoKind` it does not know, now that the enum can grow, and never
+  makes another servo in its place.
 
 ### `anyway-link-core` (new)
 
@@ -123,44 +210,6 @@ repository and are in
   `alloc`, no dependencies. Written in Anyway Stream (its pull request
   166), which uses it for `anyway link`; never published from there. It
   has been through a security review there.
-
-### `anyway-analyzer`
-
-- New crate `anyway-analyzer`: measures AES67 and ST 2110-30/-31 audio
-  streams and the PTP beside them from packets (or, with the `pcap`
-  feature, a pcap or pcapng file's bytes), and reports each check as a
-  verdict that names its clause. Written in Anyway Stream's repository
-  (its pull request 158) and moved here before its first release,
-  because Anyway Route uses it too. `no_std` with `alloc` without the
-  `pcap` feature. Settling: the report's types may still change. The
-  `anyway analyze` command stays in Anyway Stream. Design:
-  `docs/design/analyzer.md`.
-  From its second review, before any release: an outage of about one
-  cycle of sequence numbers or more is counted as its loss, by the RTP
-  timestamp and the time gone; a step of the capture clock that the
-  PTP leader's Syncs show is not held against a stream or the leader's
-  intervals; RTP timestamps are held against the leader's time as each
-  packet comes, so a capture clock that drifts does not move them; a
-  flow to a described address is a stream from its second packet, not
-  its first, silent streams give way when 4096 are followed, and a
-  report gives 256 streams at most one by one; a report that leaves a
-  stream out is never a pass; and every level a bound of the tool's
-  own gives is marked (`OWN_BOUNDS_IN_PART`).
-- `anyway-analyzer`: `live`, measuring a stream as a program receives
-  it: a lock-free tap of packet records (`tap`, `TapWriter`,
-  `TapReader`) and `LiveAnalyzer`, which gives a rolling report in
-  windows and says what this way does not see. Windows run on the
-  caller's clock (`poll(now)`), so they close when no packet comes and
-  when the packets' clock steps; a leg with no packet for 1 s fails
-  (`live_arrival`), and so does a window a leg had no packet in; a
-  window the tap dropped records in is said to be not judged
-  (`last_closed`); sequence state is carried between windows, so a
-  packet late across a window's end is not a loss; a report gives 4
-  streams a leg at most. PTP path delay is kept
-  as a series for each requester, with a new verdict,
-  `ptp_path_delay_jumps`. A measurement of senders that send 2 or 4
-  packets a wake (`tests/burst_capture.rs`; the answer is in the
-  design document, "Packets sent in bursts").
 
 ## 0.1.0-beta.8
 

@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use crate::ptp::{OffsetMethod, PtpDomainReport, ms};
 use crate::stats::{Counted, Spread};
 use crate::stream::Measures;
-use crate::verdict::{Level, Verdict, worst};
+use crate::verdict::{Judgement, Level, Outcome, Verdict};
 
 /// The version of the report's shape, raised when a field changes its
 /// meaning or goes away (fields may be added without it).
@@ -283,6 +283,10 @@ pub struct RedundantReport {
     pub verdicts: Vec<Verdict>,
 }
 
+fn not_judged() -> Outcome {
+    Outcome::NotJudged
+}
+
 /// Everything measured.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
@@ -291,8 +295,21 @@ pub struct Report {
     pub schema: u32,
     /// The most serious level among every verdict.
     pub worst: Level,
+    /// What the whole comes to: good only when something was judged
+    /// and nothing failed, warned or went unjudged. A caller that wants
+    /// one answer takes this, not `worst`: a report with nothing in it
+    /// has no warning and is not good.
+    #[serde(default = "not_judged")]
+    pub outcome: Outcome,
     /// What the frames given were.
     pub capture: CaptureReport,
+    /// Verdicts on the capture as a whole: streams that were there and
+    /// are not in the report (`streams_left_out`), packets sent to a
+    /// described address that belong to no stream that could be
+    /// followed (`described_traffic`), and more than one source at a
+    /// described address (`described_sources`). Empty when none applies.
+    #[serde(default)]
+    pub capture_verdicts: Vec<Verdict>,
     /// The audio streams, in the order first seen.
     pub streams: Vec<StreamReport>,
     /// The redundant pairs among them.
@@ -320,23 +337,26 @@ impl Report {
             let about = format!("PTP domain {}", d.domain);
             all.extend(d.verdicts.iter().map(|v| (about.clone(), v)));
         }
+        all.extend(
+            self.capture_verdicts
+                .iter()
+                .map(|v| ("the capture".to_string(), v)),
+        );
         all
     }
 
+    /// Finds `worst` and `outcome` from every verdict in the report:
+    /// the one place a report is judged as a whole. What was there and
+    /// is not judged must be a verdict by now (`capture_verdicts`).
     pub(crate) fn finish(mut self) -> Report {
-        self.worst = self
-            .streams
-            .iter()
-            .map(|s| worst(&s.verdicts))
-            .chain(self.redundant.iter().map(|r| worst(&r.verdicts)))
-            .chain(self.ptp.iter().map(|d| worst(&d.verdicts)))
-            .max()
-            .unwrap_or(Level::NotMeasured);
-        // Streams that were there and are not in the report: whatever
-        // the rest say, that is not a pass.
-        if self.capture.left_out() {
-            self.worst = self.worst.max(Level::Warn);
+        let mut judgement = Judgement::new();
+        let mut most = Level::NotMeasured;
+        for (_, verdict) in self.verdicts() {
+            judgement.saw(verdict.level);
+            most = most.max(verdict.level);
         }
+        self.worst = most;
+        self.outcome = judgement.outcome();
         self
     }
 }
@@ -653,6 +673,21 @@ impl fmt::Display for Report {
             }
             verdict_lines(f, &d.verdicts)?;
         }
+        if !self.capture_verdicts.is_empty() {
+            writeln!(f)?;
+            writeln!(f, "The capture as a whole:")?;
+            verdict_lines(f, &self.capture_verdicts)?;
+        }
+        writeln!(f)?;
+        writeln!(
+            f,
+            "Outcome: {}{}",
+            self.outcome.word(),
+            match self.outcome {
+                Outcome::NotJudged => ": nothing in it could be judged, which is not a pass",
+                _ => "",
+            }
+        )?;
         if !self.descriptions_unmatched.is_empty() {
             writeln!(f)?;
             writeln!(f, "Described, but not in the capture:")?;

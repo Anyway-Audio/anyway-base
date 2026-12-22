@@ -24,15 +24,15 @@ dependencies = [
 
 [[package]]
 name = "anyway-dns"
-version = "0.1.0-beta.8"
+version = "0.1.0-beta.9"
 
 [[package]]
 name = "anyway-link-core"
-version = "0.1.0-beta.8"
+version = "0.1.0-beta.9"
 
 [[package]]
 name = "anyway-stream-proto"
-version = "0.1.0-beta.8"
+version = "0.1.0-beta.9"
 dependencies = [
  "anyway-dns",
 ]
