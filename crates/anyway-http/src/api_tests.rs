@@ -341,7 +341,7 @@ impl Service for Waits {
     fn answer(&self, request: &Request, _: SocketAddr) -> Response {
         let now = self.now.fetch_add(1, Ordering::SeqCst) + 1;
         self.most.fetch_max(now, Ordering::SeqCst);
-        match request.target() {
+        match request.target().split('?').next().unwrap() {
             "/wait" => {
                 let go = self.go.lock().unwrap();
                 go.recv_timeout(Duration::from_secs(10)).expect("/go");
@@ -458,5 +458,42 @@ async fn a_peer_not_admitted_is_counted() {
     let mut c = TcpStream::connect(at).await.unwrap();
     assert_eq!(next(&mut c, GET).await, None);
     assert_eq!(counters.read().peers, 1);
+    task.abort();
+}
+
+/// A service that hangs is reported once and answered for with 503 at once,
+/// and serves again when it is back.
+#[tokio::test]
+async fn a_service_that_hangs_is_seen() {
+    let said = Arc::new(Mutex::new(Vec::new()));
+    let log = said.clone();
+    let make = |s: Server<Waits>| {
+        s.handlers(1)
+            .slow_handlers(Duration::from_millis(400), move |slow| {
+                let slow = slow.iter().map(|s| format!("{} {}", s.method, s.path));
+                log.lock().unwrap().extend(slow);
+            })
+    };
+    let service = Waits::new();
+    let go = service.tell.lock().unwrap().clone();
+    let (at, counters, task) = run(service, make, ApiOptions::default()).await;
+    let hangs = tokio::spawn(async move { ask(at, &get("/wait?a=secret")).await });
+    while counters.read().slow_now == 0 {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    // (One that waits for its turn before that: `handlers`' own tests.)
+    for _ in 0..3 {
+        let answer = ask(at, &get("/x")).await;
+        assert_eq!(status(&answer), "503");
+        assert!(answer.contains("\r\nRetry-After: 5\r\n"), "{answer}");
+    }
+    let counts = counters.read();
+    assert_eq!((counts.slow_now, counts.slow, counts.requests), (1, 1, 3));
+    assert_eq!(*said.lock().unwrap(), ["GET /wait"]);
+    go.send(()).unwrap();
+    assert_eq!(status(&hangs.await.unwrap()), "200");
+    assert_eq!(status(&ask(at, &get("/x")).await), "200");
+    let counts = counters.read();
+    assert_eq!((counts.slow_now, counts.slow), (0, 1));
     task.abort();
 }

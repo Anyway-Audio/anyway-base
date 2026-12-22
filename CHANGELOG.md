@@ -29,7 +29,9 @@ repository and are in
   threads, at most 16 calls at once (`Server::handlers`), so it may wait
   for a lock or write a file; one that panics is a 500. It was called on
   the connection's task, and a slow one held up every other connection of
-  a small device.
+  a small device. One that runs for 5 s is counted; while all 16 do, the
+  program is told once (`Server::slow_handlers`) and requests are answered
+  503 at once.
 - `anyway-http`: with every seat of an API listener taken, the connection
   that has waited longest for a request is closed for a newcomer, where
   the newcomer was told 503. Not before it has waited 1 s, at most 8
@@ -37,7 +39,7 @@ repository and are in
   newcomer's (`Server::evictions`).
 - `anyway-http`: `Server::counters` counts what a listener turned away:
   peers, connections, requests, handshakes, and connections closed for
-  newcomers.
+  newcomers; and the service's slow answers.
 
 ## 0.1.0-beta.10
 

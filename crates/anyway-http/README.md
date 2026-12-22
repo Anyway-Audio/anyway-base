@@ -142,7 +142,7 @@ for on what is behind a path.
 | A place kept by the program after an upgrade | 10 s | the pool takes it back |
 | Seats (`seats::SeatLimits::default`) | 64 an address, 256 an IPv6 /64, 512 in all | an address past its share: 503; else a connection that waits is closed for the newcomer (below), or 503 (`api`) |
 | Connections closed for newcomers (`api`) | after 1 s without a request, 8 a second, only of an address that holds 2 more than the newcomer's | 503 |
-| Answers of a service worked out at once (`api`) | 16, on the runtime's blocking threads | the next waits |
+| Answers of a service worked out at once (`api`) | 16, on the runtime's blocking threads, with no limit on their time | the next waits; 503 at once while all 16 have run for 5 s |
 | TLS handshakes of an API listener | 64 at once, 16 an address, 5 s each | the oldest of the address with the most is closed; none holds a seat |
 | TLS handshake of a page listener | within the 5 s of its head | counts as a connection with no head |
 | Access token | what the request head holds (8 KiB) | 431 |
