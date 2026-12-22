@@ -196,6 +196,19 @@ async fn versions_and_suites_are_the_documents() {
     task.abort();
 }
 
+/// A client that has P-384 too, as browsers do, is not sent back to begin
+/// again with it.
+#[tokio::test]
+async fn a_handshake_takes_one_round_trip() {
+    let ca = Ca::new();
+    let tls = Tls::new(vec![ca.ecdsa(NAME)]).unwrap();
+    let (at, task) = listen(tls, ApiOptions::default()).await;
+    let stream = connect(at, ca.client()).await.unwrap();
+    let kind = stream.get_ref().1.handshake_kind();
+    assert_eq!(kind, Some(rustls::HandshakeKind::Full));
+    task.abort();
+}
+
 /// SSL 3 to TLS 1.1, asked for by a ClientHello of their form.
 #[tokio::test]
 async fn older_versions_are_refused() {

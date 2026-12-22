@@ -15,7 +15,8 @@
 //!
 //! Left out: the CBC and the finite-field DHE suites the document says a
 //! server SHOULD have. rustls has neither, on purpose, and every client
-//! must have the mandatory suite. ChaCha20 under TLS 1.2 is left out too:
+//! must have the mandatory suite. Keys are agreed on X25519 or P-256.
+//! ChaCha20 under TLS 1.2 is left out too:
 //! rustls has it, the document does not list it. There is no compression,
 //! no early data (a request sent in it could be replayed) and no
 //! renegotiation.
@@ -40,7 +41,7 @@ use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use rustls::crypto::CryptoProvider;
-use rustls::crypto::ring::cipher_suite;
+use rustls::crypto::ring::{cipher_suite, kx_group};
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use rustls::server::{ClientHello, ResolvesServerCert};
@@ -86,6 +87,11 @@ fn provider() -> Arc<CryptoProvider> {
     let ring = ring_provider();
     Arc::new(CryptoProvider {
         cipher_suites: SUITES.to_vec(),
+        // Not P-384, ring's third: rustls takes it before the other two
+        // whenever a client has it at all (seen with testssl.sh in every
+        // browser it imitates), which costs a second round trip, as no
+        // client begins with it, and the dearest arithmetic of the three.
+        kx_groups: vec![kx_group::X25519, kx_group::SECP256R1],
         ..ring
     })
 }
