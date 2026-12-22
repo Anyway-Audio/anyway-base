@@ -337,6 +337,7 @@ const PTP: &str = "IEEE 1588-2019";
 const ST2059: &str = "ST 2059-2:2021";
 const ST2110_10: &str = "ST 2110-10:2022";
 const RFC2974: &str = "RFC 2974";
+const RFC5905: &str = "RFC 5905";
 const AES70_1: &str = "AES70-1-2024";
 const AES70_2: &str = "AES70-2-2024";
 const AES70_3: &str = "AES70-3-2024";
@@ -396,11 +397,11 @@ const fn default_on(mut row: Departure, products: Products) -> Departure {
 /// How many rows the registry has.
 pub const DEPARTURE_COUNT: usize = DEPARTURES.len();
 
-/// The registry. Design 2.2: 24 D, 9 O and 2 X rows against the current
-/// editions (the 35 departures), 5 E rows, 11 G rows, and the S rows that
+/// The registry. Design 2.2: 26 D, 9 O and 2 X rows against the current
+/// editions (the 37 departures), 5 E rows, 11 G rows, and the S rows that
 /// have IDs.
 pub const DEPARTURES: &[Departure] = &[
-    // --- On by default (D): 24 ---
+    // --- On by default (D): 26 ---
     d(
         "aes67.priority1",
         "S1, K2",
@@ -691,6 +692,39 @@ pub const DEPARTURES: &[Departure] = &[
         ),
         "Whether AES70-2-2024 B.3.1 reaches these objects is UNVERIFIED; AES70-1-2024 \
          clause 26 rule 10 (read 2026-12-22) covers the device manager",
+    ),
+    noted(
+        d(
+            "ntp.steer-on-newest",
+            "new",
+            Kind::D,
+            CLOCK,
+            &[cl(St::Ntp, RFC5905, "11.2.3", Unrated)],
+            "the clock is steered on the survivors' newest samples, once a round",
+            "on the filters' combined offset, at each new sample of the system peer",
+            "A filter's best sample can be eight polls old; our servo would correct it twice",
+            None,
+        ),
+        "anyway-ntpd, not installed on Clock yet. The clause is plain prose, no RFC 2119 word. \
+         [client] steer_on = \"filter\" gives the RFC's rule for comparison; it is not a \
+         switch, since our servo is not tuned for it. Simulated, not measured: with a servo \
+         told a suitable interval the rule is still 5 to 11 times worse. Not compared with \
+         RFC 5905's own discipline",
+    ),
+    noted(
+        d(
+            "ntp.filter-refresh",
+            "new",
+            Kind::D,
+            CLOCK,
+            &[cl(St::Ntp, RFC5905, "10", Unrated)],
+            "the clock filter's dispersion and jitter follow every sample",
+            "they stay as they are when the least-delay sample is not new",
+            "A lucky first sample would keep the source past MAXDIST for eight polls",
+            Some("Clock: [client] refresh_dispersion = false"),
+        ),
+        "anyway-ntpd, not installed on Clock yet. The clause is plain prose, no RFC 2119 word; \
+         the RFC's Appendix A (not normative) does as we do. Simulated, not measured",
     ),
     // --- Opt-in (O): 9 ---
     d(

@@ -92,6 +92,7 @@ repo (paradiso). Every other repo already depends on Stream's crates: Route on
 | `mdns` | RFC 6762, RFC 6763 | |
 | `sap` | RFC 2974 | |
 | `ieee802` | IEEE 802-2024 8.4 (local addresses) | Identity only |
+| `ntp` | RFC 5905, with RFC 7822 | Clock's `anyway-ntpd`, not installed yet |
 | later: `aes67-2018`, `ptp-2008`, `aes70-2018` | older editions | Registry rows exist. No strict mode in the first phases |
 
 **References between standards.** The registry records which standard profiles which:
@@ -218,7 +219,7 @@ The registry is a static table in `anyway-conformance`. Its source is one data f
 
 Numbers in the "Was" column are the scorecard's 3.2 row labels.
 
-**On by default (D): 24**
+**On by default (D): 26**
 
 | ID | Was | Product | Standard, clause | Ours | Standard's | Why | Switch today |
 |---|---|---|---|---|---|---|---|
@@ -246,6 +247,8 @@ Numbers in the "Was" column are the scorecard's 3.2 row labels.
 | `st2059-2.sm-tlv-off` | K3 | Clock | ST 2059-2:2021 6.12 (shall) | Off | Sent | linuxptp followers answer each one with a multicast error | `[st2059] sm_tlv` |
 | `ptp.management-filtered` | K5 | Clock | AES67-2023 A.2.3 | The firewall drops PTP management except from `PTP_MANAGERS` | Reachable | ER 1009 hardening | the list |
 | `aes70.lock-managers` | C1 | Control face (so Route) | AES70-2-2024 B.3.1 (row M5; whether it reaches these objects is UNVERIFIED) | Device manager, subscription manager and root not lockable | Lockable | One controller cannot lock the whole device | `FaceOptions::lock_everything` |
+| `ntp.steer-on-newest` | new | Clock (`anyway-ntpd`, not installed yet) | RFC 5905 11.2.3 (plain prose) | The clock is steered on the survivors' newest samples, once a round | On the filters' combined offset | A filter's best sample can be eight polls old; our servo would correct it twice | **none**: `steer_on = "filter"` is for comparison; our servo is not tuned for it, and tuned for it the rule is still 5 to 11 times worse in simulation |
+| `ntp.filter-refresh` | new | Clock (`anyway-ntpd`, not installed yet) | RFC 5905 10 (plain prose) | The filter's dispersion and jitter follow every sample | They stay when the least-delay sample is not new | A lucky first sample would keep the source past MAXDIST for eight polls | `refresh_dispersion = false` |
 
 **Opt-in (O): 9**
 
@@ -309,9 +312,9 @@ are built.
 Not departures at all: `--nmos-allow-origin`, `--send-on-wifi`, and anonymous AES70 access
 (a security posture, F4).
 
-**Count.** 35 departures against the current editions: 24 D, 9 O and 2 X. There are also 5
+**Count.** 37 departures against the current editions: 26 D, 9 O and 2 X. There are also 5
 older-edition rows and 11 shortfalls. Once 2.3 ships, `ptp.clock-identity` retires, which leaves
-33.
+35. Two of them, the `ntp` rows, are of a program Clock does not install yet.
 
 ### 2.3 Identity under the IEEE 802 local address plan
 

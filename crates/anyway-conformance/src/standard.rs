@@ -67,6 +67,8 @@ pub enum Standard {
     Sap,
     /// IEEE 802-2024 8.4 (local addresses): identity only.
     Ieee802,
+    /// RFC 5905 (NTPv4) with RFC 7822.
+    Ntp,
     /// AES67-2018: rows exist; no strict mode yet.
     Aes67_2018,
     /// IEEE 1588-2008: rows exist; no strict mode yet.
@@ -76,7 +78,7 @@ pub enum Standard {
 }
 
 /// How many standards there are.
-pub const STANDARD_COUNT: usize = 15;
+pub const STANDARD_COUNT: usize = 16;
 
 impl Standard {
     /// Every standard, in the order a spec is printed in.
@@ -93,6 +95,7 @@ impl Standard {
         Standard::Mdns,
         Standard::Sap,
         Standard::Ieee802,
+        Standard::Ntp,
         Standard::Aes67_2018,
         Standard::Ptp2008,
         Standard::Aes70_2018,
@@ -118,6 +121,7 @@ impl Standard {
             Standard::Mdns => "mdns",
             Standard::Sap => "sap",
             Standard::Ieee802 => "ieee802",
+            Standard::Ntp => "ntp",
             Standard::Aes67_2018 => "aes67-2018",
             Standard::Ptp2008 => "ptp-2008",
             Standard::Aes70_2018 => "aes70-2018",
@@ -144,6 +148,7 @@ impl Standard {
             Standard::Mdns => "RFC 6762, RFC 6763",
             Standard::Sap => "RFC 2974",
             Standard::Ieee802 => "IEEE 802-2024 8.4",
+            Standard::Ntp => "RFC 5905 (with RFC 7822)",
             Standard::Aes67_2018 => "AES67-2018",
             Standard::Ptp2008 => "IEEE 1588-2008",
             Standard::Aes70_2018 => "AES70-2018",

@@ -17,6 +17,8 @@ To be released as `0.1.0-beta.8`, the first release from this repository.
 - New crate `anyway-conformance` (settling): the conformance switch
   every Anyway product reads its setting with. Written in Anyway
   Stream's pull request 157 and brought here before it merged there.
+  Its registry has the key `ntp` (RFC 5905) and two rows for Anyway
+  Clock's NTP daemon, `ntp.steer-on-newest` and `ntp.filter-refresh`.
 - The three crates are released from this repository
   (https://github.com/Anyway-Audio/anyway-base), with one version for all
   of them. Their names, their APIs and their features are as they were.
