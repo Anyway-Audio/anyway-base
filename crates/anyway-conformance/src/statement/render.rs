@@ -11,7 +11,7 @@ use std::format;
 use std::string::{String, ToString};
 use std::vec::Vec;
 
-use crate::registry::{Departure, DepartureSet, Id, Kind, Status};
+use crate::registry::{Departure, DepartureSet, Id, Kind};
 use crate::resolve::resolve;
 use crate::setting::{Setting, Source};
 use crate::spec::Spec;
@@ -59,9 +59,7 @@ pub(super) fn closure(standard: Standard, product: Product) -> Vec<Id> {
     Id::all()
         .filter(|id| {
             let d = id.departure();
-            d.status == Status::Live
-                && d.applies_to(product)
-                && d.standards().any(|s| family.contains(&s))
+            d.is_live(product) && d.standards().any(|s| family.contains(&s))
         })
         .collect()
 }

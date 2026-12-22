@@ -59,6 +59,6 @@ pub use registry::{
     Clause, DEPARTURE_COUNT, DEPARTURES, Departure, DepartureSet, Id, Kind, Status, Strength, id,
 };
 pub use resolve::{Effective, Origin, Refusal, Refused, Resolved, resolve};
-pub use setting::{Pinned, Setting, Source};
+pub use setting::{Setting, SettingRefused, Source};
 pub use spec::{ParseError, ParseErrorKind, Spec};
 pub use standard::{Level, Product, Products, STANDARD_COUNT, Standard};

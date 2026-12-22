@@ -9,7 +9,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyway_conformance::statement::{Claim, Facts, Job, Mode, registry_only};
-use anyway_conformance::{DEPARTURES, Kind, Product, Standard, Status};
+use anyway_conformance::{DEPARTURES, Kind, Product, Standard};
 
 fn here(path: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join(path)
@@ -167,10 +167,10 @@ fn no_facts_no_claim() {
             !page.contains("conforms") && !page.contains("implements"),
             "{p}"
         );
-        for d in DEPARTURES.iter().filter(|d| d.status == Status::Live) {
+        for d in DEPARTURES {
             assert_eq!(
                 page.contains(&format!("| `{}` |", d.id)),
-                d.applies_to(p),
+                d.is_live(p),
                 "{p} {}",
                 d.id
             );
@@ -230,8 +230,7 @@ fn conforms_only_when_nothing_is_left() {
         for s in Standard::ALL {
             let has = |kinds: &[Kind], residual: bool| {
                 DEPARTURES.iter().any(|d| {
-                    d.status == Status::Live
-                        && d.applies_to(p)
+                    d.is_live(p)
                         && kinds.contains(&d.kind)
                         && d.standards().any(|c| c == s)
                         && (!residual || d.switch.is_none() || d.kind == Kind::G)

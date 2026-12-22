@@ -366,7 +366,7 @@ fn live(id: Id, product: Product, at: &str, out: &mut Vec<String>) {
     let d = id.departure();
     if !d.applies_to(product) {
         out.push(format!("{at}: {id} is not a departure of {product}"));
-    } else if let Status::Retired { release } = d.status {
+    } else if let Status::Retired { release } = d.status(product) {
         out.push(format!("{at}: {id} was retired in {release}"));
     }
 }

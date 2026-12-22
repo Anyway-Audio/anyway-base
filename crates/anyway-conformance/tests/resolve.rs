@@ -4,8 +4,8 @@
 //! The resolver, by example (design 1.5, 3.3, 3.6).
 
 use anyway_conformance::{
-    DepartureSet, Kind, Level, Origin, Pinned, Product, Setting, Source, Spec, Standard, id,
-    resolve,
+    DepartureSet, Kind, Level, Origin, Product, Setting, SettingRefused, Source, Spec, Standard,
+    id, resolve,
 };
 
 fn setting(text: &str) -> Setting {
@@ -300,7 +300,7 @@ fn the_command_line_pins_the_setting() {
     assert!(s.is_pinned());
     assert_eq!(
         s.apply(Source::Runtime, &Spec::parse("anyway").unwrap()),
-        Err(Pinned)
+        Err(SettingRefused::Pinned)
     );
     assert_eq!(s.spec().to_string(), "strict");
     let mut f = Setting::from_spec(Source::File, &Spec::parse("strict").unwrap());
@@ -312,18 +312,22 @@ fn the_command_line_pins_the_setting() {
 #[test]
 fn retired_rows_are_never_on() {
     for text in ["anyway", "strict", "strict,ptp.clock-identity=on"] {
-        for p in Product::ALL {
-            let Ok(r) = resolve(&setting(text), p, DepartureSet::EMPTY) else {
-                continue;
-            };
-            for name in ["ptp.clock-identity", "aes67.master-ranges"] {
-                assert!(!r.is_on(id(name)), "{text}: {name} on {p}");
-            }
+        let r = resolve(&setting(text), Product::Stream, DepartureSet::EMPTY).unwrap();
+        for name in [
+            "ptp.clock-identity",
+            "ptp.profile-identifier",
+            "aes67.master-ranges",
+        ] {
+            assert!(!r.is_on(id(name)), "{text}: {name}");
         }
     }
-    // Still parseable, and listed for a warning.
+    // Still parseable, and listed for a warning where it is retired.
     let spec = Spec::parse("strict,ptp.clock-identity=on").unwrap();
-    assert_eq!(spec.retired(), flags(&["ptp.clock-identity"]));
+    assert_eq!(
+        spec.retired(Product::Stream),
+        flags(&["ptp.clock-identity"])
+    );
+    assert_eq!(spec.retired(Product::Clock), DepartureSet::EMPTY);
 }
 
 #[test]
@@ -391,7 +395,99 @@ fn the_command_line_wins_in_any_order() {
     a.apply(Source::CommandLine, &cli).unwrap();
     let mut b = Setting::new();
     b.apply(Source::CommandLine, &cli).unwrap();
-    assert_eq!(b.apply(Source::Runtime, &rt), Err(Pinned));
+    assert_eq!(b.apply(Source::Runtime, &rt), Err(SettingRefused::Pinned));
     assert_eq!(a, b);
     assert_eq!(a.spec().to_string(), "strict");
+}
+
+/// Review of #4, A2: Stream carries phase 2 out; Route pins an older
+/// Stream and Clock runs ptp4l, so there the rows are still in force.
+#[test]
+fn a_row_is_retired_only_for_the_product_that_carried_it_out() {
+    let on = |p, text: &str, name| {
+        resolve(&setting(text), p, DepartureSet::EMPTY)
+            .unwrap()
+            .is_on(id(name))
+    };
+    for (name, still) in [
+        ("ptp.clock-identity", &[Product::Clock, Product::Route][..]),
+        ("ptp.profile-identifier", &[Product::Route]),
+        ("aes67.master-ranges", &[Product::Route]),
+    ] {
+        assert!(!on(Product::Stream, "anyway", name), "{name}");
+        for &p in still {
+            assert!(on(p, "anyway", name), "{name} on {p}");
+        }
+    }
+}
+
+/// Review of #4, A3: a row that is on by default and has no switch that
+/// turns it off is residual under strict, not left out.
+#[test]
+fn a_default_listener_strict_cannot_turn_off_is_residual() {
+    let r = resolve(&setting("strict"), Product::Route, DepartureSet::EMPTY).unwrap();
+    let row = id("aes70.private-listener");
+    assert!(r.residual().contains(row), "{}", r.status_line());
+    // Given as a flag it is still refused.
+    let e = resolve(
+        &setting("strict"),
+        Product::Route,
+        flags(&["aes70.private-listener"]),
+    );
+    assert_eq!(e.unwrap_err().ids(), flags(&["aes70.private-listener"]));
+    // Asked for off by name: the same, it cannot be.
+    let r = resolve(
+        &setting("anyway,aes70.private-listener=off"),
+        Product::Route,
+        DepartureSet::EMPTY,
+    )
+    .unwrap();
+    assert!(r.residual().contains(row));
+}
+
+/// Review of #4, A3: the built-in default is not a layer a product may
+/// give.
+#[test]
+fn the_built_in_default_cannot_be_replaced() {
+    let mut s = Setting::new();
+    assert!(
+        s.apply(Source::Builtin, &Spec::parse("strict").unwrap())
+            .is_err()
+    );
+    assert_eq!(s, Setting::new());
+}
+
+/// Review of #4, A3: each election row is its own switch, and its text
+/// says so.
+#[test]
+fn the_election_rows_switch_one_by_one() {
+    let rows = [
+        "ptp.follow-then-take-over",
+        "ptp.serve-hold",
+        "ptp.two-worse-announces",
+    ];
+    for one in rows {
+        assert!(
+            !id(one).departure().switch.unwrap().contains("together"),
+            "{one}"
+        );
+        let r = resolve(
+            &setting(&format!("strict,{one}=on")),
+            Product::Stream,
+            DepartureSet::EMPTY,
+        )
+        .unwrap();
+        for other in rows {
+            assert_eq!(r.is_on(id(other)), other == one);
+        }
+    }
+}
+
+#[test]
+fn routes_grandmaster_id_is_a_shortfall_too() {
+    assert!(
+        id("aes67.gmid-eui64")
+            .departure()
+            .applies_to(Product::Route)
+    );
 }

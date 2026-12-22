@@ -10,12 +10,20 @@ Self-assessed, for 0.0.0 (an example for the tests). A standard without a statem
 |---|---|---|---|
 | IEEE 1588-2019 (with a-2023, b-2022, c-2024, d-2023, e-2024) | no claim | no claim | none yet |
 | AES67-2023 (PTP on the IEEE 1588-2019 basis) | no claim | no claim | none yet |
-| SMPTE ST 2059-2:2021 | implements, with 2 departures and 2 open requirements | implements, with 1 departure and 2 open requirements | [st2059-2.md](st2059-2.md) |
+| SMPTE ST 2059-2:2021 | implements, with 3 departures and 2 open requirements | implements, with 2 departures and 2 open requirements | [st2059-2.md](st2059-2.md) |
 | SMPTE ST 2110-10:2022 | no claim | no claim | none yet |
 
 ## IEEE 1588-2019 (with a-2023, b-2022, c-2024, d-2023, e-2024)
 
 No claim. Known so far:
+
+### Departures
+
+On as delivered.
+
+| Departure | Clause | Here | The standard | Reason | Switch | Under strict |
+|---|---|---|---|---|---|---|
+| `ptp.clock-identity` | IEEE 1588-2019 7.5.2.2.1 (shall); IEEE 1588-2019 7.5.2.2.2.2 (shall) | the 2008 EUI-64 form from the MAC (FF-FE in the middle); random with no MAC; on Clock, ptp4l's own | an NUI-48 plus two octets, or an NUI-64; the first three octets an OUI or a CID | The old form; the local-plan identity (the identity module) replaces it | none | stays |
 
 ### Shortfalls
 
@@ -48,6 +56,14 @@ On as delivered.
 | `aes67.delay-req-interval` | AES67-2023 A.2.2 (shall) | logMinDelayReqInterval -3 (8/s) | logMinDelayReqInterval 0 | A tighter delay figure | Clock: timing = "aes67" | off |
 | `ptp.management-filtered` | AES67-2023 A.2.3 (shall) | the firewall drops PTP management except from PTP_MANAGERS | management reachable | ER 1009 hardening | Clock: the PTP_MANAGERS list | off |
 
+### Departures from the standards it builds on
+
+On as delivered, against a standard this one references.
+
+| Departure | Clause | Here | The standard | Reason | Switch | Under strict |
+|---|---|---|---|---|---|---|
+| `ptp.clock-identity` | IEEE 1588-2019 7.5.2.2.1 (shall); IEEE 1588-2019 7.5.2.2.2.2 (shall) | the 2008 EUI-64 form from the MAC (FF-FE in the middle); random with no MAC; on Clock, ptp4l's own | an NUI-48 plus two octets, or an NUI-64; the first three octets an OUI or a CID | The old form; the local-plan identity (the identity module) replaces it | none | stays |
+
 ### Shortfalls
 
 Not deliberate: not built yet, and no setting changes them.
@@ -55,7 +71,7 @@ Not deliberate: not built yet, and no setting changes them.
 | Departure | Clause | Here | The standard | Reason | Switch | Under strict |
 |---|---|---|---|---|---|---|
 | `aes67.p2p-profile` | AES67-2023 4.0 (shall); IEEE 1588-2019 I.4 | ptp4l is rendered end-to-end only | the peer-to-peer default profile too | Not built | none | stays |
-| `aes67.gmid-eui64` | AES67-2023 3.19 (definition); AES67-2023 3.20 (definition) | the grandmaster ID is an ELI-48 plus two octets, not an EUI-64 | the grandmaster ID defined as an EUI-64 | AES67-2023 4.0 lets the 1588-2019 basis stand | none | stays |
+| `aes67.gmid-eui64` | AES67-2023 3.19 (definition); AES67-2023 3.20 (definition) | the grandmaster ID is an ELI-48 plus two octets, not an EUI-64, from the release that retires ptp.clock-identity for the product | the grandmaster ID defined as an EUI-64 | AES67-2023 4.0 lets the 1588-2019 basis stand | none | stays |
 
 ### Recorded choices
 
@@ -83,6 +99,7 @@ On as delivered, against a standard this one references.
 
 | Departure | Clause | Here | The standard | Reason | Switch | Under strict |
 |---|---|---|---|---|---|---|
+| `ptp.clock-identity` | IEEE 1588-2019 7.5.2.2.1 (shall); IEEE 1588-2019 7.5.2.2.2.2 (shall) | the 2008 EUI-64 form from the MAC (FF-FE in the middle); random with no MAC; on Clock, ptp4l's own | an NUI-48 plus two octets, or an NUI-64; the first three octets an OUI or a CID | The old form; the local-plan identity (the identity module) replaces it | none | stays |
 | `st2059-2.sm-tlv-off` | ST 2059-2:2021 6.12 (shall) | the SM TLV is not sent | the SM TLV is sent | linuxptp followers answer each one with a multicast error | Clock: [st2059] sm_tlv | off |
 
 ### Shortfalls

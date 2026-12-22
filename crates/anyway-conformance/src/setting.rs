@@ -52,17 +52,28 @@ impl fmt::Display for Source {
     }
 }
 
-/// A change at run time, refused because the command line pinned the
-/// setting.
+/// Why [`Setting::apply`] changed nothing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct Pinned;
+#[non_exhaustive]
+pub enum SettingRefused {
+    /// A change at run time, and the command line pinned the setting.
+    Pinned,
+    /// A spec for [`Source::Builtin`], which is `anyway` and stays so.
+    Builtin,
+}
 
-impl fmt::Display for Pinned {
+impl fmt::Display for SettingRefused {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(
-            "the conformance setting was given with --conformance on the command line, \
-             so it cannot be changed at run time",
-        )
+        f.write_str(match self {
+            SettingRefused::Pinned => {
+                "the conformance setting was given with --conformance on the command line, \
+                 so it cannot be changed at run time"
+            }
+            SettingRefused::Builtin => {
+                "the built-in conformance setting cannot be replaced: give the setting from \
+                 the product's file or the command line"
+            }
+        })
     }
 }
 
@@ -97,7 +108,8 @@ impl Setting {
     /// The built-in default with one spec over it.
     pub fn from_spec(source: Source, spec: &Spec) -> Setting {
         let mut s = Setting::new();
-        // Only Runtime can be refused, and nothing has pinned a new setting.
+        // Nothing has pinned a new setting; `Builtin` is refused, and the
+        // default stays.
         let _ = s.apply(source, spec);
         s
     }
@@ -107,9 +119,13 @@ impl Setting {
     /// in, with one exception, which is the pin: a spec from the command
     /// line pins the setting, so a run-time change is then refused and
     /// nothing is changed, and a run-time layer laid before it is dropped.
-    pub fn apply(&mut self, source: Source, spec: &Spec) -> Result<(), Pinned> {
+    /// The built-in default is not a source to give: it is refused.
+    pub fn apply(&mut self, source: Source, spec: &Spec) -> Result<(), SettingRefused> {
+        if source == Source::Builtin {
+            return Err(SettingRefused::Builtin);
+        }
         if source == Source::Runtime && self.is_pinned() {
-            return Err(Pinned);
+            return Err(SettingRefused::Pinned);
         }
         if source == Source::CommandLine {
             self.layers[Source::Runtime as usize] = None;

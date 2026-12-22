@@ -209,7 +209,7 @@ The conflict table from the scorecard (3.3) becomes registry data. Each row is t
 | `products` | which products have it |
 | `switch` | the flag or setting, or none |
 | `strict_ok` | true only for an operator list that the standard permits (for example a leader allow-list) |
-| `status` | live, or retired with a release |
+| `retired` | the products that no longer have it, each with the release that carried it out (live for the rest) |
 
 The registry is a static table in `anyway-conformance`. Its source is one data file
 (`registry.toml`) built into the crate.
@@ -283,11 +283,11 @@ are built.
 
 | ID | Product | Standard, clause or audit row | What is missing |
 |---|---|---|---|
-| `aes67.master-ranges` | Stream | AES67-2023 A.2.2 ranges (S8) | Interval ranges are fixed when serving under the AES67 profiles |
+| `aes67.master-ranges` | Stream, Route | AES67-2023 A.2.2 ranges (S8) | Interval ranges are fixed when serving under the AES67 profiles |
 | `ptp.port-states` | Stream | 1588-2019, audit row A2 | PRE_MASTER, UNCALIBRATED, PASSIVE |
 | `ptp.time-source` | Stream | 1588-2019, audit rows A27, A29 | timeSource fixed at 0xA0; currentUtcOffsetValid taken from the NTP-kept clock |
 | `aes67.p2p-profile` | Clock | AES67-2023 4.0 (default profile I.4) | ptp4l is rendered E2E only (K4) |
-| `aes67.gmid-eui64` | Stream, Clock | AES67-2023 3.19, 3.20 (definitions) | After 2.3 the grandmaster ID is an ELI-based identity, not an EUI-64. Declared: 4.0 lets the 1588-2019 basis stand |
+| `aes67.gmid-eui64` | Stream, Clock, Route | AES67-2023 3.19, 3.20 (definitions) | After 2.3 the grandmaster ID is an ELI-based identity, not an EUI-64. Declared: 4.0 lets the 1588-2019 basis stand |
 | `aes70.exception-events` | Control | AES70-3-2024, rows R26, M27 | No exception notification |
 | `aes70.no-listener` | Control | AES70-3-2024, row R74 | A server with no listener is allowed |
 | `aes70.client-version` | Control | AES70-3-2024, row C7 | The client does not read GetOcaVersion or ClassVersion |
@@ -666,6 +666,8 @@ Decided in building `anyway-conformance`:
 - **O rows on by default in one product** (`aes70.private-listener` in Route): `default_on`
   makes the row behave as a D row there, with its switch. The phone's `aes67.no-ptp` is the
   same field on an X row: under strict AES67 the phone is refused, naming AES67-2023 4.0.
+  Under strict such a row is residual: its switch turns it on, and nothing turns it off yet
+  (added after the review of Base pull request 4).
 - **An O row set `=off` while its flag is given** is refused, as under strict.
 - **Older editions.** `ptp-2008`, `aes67-2018` and `aes70-2018` parse; `=strict` on them is
   refused until they have a strict mode. Their E rows are never active or residual.
@@ -763,24 +765,29 @@ What landed in Anyway Stream, and where it differs from the plan above.
   TSDELAY, except with `--card`, whose delay is not known, where the row
   stays on and a line says so; `receive --sync-failure` defaults to
   `report`.
-- Retired: `ptp.clock-identity` (the local plan, 2.3, in every mode;
+- Retired, for Stream only (Route pins an older Stream and Clock runs ptp4l, so there
+  the rows stay live until each carries the change out):
+  `ptp.clock-identity` (the local plan, 2.3, in every mode;
   **Breaking**), `aes67.master-ranges` (the interval flags under the AES67
   profiles, within A.2.2: announce 0 to 4, sync -4 to 1, delay request
   -3 to 5 and the Sync interval's to 5 more, timeout 2 to 10), and
   `ptp.profile-identifier` (1588-2019 I.3.1 and I.4.1 identifiers in
   PTP 2.1, J.3.1 and J.4.1's in 2.0).
-- The identity's key: a 16-octet secret per account, made once, kept
-  owner-only in the state directory (`clock-identity.key`). The built-in
-  public key only where no file can be kept. The secret's file going
-  changes the identity.
+- The identity's key: the system's machine ID (`/etc/machine-id`, the Mac's
+  hardware UUID, Windows' `MachineGuid`), the same for every account and
+  service. With none, a secret kept for the account (`clock-identity.key`);
+  with neither, the built-in public key. `anyway ptp` says which. (The first
+  form, an account's secret always, gave one card several identities.)
 - Found in review of the stream, applied in every mode, not departures:
   the own-versus-foreign comparison is 1588-2019 9.3.4 in full (the same
   grandmaster branch, stepsRemoved and port identities); TAI − UTC comes
   from the kernel or a leap-seconds.list in date, or the leader, and is
   announced valid only then; a twin makes a clock with a made identity
-  take a new random one, rate-limited by `DuplicateBackoff` (the #157
-  rule), and the limit left by forged Announces under this clock's
-  identity is in docs/robustness.md.
+  take a new random one, once in a run: what carries that one afterwards
+  is forged, dropped and counted, so `DuplicateBackoff` (the #157 rule) is
+  not needed there. Not where the clock has an allow-list, since other
+  clocks' lists would refuse the new identity. An Announce naming the clock
+  itself as grandmaster is never followed.
 - Wire checks (6.2): Stream's `crates/anyway-stream/tests/conformance_wire.rs`, on
   loopback in a network namespace, domain 110: a strict clock's
   Announces (interval, priority1, currentUtcOffsetValid) against the same
