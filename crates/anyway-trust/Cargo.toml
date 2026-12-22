@@ -1,0 +1,37 @@
+[package]
+name = "anyway-trust"
+description = "Device identity keys, pairing by a pasted line and six spoken digits, the store of approved peers, revocation and key rotation, with no I/O: the part of secure control that Anyway Control, Route, Stream's links and the phone share."
+edition = "2024"
+rust-version.workspace = true
+license.workspace = true
+version.workspace = true
+repository.workspace = true
+homepage.workspace = true
+keywords = ["pairing", "identity", "p256", "audio", "no-std"]
+categories = ["authentication", "cryptography", "no-std"]
+publish = true
+
+# Every algorithm is a RustCrypto crate's (Apache-2.0 OR MIT), pure Rust and
+# no_std; none is written here.
+[dependencies]
+# ECDSA over P-256, deterministic (RFC 6979), and the key's DER forms.
+p256 = { version = "0.14.0", default-features = false, features = ["alloc", "ecdsa", "pkcs8"] }
+# SHA-256: fingerprints, the commitment, the six digits.
+sha2 = { version = "0.11.0", default-features = false }
+# HMAC-SHA-256: the proof that a caller holds a pairing line's secret.
+hmac = { version = "0.13.0", default-features = false }
+# Comparisons that take the same time whatever differs.
+subtle = { version = "2.6.1", default-features = false }
+# Secrets wiped when dropped.
+zeroize = { version = "1.8.2", default-features = false, features = ["alloc"] }
+# The pairing line's text.
+base64ct = { version = "1.8.0", default-features = false, features = ["alloc"] }
+# The store's file.
+serde = { version = "1.0.230", default-features = false, features = ["alloc", "derive"] }
+serde_json = { version = "1.0.157", default-features = false, features = ["alloc", "raw_value"] }
+
+[dev-dependencies]
+proptest = { version = "1", default-features = false, features = ["std"] }
+
+[package.metadata.docs.rs]
+all-features = true
