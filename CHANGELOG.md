@@ -89,6 +89,26 @@ repository and are in
   on TAI; `SysConfig`, `SysStatus`, `SysState`, `sys::Method`,
   `OffsetSource`, `Action` and `Tuning` are `#[non_exhaustive]`; no type
   of `libc` is in the API. `publish = false` until its first publish.
+  Its `steerers` module, from Anyway Stream's `phc_tools::linux`, finds
+  another program that already steers the clock. Since Anyway Stream's:
+  it says so when it runs in a container, which sees its own processes
+  only, and when a process cannot be read; an unreadable `/proc` is an
+  error (`steerers()`, which hid it, is gone, and `look_for_steerers`
+  returns a `Look`); it knows `anyway-ntpd`, ntpd-rs, `busybox ntpd` and
+  `ptp4l --time_stamping software`; it reads options as getopt does
+  (`chronyd -uproxy` is not `-x`); `phc2sys -c eth1` and an ended
+  program not yet reaped are no steerers of the system clock.
+
+### `anyway-link-core` (new)
+
+- New crate `anyway-link-core` (settling): the logic of audio links between two
+  sites, with no I/O: the address rule (private networks and VPNs only),
+  calling and answering, the messages (version 2), requests for lost
+  packets and the cap on copies, the delay that is measured and then held,
+  and the breaker for a line that carries too little. `no_std` with
+  `alloc`, no dependencies. Written in Anyway Stream (its pull request
+  166), which uses it for `anyway link`; never published from there. It
+  has been through a security review there.
 
 ### `anyway-analyzer`
 

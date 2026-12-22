@@ -213,7 +213,7 @@ jobs:
         env:
           SECONDS_EACH: ${{ github.event_name == 'pull_request' && '10' || '60' }}
         run: |
-          for target in rtp sdp sap ptp rtsp dns_wire dns_message pcm_decode analyzer; do
+          for target in rtp sdp sap ptp rtsp dns_wire dns_message pcm_decode link analyzer; do
             mkdir -p "$RUNNER_TEMP/corpus/$target"
             cargo +nightly-2026-12-01 fuzz run "$target" "$RUNNER_TEMP/corpus/$target" "corpus/$target" -- -max_total_time="$SECONDS_EACH"
           done
