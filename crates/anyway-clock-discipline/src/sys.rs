@@ -190,6 +190,7 @@ impl SysConfig {
 
 /// Where it is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum SysState {
     /// No reading yet.
     Starting,
@@ -215,6 +216,7 @@ impl SysState {
 
 /// The state for a status line.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct SysStatus {
     /// Where it is.
     pub state: SysState,

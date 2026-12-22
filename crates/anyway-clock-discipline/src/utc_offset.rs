@@ -32,6 +32,7 @@ pub const DEFAULT_LEAP_FILE: &str = "/usr/share/zoneinfo/leap-seconds.list";
 
 /// Where a TAI − UTC figure came from.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum OffsetSource {
     /// Given by the person running it.
     Given,

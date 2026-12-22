@@ -23,8 +23,9 @@ repository and are in
   at any poll interval; it was the fourth, and as few as two or as many
   as 48 once the interval had changed); `reading_with` passes over a
   reading near a leap second for a reference on UTC as it does for one
-  on TAI; `SysConfig`, `sys::Method`, `Action` and `Tuning` are
-  `#[non_exhaustive]`; no type of `libc` is in the API.
+  on TAI; `SysConfig`, `SysStatus`, `SysState`, `sys::Method`,
+  `OffsetSource`, `Action` and `Tuning` are `#[non_exhaustive]`; no type
+  of `libc` is in the API. `publish = false` until its first publish.
 - `anyway-ptp-servo`: `sim` gains what the NTP poll tests need (from
   the same pull request); additions only.
 

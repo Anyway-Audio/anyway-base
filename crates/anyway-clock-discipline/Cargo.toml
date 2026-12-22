@@ -11,8 +11,11 @@ homepage.workspace = true
 keywords = ["aes67", "audio", "aoip", "ptp", "ntp"]
 categories = ["multimedia::audio", "network-programming"]
 # For Anyway Stream (whose phc_tools re-export it) and Anyway Clock's NTP
-# daemon. Not on crates.io yet: the owner's OK first.
+# daemon.
 readme = "README.md"
+# Until the owner has made its first publish on crates.io by hand; then
+# this line goes, and the publish workflow takes over.
+publish = false
 
 # How settled the API is (README.md, "Versions and stability").
 [package.metadata.anyway]
