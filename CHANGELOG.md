@@ -12,7 +12,9 @@ repository and are in
 
 ## Unreleased
 
-To be released as `0.1.0-beta.8`, the first release from this repository.
+## 0.1.0-beta.8
+
+The first release from this repository.
 
 - New crate `anyway-clock-discipline` (settling): the system-clock
   discipline of Anyway Stream's `anyway phc sys` and of Anyway Clock's
