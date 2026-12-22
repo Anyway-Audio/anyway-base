@@ -18,6 +18,10 @@ Anyway program that steers a clock. Part of
 - `linux::SystemClock` (Linux only): `CLOCK_REALTIME` steered through
   `clock_adjtime`, taken over from the kernel's own discipline, a leap
   second armed in the kernel.
+- `phc::PhcReader` (Linux only): a network card's clock read against the
+  system clock, by the best method the card offers.
+- `pps::PpsReader` (Linux only): a kernel source of a pulse per second
+  (`/dev/ppsN`), one pulse at a time.
 - `Oscillator`: the models the Kalman servo is given (a measured crystal,
   typical TCXO and OCXO figures, or your own Allan deviations).
 

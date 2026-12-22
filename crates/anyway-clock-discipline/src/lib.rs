@@ -17,6 +17,8 @@
 //!   leap second armed in the kernel.
 //! * [`steerers`] (Linux only): whether another program already steers
 //!   the clock.
+//! * [`phc`] (Linux only): a card's clock read against the system clock.
+//! * [`pps`] (Linux only): a kernel source of a pulse per second read.
 //! * The oscillator models the Kalman servo is given ([`Oscillator`]) and
 //!   [`make_servo`].
 //!
@@ -41,6 +43,10 @@ pub mod utc_offset;
 
 #[cfg(all(feature = "std", target_os = "linux"))]
 pub mod linux;
+#[cfg(all(feature = "std", target_os = "linux"))]
+pub mod phc;
+#[cfg(all(feature = "std", target_os = "linux"))]
+pub mod pps;
 #[cfg(all(feature = "std", target_os = "linux"))]
 pub mod steerers;
 
