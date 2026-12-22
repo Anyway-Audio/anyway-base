@@ -11,13 +11,15 @@
 use crate::key::Fingerprint;
 use crate::rotation::{MAX_CHAIN, RotationError, links};
 use alloc::boxed::Box;
+use alloc::collections::BTreeMap;
+use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt;
 use core::net::IpAddr;
-use serde::de::DeserializeOwned;
+use serde::de::{DeserializeOwned, Error, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use serde_json::value::{RawValue, to_raw_value};
+use serde_json::value::RawValue;
 
 /// The most peers one device approves.
 pub const MAX_PEERS: usize = 64;
@@ -30,9 +32,23 @@ pub const MAX_BOOK_BYTES: usize = 256 * 1024;
 /// The file's version.
 const VERSION: u32 = 1;
 
-/// What a host puts in the store as [`PeerBook`]'s `T` or `S`: a struct with
-/// serde's traits. Give it `#[serde(deny_unknown_fields)]`, so that what an
-/// older program does not know is refused and not passed over.
+/// What a host puts in the store as [`PeerBook`]'s `T` or `S`: a type with
+/// serde's traits.
+///
+/// The store does not trust it to be strict. What it reads is written again
+/// and compared, as JSON, with what was there: a field it does not know, one
+/// it filled in (`#[serde(default)]`), a `null` it leaves out or a number in
+/// another form is a difference, and the text counts as not known. So:
+///
+/// - Give it `#[serde(deny_unknown_fields)]` all the same, to say so.
+/// - A `default` is for a field that is left out when it has that value
+///   (`skip_serializing_if`), as an `Option` is; a field added later must be
+///   one of those, or every older file is refused.
+/// - `T` is an object as JSON, with no field `for`: a struct. `S` may be
+///   anything, but its part of the file must be there, for an `Option` too.
+/// - What is written must read back equal: no `#[serde(skip)]` over
+///   something that counts. [`PeerBook::approve`] and [`PeerBook::to_json`]
+///   refuse what does not ([`BookError::HostPart`]).
 pub trait Part: Clone + PartialEq + fmt::Debug + Serialize + DeserializeOwned {}
 
 impl<P: Clone + PartialEq + fmt::Debug + Serialize + DeserializeOwned> Part for P {}
@@ -44,8 +60,7 @@ pub struct Nothing {}
 
 /// What a peer is approved for. Never more than one thing: a link's peer
 /// has no say over the controls.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase", tag = "for", deny_unknown_fields)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Use<T> {
     /// It controls this device, on the host's terms (a role, say).
@@ -56,8 +71,129 @@ pub enum Use<T> {
     Link {},
     /// Something this version does not know, written by a newer one: it
     /// gives nothing. Kept as it was written, for the newer one.
-    #[serde(skip)]
     Unknown {},
+}
+
+impl<T: Part> Use<T> {
+    /// As the file has it: an object with `for`, and the host's terms beside
+    /// it. `None` for terms that are no object, and for the unknown.
+    fn write(&self) -> Option<String> {
+        let terms = match self {
+            Use::Control(terms) => serde_json::to_string(terms).ok()?,
+            Use::Device {} => return Some(String::from(r#"{"for":"device"}"#)),
+            Use::Link {} => return Some(String::from(r#"{"for":"link"}"#)),
+            Use::Unknown {} => return None,
+        };
+        let fields = terms.strip_prefix('{')?.strip_suffix('}')?;
+        let comma = if fields.is_empty() { "" } else { "," };
+        Some(format!(r#"{{"for":"control"{comma}{fields}}}"#))
+    }
+
+    /// Reads one; `None` when it is not known in every detail, which is when
+    /// it would not be written as it is here.
+    fn read(text: &str) -> Option<Use<T>> {
+        let mut fields: BTreeMap<String, Box<RawValue>> = serde_json::from_str(text).ok()?;
+        let kind: String = serde_json::from_str(fields.remove("for")?.get()).ok()?;
+        let known = match kind.as_str() {
+            "control" => {
+                let terms = serde_json::to_string(&fields).ok()?;
+                Use::Control(serde_json::from_str(&terms).ok()?)
+            }
+            "device" => Use::Device {},
+            "link" => Use::Link {},
+            _ => return None,
+        };
+        same(text, &known.write()?).then_some(known)
+    }
+
+    /// Whether it reads back as it is.
+    fn holds(&self) -> bool {
+        self.write().and_then(|text| Use::read(&text)).as_ref() == Some(self)
+    }
+}
+
+/// Reads the host's part of the file, as [`Use::read`].
+fn read_settings<S: Part>(text: &str) -> Option<S> {
+    let known: S = serde_json::from_str(text).ok()?;
+    same(text, &serde_json::to_string(&known).ok()?).then_some(known)
+}
+
+/// Whether two texts are the same JSON, whatever the order of fields and the
+/// space between; no for one that has a field twice.
+fn same(a: &str, b: &str) -> bool {
+    let read = |text| serde_json::from_str::<Json>(text).ok();
+    read(a).is_some_and(|a| Some(a) == read(b))
+}
+
+/// JSON to compare. `serde_json::Value` takes the last of a field that is
+/// there twice; this refuses it.
+#[derive(PartialEq)]
+enum Json {
+    Null,
+    Bool(bool),
+    Number(serde_json::Number),
+    Text(String),
+    List(Vec<Json>),
+    Object(BTreeMap<String, Json>),
+}
+
+impl<'de> Deserialize<'de> for Json {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Json, D::Error> {
+        d.deserialize_any(JsonVisitor)
+    }
+}
+
+struct JsonVisitor;
+
+impl<'de> Visitor<'de> for JsonVisitor {
+    type Value = Json;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("JSON with no field twice")
+    }
+
+    fn visit_unit<E: Error>(self) -> Result<Json, E> {
+        Ok(Json::Null)
+    }
+
+    fn visit_bool<E: Error>(self, v: bool) -> Result<Json, E> {
+        Ok(Json::Bool(v))
+    }
+
+    fn visit_u64<E: Error>(self, v: u64) -> Result<Json, E> {
+        Ok(Json::Number(v.into()))
+    }
+
+    fn visit_i64<E: Error>(self, v: i64) -> Result<Json, E> {
+        Ok(Json::Number(v.into()))
+    }
+
+    fn visit_f64<E: Error>(self, v: f64) -> Result<Json, E> {
+        let number = serde_json::Number::from_f64(v);
+        number.map(Json::Number).ok_or_else(|| E::custom("number"))
+    }
+
+    fn visit_str<E: Error>(self, v: &str) -> Result<Json, E> {
+        Ok(Json::Text(v.into()))
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Json, A::Error> {
+        let mut list = Vec::new();
+        while let Some(v) = seq.next_element()? {
+            list.push(v);
+        }
+        Ok(Json::List(list))
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Json, A::Error> {
+        let mut object = BTreeMap::new();
+        while let Some((k, v)) = map.next_entry()? {
+            if object.insert(k, v).is_some() {
+                return Err(A::Error::custom("a field twice"));
+            }
+        }
+        Ok(Json::Object(object))
+    }
 }
 
 /// Who made a change: to show and to log, never to decide by. A peer's name
@@ -234,9 +370,9 @@ struct PeerEntry {
 impl<T: Part> From<PeerEntry> for Peer<T> {
     fn from(e: PeerEntry) -> Peer<T> {
         let text = e.r#use.get();
-        let (r#use, raw) = match serde_json::from_str(text) {
-            Ok(known) => (known, None),
-            Err(_) => (Use::Unknown {}, Some(String::from(text))),
+        let (r#use, raw) = match Use::read(text) {
+            Some(known) => (known, None),
+            None => (Use::Unknown {}, Some(String::from(text))),
         };
         Peer {
             key: e.key,
@@ -251,22 +387,22 @@ impl<T: Part> From<PeerEntry> for Peer<T> {
     }
 }
 
-impl<T: Part> From<&Peer<T>> for PeerEntry {
-    fn from(p: &Peer<T>) -> PeerEntry {
+impl PeerEntry {
+    /// `None` when the host's terms have no form in the file.
+    fn of<T: Part>(p: &Peer<T>) -> Option<PeerEntry> {
         let r#use = match &p.raw {
-            Some(text) => RawValue::from_string(text.clone()),
-            None => to_raw_value(&p.r#use),
+            Some(text) => text.clone(),
+            None => p.r#use.write()?,
         };
-        PeerEntry {
+        Some(PeerEntry {
             key: p.key,
             name: p.name.clone(),
-            // Text that was read as JSON, or a plain enum.
-            r#use: r#use.expect("a use has a JSON form"),
+            r#use: RawValue::from_string(r#use).ok()?,
             added: p.added,
             added_by: p.added_by.clone(),
             was: p.was.clone(),
             last_address: p.seen_at.as_ref().map(|at| at.0),
-        }
+        })
     }
 }
 
@@ -297,6 +433,9 @@ pub enum BookError {
     BadName,
     /// The key is a peer's already, for something else.
     Taken,
+    /// What the host puts in the store would not read back as it is: see
+    /// [`Part`].
+    HostPart,
 }
 
 impl fmt::Display for BookError {
@@ -307,6 +446,9 @@ impl fmt::Display for BookError {
             BookError::Full => "too many approved peers: remove one first",
             BookError::BadName => "the name is empty, too long or has hidden characters",
             BookError::Taken => "this key is approved for something else already",
+            BookError::HostPart => {
+                "the store of approved peers would not read back what this program puts in it"
+            }
         })
     }
 }
@@ -319,8 +461,9 @@ impl core::error::Error for BookError {}
 ///
 /// `T` is what the host says of an approved controller, a role for one
 /// ([`Use::Control`]); `S` is the host's own part of the file, a mode or a
-/// lock. Both are [`Part`]s. A `T` that does not read gives that peer
-/// nothing; an `S` that does not read makes the file damaged.
+/// lock. Both are [`Part`]s, which says what they must do. A `T` that is not
+/// known in every detail gives that peer nothing; an `S` that is not, or is
+/// missing, makes the file damaged.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PeerBook<T = Nothing, S = Nothing> {
     /// The host's part.
@@ -411,6 +554,9 @@ impl<T: Part, S: Part> PeerBook<T, S> {
         }
         if peer.r#use == (Use::Unknown {}) {
             return Err(BookError::Taken);
+        }
+        if !peer.r#use.holds() {
+            return Err(BookError::HostPart);
         }
         let held = self
             .peers
@@ -509,7 +655,8 @@ impl<T: Part, S: Part> PeerBook<T, S> {
             .find_map(|(n, k)| Some((n, held(k)?)))
             .ok_or(RotationError::Unknown)?;
         let used = |k: &Fingerprint| {
-            self.removed_at(k).is_some() || self.peers.iter().any(|p| p.was.contains(k))
+            let theirs = |p: &Peer<T>| p.key == *k || p.was.contains(k);
+            self.removed_at(k).is_some() || self.peers.iter().any(theirs)
         };
         if links[from..].iter().any(|l| used(&l.new_key())) {
             return Err(RotationError::Taken);
@@ -525,17 +672,23 @@ impl<T: Part, S: Part> PeerBook<T, S> {
         Ok(())
     }
 
-    /// The file: JSON, readable by people.
-    pub fn to_json(&self) -> String {
+    /// The file: JSON, readable by people. It is read back before it is
+    /// given out; [`BookError::HostPart`] when that is not this store, and
+    /// then the file there is stays.
+    pub fn to_json(&self) -> Result<String, BookError> {
+        let peers = self.peers.iter().map(PeerEntry::of);
         let file = File {
             anyway_trust: VERSION,
-            settings: self.settings.clone(),
-            peers: self.peers.iter().map(PeerEntry::from).collect(),
+            settings: &self.settings,
+            peers: peers.collect::<Option<_>>().ok_or(BookError::HostPart)?,
             removed: self.removed.clone(),
         };
-        let mut s = serde_json::to_string_pretty(&file).expect("plain data has a JSON form");
+        let mut s = serde_json::to_string_pretty(&file).map_err(|_| BookError::HostPart)?;
         s.push('\n');
-        s
+        match PeerBook::from_json(s.as_bytes()) {
+            Ok(back) if back == *self => Ok(s),
+            _ => Err(BookError::HostPart),
+        }
     }
 
     /// Reads the file, strictly: an unknown field, a key twice or a list too
@@ -554,9 +707,10 @@ impl<T: Part, S: Part> PeerBook<T, S> {
             v if v > VERSION => return Err(BookError::Version),
             _ => return Err(BookError::Damaged),
         }
-        let file: File<S> = serde_json::from_slice(bytes).map_err(|_| BookError::Damaged)?;
+        let file: File<Box<RawValue>> =
+            serde_json::from_slice(bytes).map_err(|_| BookError::Damaged)?;
         let book = PeerBook {
-            settings: file.settings,
+            settings: read_settings(file.settings.get()).ok_or(BookError::Damaged)?,
             peers: file.peers.into_iter().map(Peer::from).collect(),
             removed: file.removed,
         };

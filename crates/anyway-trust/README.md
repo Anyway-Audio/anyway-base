@@ -58,6 +58,23 @@ program can read it. Save the store before acting on a change, and treat one
 that does not read as approving nobody. Show who did something with `By`'s
 `Display`: a peer's name is its own claim.
 
+**What the host's own types must do.** `PeerBook<T, S>` keeps what a
+controller may do (`T`) and the host's part of the file (`S`). The store does
+not trust them to be strict: it writes what it read again, and compares.
+
+- **Unknown fields**: refuse them (`#[serde(deny_unknown_fields)]`). A type
+  that skips them would drop a newer version's condition; here that peer gets
+  nothing instead, or the file is damaged.
+- **Defaults**: only for a field that is left out when it has that value
+  (`default` with `skip_serializing_if`). A default for one that is always
+  written never applies: a file without it is refused.
+- **`Option`**: leave it out when empty, as above, or always write it; a
+  `null` where the type writes nothing is refused. `S` may be an `Option`, but
+  a file with no `settings` is damaged all the same.
+- `T` is a struct, with no field `for`. What would not read back equal (a bare
+  enum, a `#[serde(skip)]` field in use) is refused by `approve` and `to_json`
+  with `BookError::HostPart`.
+
 **The algorithms** are RustCrypto's: ECDSA P-256 with RFC 6979 (`p256`),
 SHA-256 (`sha2`), HMAC (`hmac`), constant-time comparison (`subtle`).
 `p256` says of itself that it has had no independent audit.

@@ -31,5 +31,6 @@ fuzz_target!(|data: &[u8]| {
     let mut peers = book(first);
     if peers.rotate(&last, data).is_ok() {
         assert!(peers.control(&last).is_some());
+        assert!(peers.to_json().is_ok());
     }
 });

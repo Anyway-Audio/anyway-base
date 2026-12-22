@@ -19,7 +19,11 @@ repository and are in
   `docs/design/pairing.md`. Against the crate as it was in Anyway Control,
   the roles, the mode and the device lock are gone from it: `PeerBook<T,
   S>` takes them as the host's own types (`Use::Control(T)`, `settings:
-  S`), and the file has them under `settings`. A new name: the owner
+  S`), and the file has them under `settings`. The store does not rely on
+  those types being strict: what they would not write back as it was is not
+  known, and what would not read back is refused (`BookError::HostPart`;
+  `to_json` gives a `Result`). A chain of key changes that comes to a key
+  twice is refused; it damaged the store. A new name: the owner
   publishes its first version by hand (RELEASING.md, "A new crate").
 - `anyway-clock-discipline`: `SysStatus::estimated_error_ns` is how far
   off the clock is estimated to be, to be said beside "locked" (none

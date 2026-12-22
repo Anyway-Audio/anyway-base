@@ -807,7 +807,7 @@ fn the_store_file() {
   ]
 }
 "#;
-    assert_eq!(b.to_json(), want);
+    assert_eq!(b.to_json().unwrap(), want);
     assert_eq!(Book::from_json(want.as_bytes()), Ok(b));
 
     // Nothing doubtful is skipped or taken for less.
@@ -857,7 +857,7 @@ fn an_unknown_use_fails_closed_for_that_peer_only() {
     let mut b = book();
     b.approve(peer(fp(1), control(Role::Admin))).unwrap();
     b.approve(peer(fp(2), control(Role::Admin))).unwrap();
-    let file = b.to_json();
+    let file = b.to_json().unwrap();
     let known = r#"{"for":"control","role":"admin"}"#;
     for newer in [
         r#"{"for":"intercom","rooms":[1,2]}"#,
@@ -870,7 +870,7 @@ fn an_unknown_use_fails_closed_for_that_peer_only() {
         let mut b = Book::from_json(file.as_bytes()).expect(newer);
         assert_eq!(b.get(&fp(1)).unwrap().r#use, Use::Unknown {});
         assert_eq!((b.role(&fp(1)), b.role(&fp(2))), (None, Some(Role::Admin)));
-        assert_eq!(b.to_json(), file);
+        assert_eq!(b.to_json().unwrap(), file);
         // Not turned into something known by the way; removed like any.
         assert!(!b.set_role(&fp(1), Role::Admin));
         assert_eq!(
@@ -886,7 +886,7 @@ fn an_unknown_use_fails_closed_for_that_peer_only() {
     let file = file.replacen(by, r#""as": "robot", "arm": 2"#, 1);
     let b = Book::from_json(file.as_bytes()).unwrap();
     assert!(matches!(b.peers()[0].added_by, By::Unknown(_)));
-    assert_eq!(b.to_json(), file);
+    assert_eq!(b.to_json().unwrap(), file);
     assert_eq!(b.role(&fp(1)), Some(Role::Admin));
 }
 
@@ -962,14 +962,21 @@ fn signatures_are_checked_last() {
 fn the_last_address_is_kept() {
     let mut b = book();
     b.approve(peer(fp(1), control(Role::Admin))).unwrap();
-    assert!(!b.to_json().contains("last_address"));
+    assert!(!b.to_json().unwrap().contains("last_address"));
     let at = "192.0.2.7".parse().unwrap();
     assert!(b.saw(&fp(1), at) && !b.saw(&fp(1), at) && !b.saw(&fp(2), at));
-    assert!(b.to_json().contains(r#""last_address": "192.0.2.7""#));
+    assert!(
+        b.to_json()
+            .unwrap()
+            .contains(r#""last_address": "192.0.2.7""#)
+    );
     assert!(b.controller_seen_at(at));
     // Not shown by a debug print, so not by a log of an event either.
     assert!(!alloc::format!("{b:?}{:?}", b.peers()).contains("192.0.2.7"));
-    assert_eq!(Book::from_json(b.to_json().as_bytes()).as_ref(), Ok(&b));
+    assert_eq!(
+        Book::from_json(b.to_json().unwrap().as_bytes()).as_ref(),
+        Ok(&b)
+    );
     b.remove(&fp(1), 1);
     assert!(!b.controller_seen_at(at));
 }
@@ -982,6 +989,229 @@ fn an_empty_store_needs_no_default_terms() {
     assert!(b.peers().is_empty());
 }
 
+/// Hosts' types that serde reads or writes with something lost.
+mod loose {
+    use super::*;
+    use alloc::collections::BTreeMap;
+    use serde::{Deserialize, Serialize};
+
+    /// Skips what it does not know, and fills in what is missing.
+    #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+    #[serde(default)]
+    pub(super) struct Forgiving {
+        pub(super) role: String,
+    }
+
+    /// Not an object as JSON.
+    #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+    #[serde(rename_all = "lowercase")]
+    pub(super) enum Bare {
+        Admin,
+        Rooms(u8),
+    }
+
+    /// Has a field of the store's own.
+    #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+    pub(super) struct Clash {
+        pub(super) r#for: String,
+    }
+
+    /// Keeps something back.
+    #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+    pub(super) struct Forgetful {
+        #[serde(skip)]
+        pub(super) until: u64,
+    }
+
+    /// Terms with a [`By`], a map and a wide number.
+    #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    pub(super) struct Rich {
+        pub(super) by: By,
+        pub(super) rooms: BTreeMap<String, u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub(super) until: Option<u64>,
+    }
+}
+
+fn of<T: Part>(terms: T) -> Peer<T> {
+    Peer::new(fp(1), "FOH", Use::Control(terms), 1, By::ThisMachine)
+}
+
+/// The store does not trust a host's type to refuse what it does not know:
+/// what would not be written back as it was read is not known.
+#[test]
+fn terms_that_lose_something_are_unknown() {
+    type Loose = crate::PeerBook<loose::Forgiving, Nothing>;
+    let mut b = Loose::default();
+    let role = String::from("admin");
+    b.approve(of(loose::Forgiving { role })).unwrap();
+    let file = b.to_json().unwrap();
+    assert_eq!(Loose::from_json(file.as_bytes()), Ok(b));
+    let known = r#"{"for":"control","role":"admin"}"#;
+    assert!(file.contains(known));
+    for other in [
+        r#"{"for":"control","role":"admin","until":99}"#,
+        r#"{"for":"control"}"#,
+        r#"{"for":"control","role":"admin","for":"link"}"#,
+        r#"{"for":"link","role":"admin"}"#,
+        r#"{"role":"admin"}"#,
+        r#"["control"]"#,
+        "null",
+    ] {
+        let file = file.replacen(known, other, 1);
+        let b = Loose::from_json(file.as_bytes()).expect(other);
+        assert_eq!(b.get(&fp(1)).unwrap().r#use, Use::Unknown {}, "{other}");
+        assert_eq!(b.control(&fp(1)), None);
+        assert_eq!(b.to_json().unwrap(), file);
+    }
+    // The order of fields and the space between them say nothing.
+    let same = r#"{ "role": "admin", "for": "control" }"#;
+    let b = Loose::from_json(file.replacen(known, same, 1).as_bytes()).unwrap();
+    assert!(b.control(&fp(1)).is_some());
+}
+
+/// The same for the host's part of the file, where it is damage; and a file
+/// without one is damaged whatever the type makes of nothing.
+#[test]
+fn settings_that_lose_something_are_damage() {
+    fn read<S: Part>(settings: &str) -> Result<S, BookError> {
+        let file = alloc::format!(r#"{{"anyway_trust":1,{settings}"peers":[]}}"#);
+        crate::PeerBook::<Nothing, S>::from_json(file.as_bytes()).map(|b| b.settings)
+    }
+    let known = read::<loose::Forgiving>(r#""settings":{"role":"x"},"#).unwrap();
+    assert_eq!(known.role, "x");
+    for bad in [
+        r#""settings":{"role":"x","until":99},"#,
+        r#""settings":{},"#,
+        r#""settings":null,"#,
+        "",
+    ] {
+        assert_eq!(
+            read::<loose::Forgiving>(bad),
+            Err(BookError::Damaged),
+            "{bad}"
+        );
+    }
+    type Maybe = Option<loose::Forgiving>;
+    assert_eq!(read::<Maybe>(""), Err(BookError::Damaged));
+    assert_eq!(read::<Maybe>(r#""settings":{},"#), Err(BookError::Damaged));
+    assert_eq!(read::<Maybe>(r#""settings":null,"#), Ok(None));
+    // A key twice, however deep, is not the last of the two.
+    type Map = alloc::collections::BTreeMap<String, Option<loose::Rich>>;
+    assert!(read::<Map>(r#""settings":{"a":null,"b":null},"#).is_ok());
+    assert_eq!(
+        read::<Map>(r#""settings":{"a":null,"a":null},"#),
+        Err(BookError::Damaged)
+    );
+}
+
+/// An optional field left out when empty, as the device lock is.
+#[test]
+fn an_empty_option_may_be_left_out() {
+    let mut b = book();
+    let text = b.to_json().unwrap();
+    assert!(!text.contains("lock"));
+    assert_eq!(Book::from_json(text.as_bytes()).as_ref(), Ok(&b));
+    for by in [By::ThisMachine, By::Other { name: "a".into() }] {
+        b.settings.lock = Some(DeviceLock { by, at: 5 });
+        let text = b.to_json().unwrap();
+        assert_eq!(Book::from_json(text.as_bytes()).as_ref(), Ok(&b));
+    }
+    // Set by something a newer version knows.
+    let newer = b.to_json().unwrap().replacen("other", "robot", 1);
+    let b = Book::from_json(newer.as_bytes()).unwrap();
+    assert!(matches!(
+        b.settings.lock.as_ref().unwrap().by,
+        By::Unknown(_)
+    ));
+    assert_eq!(b.to_json().unwrap(), newer);
+}
+
+/// What would not read back is refused before it is kept.
+#[test]
+fn a_host_type_that_does_not_read_back_is_refused() {
+    fn approve<T: Part>(terms: T) -> Result<(), BookError> {
+        let mut b = crate::PeerBook::<T, Nothing>::default();
+        let done = b.approve(of(terms));
+        assert_eq!(b.peers().is_empty(), done.is_err());
+        done
+    }
+    let refused = Err(BookError::HostPart);
+    assert_eq!(approve(loose::Bare::Admin), refused);
+    assert_eq!(approve(loose::Bare::Rooms(2)), Ok(()));
+    assert_eq!(approve(7_u8), refused);
+    assert_eq!(approve(None::<Nothing>), refused);
+    let r#for = String::from("x");
+    assert_eq!(approve(loose::Clash { r#for }), refused);
+    assert_eq!(approve(loose::Forgetful { until: 0 }), Ok(()));
+    assert_eq!(approve(loose::Forgetful { until: 9 }), refused);
+
+    // Changed after the approval, or in the settings: when it is written.
+    let mut b = crate::PeerBook::<loose::Forgetful, loose::Forgetful>::default();
+    b.approve(of(loose::Forgetful { until: 0 })).unwrap();
+    assert!(b.to_json().is_ok());
+    b.control_mut(&fp(1)).unwrap().until = 9;
+    assert_eq!(b.to_json(), Err(BookError::HostPart));
+    b.control_mut(&fp(1)).unwrap().until = 0;
+    b.settings.until = 9;
+    assert_eq!(b.to_json(), Err(BookError::HostPart));
+    // Longer than a file that is read.
+    let long = "x".repeat(MAX_BOOK_BYTES);
+    let b = crate::PeerBook::<Nothing, String>::new(long);
+    assert_eq!(b.to_json(), Err(BookError::HostPart));
+}
+
+/// Terms may hold what the settings may.
+#[test]
+fn terms_may_be_rich() {
+    type Rich = crate::PeerBook<loose::Rich, Nothing>;
+    let mut b = Rich::default();
+    b.approve(of(loose::Rich {
+        by: By::Other { name: "a".into() },
+        rooms: [("x".into(), u64::MAX)].into(),
+        until: None,
+    }))
+    .unwrap();
+    let text = b.to_json().unwrap();
+    assert_eq!(Rich::from_json(text.as_bytes()), Ok(b));
+}
+
+/// Key changes that lead through a key twice, or through one that is
+/// another peer's for something unknown, would leave a store that does not
+/// read: all of it lost by one approved peer's doing.
+#[test]
+fn a_chain_cannot_damage_the_store() {
+    let mut rng = Seeded::new(17);
+    let k: Vec<DeviceKey> = (0..4).map(|_| DeviceKey::generate(&mut rng)).collect();
+    let chain = |way: &[usize]| -> Vec<u8> {
+        way.windows(2)
+            .flat_map(|w| Rotation::sign(&k[w[0]], &k[w[1]]).encode())
+            .collect()
+    };
+    let mut b = book();
+    b.approve(peer(k[0].fingerprint(), control(Role::Viewer)))
+        .unwrap();
+    let before = b.clone();
+    let twice = chain(&[0, 1, 2, 1, 3]);
+    assert_eq!(
+        b.rotate(&k[3].fingerprint(), &twice),
+        Err(RotationError::Chain)
+    );
+    assert_eq!(b, before);
+
+    b.approve(peer(k[1].fingerprint(), Use::Link {})).unwrap();
+    let text = b.to_json().unwrap().replacen("\"link\"", "\"new\"", 1);
+    let mut b = Book::from_json(text.as_bytes()).unwrap();
+    let before = b.clone();
+    let through = chain(&[0, 1, 2]);
+    assert_eq!(
+        b.rotate(&k[2].fingerprint(), &through),
+        Err(RotationError::Taken)
+    );
+    assert_eq!(b, before);
+}
+
 /// A host with nothing to add (an audio link's, say) uses the store as it
 /// is; another host's file is not taken for its own.
 #[test]
@@ -989,10 +1219,11 @@ fn a_host_with_nothing_to_add() {
     let mut b = crate::PeerBook::<Nothing, Nothing>::default();
     let link = Peer::new(fp(1), "Studio B", Use::Link {}, 1, By::ThisMachine);
     b.approve(link).unwrap();
-    assert!(b.to_json().contains("\"settings\": {}"));
-    let read = crate::PeerBook::<Nothing, Nothing>::from_json(b.to_json().as_bytes());
+    assert!(b.to_json().unwrap().contains("\"settings\": {}"));
+    let read = crate::PeerBook::<Nothing, Nothing>::from_json(b.to_json().unwrap().as_bytes());
     assert_eq!(read, Ok(b));
-    let others = crate::PeerBook::<Nothing, Nothing>::from_json(book().to_json().as_bytes());
+    let others =
+        crate::PeerBook::<Nothing, Nothing>::from_json(book().to_json().unwrap().as_bytes());
     assert_eq!(others, Err(BookError::Damaged));
 }
 
@@ -1004,6 +1235,7 @@ fn a_hidden_name_in_who_did_it_is_unknown() {
     let by = r#"{"as":"other","name":"a\u202eb"}"#;
     let file = b
         .to_json()
+        .unwrap()
         .replacen("{\n        \"as\": \"this-machine\"\n      }", by, 1);
     let read = Book::from_json(file.as_bytes()).unwrap();
     assert!(matches!(read.peers()[0].added_by, By::Unknown(_)));
@@ -1040,7 +1272,7 @@ fn approving_and_removing() {
     let mut bad = peer(fp(1), control(Role::Viewer));
     bad.name = "a\u{202e}".into();
     assert_eq!(b.approve(bad), Err(BookError::BadName));
-    assert_eq!(Book::from_json(b.to_json().as_bytes()), Ok(b));
+    assert_eq!(Book::from_json(b.to_json().unwrap().as_bytes()), Ok(b));
 }
 
 // ---- Rotation ----
@@ -1207,7 +1439,7 @@ proptest! {
                     prop_assert_eq!(b.role(&fp(who)), None);
                 }
             }
-            let back = Book::from_json(b.to_json().as_bytes());
+            let back = Book::from_json(b.to_json().unwrap().as_bytes());
             prop_assert_eq!(back.as_ref(), Ok(&b));
         }
     }

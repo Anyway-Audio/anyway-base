@@ -29,7 +29,8 @@ pub enum RotationError {
     Wire(WireError),
     /// A signature is not the key's it names, or it names one key twice.
     Signature,
-    /// The chain is empty, too long, or a link does not follow the last.
+    /// The chain is empty, too long, comes to a key twice, or a link does
+    /// not follow the last.
     Chain,
     /// The chain does not end at the key the session proved it holds.
     NotTheSession,
@@ -187,6 +188,13 @@ pub(crate) fn links(bytes: &[u8]) -> Result<Vec<Link<'_>>, RotationError> {
         .map(Link::read)
         .collect::<Result<Vec<_>, _>>()?;
     if links.windows(2).any(|w| w[0].new != w[1].old) {
+        return Err(RotationError::Chain);
+    }
+    // No key twice: a peer has each of its keys once.
+    let mut keys: Vec<&[u8; 65]> = links.iter().map(|l| l.new).collect();
+    keys.push(links[0].old);
+    keys.sort_unstable();
+    if keys.windows(2).any(|w| w[0] == w[1]) {
         return Err(RotationError::Chain);
     }
     Ok(links)

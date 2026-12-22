@@ -129,6 +129,31 @@ The last address can be compared and not read.
 **An old copy put back is believed**: a peer removed since is approved again.
 Nothing in the file can tell.
 
+### What a host's types must do
+
+A published type cannot be made stricter later, so the crate does not rely on
+the host's. Every `use` and the `settings` are read as the host's type,
+written again, and compared as JSON with what was there. The order of fields
+and white space do not count; anything else does.
+
+| In the file | The host's type | Read as |
+|---|---|---|
+| A field it does not know | refuses it, or skips it | Not known |
+| A field missing that it always writes | an error, or a `default` | Not known |
+| A field missing that it leaves out when empty | `default` and `skip_serializing_if` | Read |
+| `null` where it writes nothing | an `Option` as above | Not known |
+| A field twice, at any depth | takes the first or the last | Not known |
+| No `settings` | any, an `Option` too | Damaged |
+
+"Not known" gives a peer nothing, and makes the file damaged for the
+settings. So a host refuses unknown fields; gives a default only to a field
+it leaves out at that value, and makes every field it adds later one of
+those; and has terms that are an object with no field `for`.
+
+What would not read back equal is refused before it is kept: terms by
+`approve`, and the whole store by `to_json`, which reads its own text first
+(`BookError::HostPart`).
+
 ## What is shared, and what is the host's
 
 | Here | The host's (Anyway Control's, for one) |
@@ -152,7 +177,9 @@ so.
 **Changing a key** without pairing again: the old key signs for the new and
 the new for the old. A chain of such changes (8 at most) is followed only
 when it ends at the key the session proved and starts at a key approved now.
-Anyone may show one, so no signature is looked at before that is known. The
+Anyone may show one, so no signature is looked at before that is known. A
+chain that comes to a key twice, or through a key that is any other peer's or
+was removed, is refused: it would leave a store with a key twice. The
 old key is a stranger's from then on. Whoever stole a key can also sign for a
 key of their own: for a stolen key the answer is removal.
 

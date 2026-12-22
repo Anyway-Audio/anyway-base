@@ -92,7 +92,7 @@ fn main() {
 
     // A host's part as Anyway Control writes it.
     let mut book: PeerBook<Value, Value> = PeerBook::new(json!({ "mode": "open" }));
-    put("trust_book", "empty", book.to_json().as_bytes());
+    put("trust_book", "empty", book.to_json().unwrap().as_bytes());
     let uses = [
         Use::Control(json!({ "role": "admin" })),
         Use::Link {},
@@ -114,7 +114,7 @@ fn main() {
         key: steps[1].new_key(),
     };
     book.settings = json!({ "mode": "secure", "lock": { "by": by, "at": 3 } });
-    put("trust_book", "full", book.to_json().as_bytes());
-    let newer = book.to_json().replace("\"admin\"", "\"steward\"");
+    put("trust_book", "full", book.to_json().unwrap().as_bytes());
+    let newer = book.to_json().unwrap().replace("\"admin\"", "\"steward\"");
     put("trust_book", "newer", newer.as_bytes());
 }
