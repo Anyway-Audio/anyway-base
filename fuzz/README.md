@@ -32,9 +32,13 @@ targets"), and the workflow "Fuzz nightly"
 (`.github/workflows/fuzz-nightly.yml`) runs each for 5 minutes every
 night. Its results are in that workflow's run log, one job per target;
 the corpus is carried between nights in the Actions cache
-(`fuzz-corpus-<target>-*`); a crash fails the job, is printed as a hex
-dump in the log, and is kept as the artifact `fuzz-crash-<target>` for
-14 days.
+(`fuzz-corpus-<target>-*`). A crash fails the job and names the target,
+and that is all: CI neither prints nor keeps the input
+(`scripts/fuzz-quiet.sh`), because an input that crashes a parser of
+network input is a way to crash a device that runs it. To get it, run
+the target here as above, with the same pinned nightly: from the same
+seeds the fuzzer finds it again. If it is a fault in a released crate,
+report it privately (SECURITY.md) before a fix is public.
 
 ## Targets
 

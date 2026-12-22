@@ -113,9 +113,15 @@ after the run:
 3. The owner adds the trusted publisher to each new crate (next
    section) and revokes the token.
 
-A crate here that depends on a new name cannot be published by the run
-before step 2: the run fails at it, and is started again with the same
-tag after step 2.
+The order matters in both directions. A new name that depends on a
+crate here (as `anyway-clock-discipline` does on `anyway-ptp-servo`)
+needs that crate's new version on crates.io, so the run comes first and
+the owner's publish second, as above. A crate that exists already and
+starts to depend on a new name cannot be published by the same run,
+because the run leaves the new name out: the run fails at that crate
+with cargo's "no matching package", having published the crates before
+it. Then the owner's publish of the new name comes first, and the run
+is started again with the same tag; it publishes what is left.
 
 A crate must say `stability` in its manifest before it can be released
 (`scripts/workspace-crates.py` fails otherwise).

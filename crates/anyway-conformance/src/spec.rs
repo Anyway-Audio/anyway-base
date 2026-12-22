@@ -158,6 +158,7 @@ impl fmt::Display for Spec {
 
 /// What was wrong with a spec.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum ParseErrorKind {
     /// The text is empty.
     Empty,

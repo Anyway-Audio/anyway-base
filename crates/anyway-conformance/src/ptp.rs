@@ -30,6 +30,7 @@ use crate::standard::{Level, STANDARD_COUNT, Standard};
 
 /// A PTP value a strict standard constrains.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum PtpParam {
     /// defaultDS.domainNumber.
     Domain,
@@ -133,6 +134,7 @@ impl PtpValues {
 
 /// The PTP profile an instance runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum Profile {
     /// The AES67 media profile (AES67-2023 Annex A).
     Aes67Media,
@@ -348,6 +350,7 @@ impl PtpParameters {
 
 /// Why an instance's PTP values cannot be worked out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum PtpRefusal {
     /// Two independent strict standards on one instance: values with no
     /// common value (`hard`), or with different defaults and no value set
