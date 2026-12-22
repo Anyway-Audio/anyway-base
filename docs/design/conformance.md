@@ -209,7 +209,7 @@ The conflict table from the scorecard (3.3) becomes registry data. Each row is t
 | `products` | which products have it |
 | `switch` | the flag or setting, or none |
 | `strict_ok` | true only for an operator list that the standard permits (for example a leader allow-list) |
-| `status` | live, or retired with a release |
+| `retired` | the products that no longer have it, each with the release that carried it out (live for the rest) |
 
 The registry is a static table in `anyway-conformance`. Its source is one data file
 (`registry.toml`) built into the crate.
@@ -234,14 +234,14 @@ Numbers in the "Was" column are the scorecard's 3.2 row labels.
 | `ptp.manufacturer-identity` | S11 | Stream, Route | 1588-2019 8.2.5.2 | 00-00-00 | An OUI or CID that the manufacturer owns | None is owned. An Administrator CID is not owned (802-2024 8.4.4.1) | none (stays residual) |
 | `ptp.profile-identifier` | S11a | Stream, Route | 1588-2019 I.3.1, I.4.1 | Reports the 2008 default profiles' identifiers (J.3.1, J.4.1) in CLOCK_DESCRIPTION | The 2019 identifiers | Not changed yet; the fix is phase 2 (added after the #157 review) | none |
 | `aes67.sync-fallback` | S13 | Stream, Route | AES67-2023 4.0 | Falls back to stream timing after 15 s without a lock | Time from PTP | Keeps playing | `--sync-failure` |
-| `aes67.domain-mismatch` | S14 | Stream | AES67-2023 8.2 (row 8.2-4, should) | Joins the stream's domain | Does not connect | Works with no set-up | none |
-| `aes67.rtcp` | S17 | Stream | AES67-2023 6.3 (6.3-11/12, should) | No RTCP | RTCP per RFC 3550 clause 6 | Not built | none |
+| `aes67.domain-mismatch` | S14 | Stream, Route | AES67-2023 8.2 (row 8.2-4, should) | Joins the stream's domain | Does not connect | Works with no set-up | none |
+| `aes67.rtcp` | S17 | Stream, Route | AES67-2023 6.3 (6.3-11/12, should) | No RTCP | RTCP per RFC 3550 clause 6 | Not built | none |
 | `aes67.unicast-keepalive` | S17 | Stream | AES67-2023 6.3 (6.3-13, should) | Sends on to a receiver that has gone | Stops within 60 s | Not built | none |
-| `st2110-10.tsmode` | S16 | Stream | ST 2110-10 8.7 (should) | Not written | Written | Older readers | `--timestamp-mode` |
+| `st2110-10.tsmode` | S16 | Stream, Route | ST 2110-10 8.7 (should) | Not written | Written | Older readers | `--timestamp-mode` |
 | `st2110-10.ipv4-only` | S19 | all | ST 2110-10 6.1 (should) | IPv4 only | IPv6 too | Not built | none |
-| `sap.interval` | S15 | Stream | RFC 2974 3.1 (SHOULD) | 1, 2, 4, 8, 16 s, then every 30 s | From the bandwidth, at least 300 s | As AES67 devices do | none |
-| `sap.hold-cap` | S15 | Stream | RFC 2974 3.2 | At most one hour | Ten intervals or one hour, whichever is greater | Sessions that have gone drop off | none |
-| `sap.ttl` | S15 | Stream | RFC 2974 (TTL rule; clause to confirm when the entry is written) | The stream's TTL | 255 | The SAP scope matches the stream's | none |
+| `sap.interval` | S15 | Stream, Route | RFC 2974 3.1 (SHOULD) | 1, 2, 4, 8, 16 s, then every 30 s | From the bandwidth, at least 300 s | As AES67 devices do | none |
+| `sap.hold-cap` | S15 | Stream, Route | RFC 2974 3.2 | At most one hour | Ten intervals or one hour, whichever is greater | Sessions that have gone drop off | none |
+| `sap.ttl` | S15 | Stream, Route | RFC 2974 (TTL rule; clause to confirm when the entry is written) | The stream's TTL | 255 | The SAP scope matches the stream's | none |
 | `mdns.conflict-hold` | S18 | Stream, Control, Route | RFC 6762 9 | Keeps the held name while it checks a conflict | As clause 9 says | No rename on a glitch | none |
 | `st2059-2.sm-tlv-off` | K3 | Clock | ST 2059-2:2021 6.12 (shall) | Off | Sent | linuxptp followers answer each one with a multicast error | `[st2059] sm_tlv` |
 | `ptp.management-filtered` | K5 | Clock | AES67-2023 A.2.3 | The firewall drops PTP management except from `PTP_MANAGERS` | Reachable | ER 1009 hardening | the list |
@@ -253,7 +253,7 @@ Numbers in the "Was" column are the scorecard's 3.2 row labels.
 |---|---|---|---|---|---|
 | `ptp.management-off` | S20 | Stream | AES67-2023 A.2.3; ST 2059-2 6.3 | No management answers | `--ptp-management off` |
 | `ptp.step-guard` | S21, R7 | Stream, Route | 1588-2019, following the master (clause to confirm); the reason is ER 1009 | Refuses a time step larger than the limit | `--ptp-max-step` |
-| `ptp.leader-allow-list` | S21 | Stream | 1588-2019 9.3 (BMCA input); 17.5 | Follows only listed grandmasters. Not `strict_ok` (revised after the #157 review): the standard's option, the acceptable master table of 17.5, filters by the sending port, not by grandmaster identity, so the list is refused under strict | allow-list flag |
+| `ptp.leader-allow-list` | S21 | Stream, Route | 1588-2019 9.3 (BMCA input); 17.5 | Follows only listed grandmasters. Not `strict_ok` (revised after the #157 review): the standard's option, the acceptable master table of 17.5, filters by the sending port, not by grandmaster identity, so the list is refused under strict | allow-list flag |
 | `st2110-10.no-traceable` | S22 | Stream | ST 2110-10 8.2 | No traceable line | `--name-grandmaster` |
 | `aes67.delay-mechanism-p2p` | S24 | Stream | AES67-2023 A.2.3 (E2E is the default) | P2P under the media profile. Whether A.2.3 allows it as an option: re-read when the entry is written | `--ptp-delay-mechanism p2p` |
 | `aes70.lock-silence-off` | C5 | Control | AES70-1-2024 26, rule 9 | Never releases a silent controller's locks | `Limits::lock_silence_ms = None` |
@@ -283,11 +283,11 @@ are built.
 
 | ID | Product | Standard, clause or audit row | What is missing |
 |---|---|---|---|
-| `aes67.master-ranges` | Stream | AES67-2023 A.2.2 ranges (S8) | Interval ranges are fixed when serving under the AES67 profiles |
-| `ptp.port-states` | Stream | 1588-2019, audit row A2 | PRE_MASTER, UNCALIBRATED, PASSIVE |
-| `ptp.time-source` | Stream | 1588-2019, audit rows A27, A29 | timeSource fixed at 0xA0; currentUtcOffsetValid taken from the NTP-kept clock |
+| `aes67.master-ranges` | Stream, Route | AES67-2023 A.2.2 ranges (S8) | Interval ranges are fixed when serving under the AES67 profiles |
+| `ptp.port-states` | Stream, Route | 1588-2019, audit row A2 | PRE_MASTER, UNCALIBRATED, PASSIVE |
+| `ptp.time-source` | Stream, Route | 1588-2019, audit rows A27, A29 | timeSource fixed at 0xA0; currentUtcOffsetValid taken from the NTP-kept clock |
 | `aes67.p2p-profile` | Clock | AES67-2023 4.0 (default profile I.4) | ptp4l is rendered E2E only (K4) |
-| `aes67.gmid-eui64` | Stream, Clock | AES67-2023 3.19, 3.20 (definitions) | After 2.3 the grandmaster ID is an ELI-based identity, not an EUI-64. Declared: 4.0 lets the 1588-2019 basis stand |
+| `aes67.gmid-eui64` | Stream, Clock, Route | AES67-2023 3.19, 3.20 (definitions) | After 2.3 the grandmaster ID is an ELI-based identity, not an EUI-64. Declared: 4.0 lets the 1588-2019 basis stand |
 | `aes70.exception-events` | Control | AES70-3-2024, rows R26, M27 | No exception notification |
 | `aes70.no-listener` | Control | AES70-3-2024, row R74 | A server with no listener is allowed |
 | `aes70.client-version` | Control | AES70-3-2024, row C7 | The client does not read GetOcaVersion or ClassVersion |
@@ -663,6 +663,8 @@ Decided in building `anyway-conformance`:
 - **O rows on by default in one product** (`aes70.private-listener` in Route): `default_on`
   makes the row behave as a D row there, with its switch. The phone's `aes67.no-ptp` is the
   same field on an X row: under strict AES67 the phone is refused, naming AES67-2023 4.0.
+  Under strict such a row is residual: its switch turns it on, and nothing turns it off yet
+  (added after the review of Base pull request 4).
 - **An O row set `=off` while its flag is given** is refused, as under strict.
 - **Older editions.** `ptp-2008`, `aes67-2018` and `aes70-2018` parse; `=strict` on them is
   refused until they have a strict mode. Their E rows are never active or residual.
@@ -743,3 +745,48 @@ Unchanged, by design, for the owner to know: `--conformance strict` on the comma
 file's `id=on` or `std=anyway` in force (the status line shows it); global `strict` on the phone
 is refused (3.6); Route's private page is off under strict, which assumes Route can close it
 (not checked here).
+
+## 10. Phase 2: Stream (2026-12-22)
+
+What landed in Anyway Stream, and where it differs from the plan above.
+
+- `--conformance <SPEC>` on every command (Stream's `tools/anyway-cli/src/conformance.rs`):
+  resolved once for Stream, the flags given counted as departures, a
+  refusal said in the crate's words with exit status 2. `--aes67-defaults`
+  is an alias at the old-flags source (3.2) and warns. A status line
+  (3.4) is said at start when a setting is given.
+- What strict asks of Stream: `Election::STANDARD` in `PtpConfig` (the
+  three election rows, each its own switch); `PtpProfile::Aes67Defaults`
+  for the four Annex A rows, which must be all on or all off in this
+  version (a mix is refused, not run half-way); `send` says TSMODE and
+  TSDELAY, except with `--card`, whose delay is not known, where the row
+  stays on and a line says so; `receive --sync-failure` defaults to
+  `report`.
+- Retired, for Stream only (Route pins an older Stream and Clock runs ptp4l, so there
+  the rows stay live until each carries the change out):
+  `ptp.clock-identity` (the local plan, 2.3, in every mode;
+  **Breaking**), `aes67.master-ranges` (the interval flags under the AES67
+  profiles, within A.2.2: announce 0 to 4, sync -4 to 1, delay request
+  -3 to 5 and the Sync interval's to 5 more, timeout 2 to 10), and
+  `ptp.profile-identifier` (1588-2019 I.3.1 and I.4.1 identifiers in
+  PTP 2.1, J.3.1 and J.4.1's in 2.0).
+- The identity's key: a 16-octet secret per account, made once, kept
+  owner-only in the state directory (`clock-identity.key`). The built-in
+  public key only where no file can be kept. The secret's file going
+  changes the identity.
+- Found in review of the stream, applied in every mode, not departures:
+  the own-versus-foreign comparison is 1588-2019 9.3.4 in full (the same
+  grandmaster branch, stepsRemoved and port identities); TAI − UTC comes
+  from the kernel or a leap-seconds.list in date, or the leader, and is
+  announced valid only then; a twin makes a clock with a made identity
+  take a new random one, rate-limited by `DuplicateBackoff` (the #157
+  rule), and the limit left by forged Announces under this clock's
+  identity is in docs/robustness.md.
+- Wire checks (6.2): Stream's `crates/anyway-stream/tests/conformance_wire.rs`, on
+  loopback in a network namespace, domain 110: a strict clock's
+  Announces (interval, priority1, currentUtcOffsetValid) against the same
+  clock in Anyway's mode, and the election (takeover, no serve hold)
+  against Anyway's.
+- Not done in phase 2: Route and Clock adopting the setting (their
+  repositories), the status line in `anyway doctor`, the file source
+  (`Source::File`) for Stream.

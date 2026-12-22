@@ -229,7 +229,7 @@ fn setting_source(r: &Resolved, id: Id) -> Option<(bool, Source)> {
 /// * D: on unless off. Off with no switch: residual.
 /// * G: off goes to residual; otherwise listed as a shortfall.
 /// * O: on only if its flag was given (or the product has it on by
-///   default, Route's page). Off with its flag: refused, unless the row
+///   default, Route's page: off is then residual, as nothing turns it off). Off with its flag: refused, unless the row
 ///   is `strict_ok` and only strict made it off. Off by default: off.
 /// * X: on when asked for (or always, the phone's no-PTP). Off: refused.
 /// * E, S: never active; older editions have no strict mode yet, and a
@@ -261,7 +261,8 @@ pub fn resolve(
     let mut flagged = DepartureSet::EMPTY;
     for id in Id::all() {
         let d = id.departure();
-        if !d.applies_to(product) {
+        // Never in force where it is retired (its ID still parses).
+        if !d.is_live(product) {
             continue;
         }
         let over = spec.departure(id);
@@ -300,8 +301,11 @@ pub fn resolve(
                     if by_flag {
                         flagged.insert(id);
                     }
+                } else {
+                    // An O row the product has on by default: its switch
+                    // turns it on, and nothing turns it off yet.
+                    resolved.residual.insert(id);
                 }
-                // Else an O row on by default only, with a switch: off.
             }
             Kind::E | Kind::S => {}
         }

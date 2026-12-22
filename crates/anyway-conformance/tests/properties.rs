@@ -97,11 +97,7 @@ fn ids(names: &[&str]) -> DepartureSet {
 fn residual_snapshot(p: Product) -> DepartureSet {
     match p {
         Product::Stream => ids(&[
-            "ptp.follow-then-take-over",
-            "ptp.serve-hold",
-            "ptp.two-worse-announces",
             "ptp.manufacturer-identity",
-            "ptp.profile-identifier",
             "aes67.domain-mismatch",
             "aes67.rtcp",
             "aes67.unicast-keepalive",
@@ -110,13 +106,13 @@ fn residual_snapshot(p: Product) -> DepartureSet {
             "sap.hold-cap",
             "sap.ttl",
             "mdns.conflict-hold",
-            "aes67.master-ranges",
             "ptp.port-states",
             "ptp.time-source",
             "aes67.gmid-eui64",
             "stream.card-profile",
         ]),
         Product::Clock => ids(&[
+            "ptp.clock-identity",
             "st2110-10.ipv4-only",
             "aes67.p2p-profile",
             "aes67.gmid-eui64",
@@ -128,17 +124,26 @@ fn residual_snapshot(p: Product) -> DepartureSet {
             "aes70.no-listener",
             "aes70.client-version",
         ]),
-        // Route runs Stream's PTP service (review finding 7).
+        // Route runs Stream's PTP service (review finding 7), and pins a
+        // release from before phase 2.
         Product::Route => ids(&[
-            "ptp.follow-then-take-over",
-            "ptp.serve-hold",
-            "ptp.two-worse-announces",
             "ptp.manufacturer-identity",
+            "ptp.clock-identity",
             "ptp.profile-identifier",
+            "aes67.master-ranges",
+            "aes67.gmid-eui64",
+            "aes70.private-listener",
             "st2110-10.ipv4-only",
             "mdns.conflict-hold",
             "nmos.bcp-003-01",
             "nmos.is-10",
+            "aes67.domain-mismatch",
+            "aes67.rtcp",
+            "sap.interval",
+            "sap.hold-cap",
+            "sap.ttl",
+            "ptp.port-states",
+            "ptp.time-source",
         ]),
         Product::Phone => ids(&[
             "st2110-10.ipv4-only",
@@ -184,7 +189,8 @@ fn strict_with_no_overrides_leaves_only_the_residuals() {
 /// tables (2.2, the Product column), not recomputed from the registry by
 /// the resolver's own rule: a wrong kind or product on a row shows here.
 fn today_snapshot(p: Product) -> DepartureSet {
-    const PTP_STREAM: [&str; 11] = [
+    // ptp.clock-identity and ptp.profile-identifier: retired in Stream.
+    const PTP_STREAM: [&str; 9] = [
         "aes67.priority1",
         "aes67.announce-interval",
         "aes67.announce-timeout",
@@ -192,9 +198,7 @@ fn today_snapshot(p: Product) -> DepartureSet {
         "ptp.follow-then-take-over",
         "ptp.serve-hold",
         "ptp.two-worse-announces",
-        "ptp.clock-identity",
         "ptp.manufacturer-identity",
-        "ptp.profile-identifier",
         "aes67.sync-fallback",
     ];
     let mut names: Vec<&str> = Vec::new();
@@ -231,9 +235,17 @@ fn today_snapshot(p: Product) -> DepartureSet {
             // Stream's PTP service, and Control's AES70 server.
             names.extend(PTP_STREAM);
             names.extend([
+                "ptp.clock-identity",
+                "ptp.profile-identifier",
                 "st2110-10.ipv4-only",
                 "mdns.conflict-hold",
                 "aes70.lock-managers",
+                "aes67.domain-mismatch",
+                "aes67.rtcp",
+                "st2110-10.tsmode",
+                "sap.interval",
+                "sap.hold-cap",
+                "sap.ttl",
                 "aes70.private-listener",
             ]);
         }
@@ -316,7 +328,7 @@ fn a_departure_override_beats_every_level() {
             let Some(on) = spec.departure(i) else {
                 continue;
             };
-            if !d.applies_to(p) {
+            if !d.is_live(p) {
                 assert!(!r.is_on(i));
                 continue;
             }
@@ -385,7 +397,6 @@ fn a_standard_level_beats_the_global_and_references_reach() {
 #[test]
 fn later_sources_win_within_one_specificity() {
     let sources = [
-        Source::Builtin,
         Source::File,
         Source::OldFlags,
         Source::CommandLine,
@@ -396,7 +407,7 @@ fn later_sources_win_within_one_specificity() {
     for _ in 0..CASES / 4 {
         let a = g.spec();
         let b = g.spec();
-        let (i, j) = (g.below(4), 1 + g.below(4));
+        let (i, j) = (g.below(3), 1 + g.below(3));
         let (lo, hi) = if i < j {
             (sources[i], sources[j])
         } else {
@@ -410,7 +421,8 @@ fn later_sources_win_within_one_specificity() {
         s.apply(lo, &a).unwrap();
         s.apply(hi, &b).unwrap();
         let merged = s.spec();
-        assert_eq!(merged.global(), b.global().or(a.global()));
+        let default = Some(Level::Anyway);
+        assert_eq!(merged.global(), b.global().or(a.global()).or(default));
         for st in Standard::ALL {
             assert_eq!(merged.standard(st), b.standard(st).or(a.standard(st)));
         }
@@ -418,7 +430,7 @@ fn later_sources_win_within_one_specificity() {
             assert_eq!(merged.departure(d), b.departure(d).or(a.departure(d)));
         }
     }
-    // About 3 in 8 pairs are in order and not pinned.
+    // About 5 in 9 pairs are in order and not pinned.
     assert!(tried >= CASES / 4 / 4, "only {tried} pairs tried");
 }
 
@@ -429,7 +441,6 @@ fn later_sources_win_within_one_specificity() {
 #[test]
 fn the_order_of_the_sources_does_not_matter() {
     let sources = [
-        Source::Builtin,
         Source::File,
         Source::OldFlags,
         Source::CommandLine,

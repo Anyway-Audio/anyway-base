@@ -15,6 +15,19 @@ repository and are in
 - New crate `anyway-conformance` (settling): the conformance switch
   every Anyway product reads its setting with. Written in Anyway
   Stream's pull request 157 and brought here before it merged there.
+- `anyway-conformance`, for Stream's phase 2: rows retired once Stream
+  carries them out (`ptp.clock-identity`, `aes67.master-ranges`,
+  `ptp.profile-identifier`) are never on for Stream, and stay live for
+  Route and Clock until they do the same (`Departure::retired`,
+  `status(product)`, `is_live(product)`); each election row names
+  `--conformance` as its own switch.
+- `anyway-conformance`: nine rows of Stream's library are Route's too
+  (PTP states, time source and allow-list, the PTP domain, RTCP, TSMODE,
+  SAP), so a statement for Route no longer leaves them out.
+- `anyway-conformance`: a row a product has on by default with nothing to
+  turn it off is residual under strict (Route's private listener); the
+  built-in default cannot be replaced (`SettingRefused`, which was
+  `Pinned`).
 
 ## 0.1.0-beta.8
 

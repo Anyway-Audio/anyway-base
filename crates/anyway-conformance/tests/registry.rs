@@ -3,13 +3,10 @@
 
 //! Registry hygiene (design 6.1, last row) and the counts of design 2.2.
 
-use anyway_conformance::{DEPARTURES, Id, Kind, Products, Standard, Status, id};
+use anyway_conformance::{DEPARTURES, Id, Kind, Product, Products, Standard, Status, id};
 
 fn count(kind: Kind) -> usize {
-    DEPARTURES
-        .iter()
-        .filter(|d| d.kind == kind && d.status == Status::Live)
-        .count()
+    DEPARTURES.iter().filter(|d| d.kind == kind).count()
 }
 
 #[test]
@@ -111,7 +108,29 @@ fn the_owner_answers_are_recorded() {
     assert_eq!(id("ptp-2008.transport-specific").departure().kind, Kind::E);
 }
 
+/// Retired where the change was made, and only there.
 #[test]
-fn no_row_is_retired_yet() {
-    assert!(DEPARTURES.iter().all(|d| d.status == Status::Live));
+fn the_retired_rows() {
+    for p in Product::ALL {
+        let retired: Vec<&str> = DEPARTURES
+            .iter()
+            .filter(|d| matches!(d.status(p), Status::Retired { .. }))
+            .map(|d| d.id)
+            .collect();
+        let want: &[&str] = match p {
+            Product::Stream => &[
+                "ptp.clock-identity",
+                "ptp.profile-identifier",
+                "aes67.master-ranges",
+            ],
+            _ => &[],
+        };
+        assert_eq!(retired, want, "{p}");
+    }
+    // No row is retired for a product it never applied to.
+    for d in DEPARTURES {
+        for (p, _) in d.retired {
+            assert!(d.applies_to(*p), "{} for {p}", d.id);
+        }
+    }
 }

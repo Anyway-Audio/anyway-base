@@ -26,7 +26,7 @@
 //! let setting = Setting::from_spec(Source::CommandLine, &spec);
 //! let resolved = resolve(&setting, Product::Stream, DepartureSet::EMPTY).unwrap();
 //! assert!(resolved.active().contains(id("ptp.serve-hold")));
-//! assert!(resolved.residual().contains(id("ptp.two-worse-announces")));
+//! assert!(resolved.residual().contains(id("sap.ttl")));
 //! ```
 //!
 //! No I/O, no allocation, no dependencies; `no_std`. Phase 1 of the
@@ -53,6 +53,6 @@ pub use registry::{
     Clause, DEPARTURE_COUNT, DEPARTURES, Departure, DepartureSet, Id, Kind, Status, Strength, id,
 };
 pub use resolve::{Effective, Origin, Refusal, Refused, Resolved, resolve};
-pub use setting::{Pinned, Setting, Source};
+pub use setting::{Setting, SettingRefused, Source};
 pub use spec::{ParseError, ParseErrorKind, Spec};
 pub use standard::{Level, Product, Products, STANDARD_COUNT, Standard};

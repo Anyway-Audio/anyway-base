@@ -19,6 +19,7 @@
 use core::fmt;
 
 use crate::registry::{DEPARTURE_COUNT, DEPARTURES, DepartureSet, Id, Kind, Status};
+use crate::standard::Product;
 use crate::standard::{Level, STANDARD_COUNT, Standard};
 
 /// A parsed spec. Every key is either given (`Some`) or not.
@@ -101,12 +102,13 @@ impl Spec {
         Ok(())
     }
 
-    /// The retired IDs the spec names: allowed, and to be warned about.
-    pub fn retired(&self) -> DepartureSet {
+    /// The IDs the spec names that are retired for `product`: allowed,
+    /// and to be warned about.
+    pub fn retired(&self, product: Product) -> DepartureSet {
         let mut set = DepartureSet::EMPTY;
         for id in Id::all() {
             if self.departure(id).is_some()
-                && matches!(id.departure().status, Status::Retired { .. })
+                && matches!(id.departure().status(product), Status::Retired { .. })
             {
                 set.insert(id);
             }

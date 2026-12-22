@@ -106,7 +106,7 @@ impl fmt::Display for Clause {
     }
 }
 
-/// Whether a row is in force.
+/// Whether a row is in force, for one product.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Status {
     /// In force.
@@ -142,13 +142,15 @@ pub struct Departure {
     pub default_on: Products,
     /// The flag or setting that turns it off (D) or on (O, X) today, or
     /// `None`. A D row with none cannot be turned off yet: under strict it
-    /// is residual.
+    /// is residual. It says what the setting reaches once a product reads
+    /// it; Stream does, and the others do not yet.
     pub switch: Option<&'static str>,
     /// True only for an operator's list or choice that the standard
     /// permits: allowed under strict, and declared.
     pub strict_ok: bool,
-    /// Live or retired.
-    pub status: Status,
+    /// The products that no longer depart so, each with the release that
+    /// carried it out; the rest still do ([`Departure::status`]).
+    pub retired: &'static [(Product, &'static str)],
     /// What is not yet verified about the row, if anything.
     pub note: Option<&'static str>,
 }
@@ -157,6 +159,22 @@ impl Departure {
     /// Whether the row applies to `product`.
     pub const fn applies_to(&self, product: Product) -> bool {
         self.products.contains(product)
+    }
+
+    /// Whether the row is in force for `product`: a row is retired where
+    /// it was carried out and nowhere else, since the products take a
+    /// change at different releases.
+    pub fn status(&self, product: Product) -> Status {
+        match self.retired.iter().find(|(p, _)| *p == product) {
+            Some(&(_, release)) => Status::Retired { release },
+            None => Status::Live,
+        }
+    }
+
+    /// Whether `product` has the row now: it applies and is not retired
+    /// there.
+    pub fn is_live(&self, product: Product) -> bool {
+        self.applies_to(product) && self.status(product) == Status::Live
     }
 
     /// The standards it touches, one per clause (a standard may repeat).
@@ -373,13 +391,23 @@ const fn d(
         default_on: NONE,
         switch,
         strict_ok: false,
-        status: Status::Live,
+        retired: &[],
         note: None,
     }
 }
 
 const fn noted(mut row: Departure, note: &'static str) -> Departure {
     row.note = Some(note);
+    row
+}
+
+/// Phase 2: Anyway Stream alone, from its next release after 0.1.0-beta.7.
+/// Route follows when it pins that release, Clock when it renders its own
+/// identity: each is added here then.
+const STREAM_PHASE_2: &[(Product, &str)] = &[(Product::Stream, "0.1.0-beta.8")];
+
+const fn retired(mut row: Departure) -> Departure {
+    row.retired = STREAM_PHASE_2;
     row
 }
 
@@ -410,7 +438,7 @@ pub const DEPARTURES: &[Departure] = &[
         "priority1 250: Stream when serving by quality; Clock with an XO",
         "priority1 128",
         "A computer or an XO gives way to a better grandmaster without set-up",
-        Some("--aes67-defaults, --priority1; Clock: priority1 ="),
+        Some("--conformance, --priority1; Clock: priority1 ="),
     ),
     d(
         "aes67.announce-interval",
@@ -421,7 +449,9 @@ pub const DEPARTURES: &[Departure] = &[
         "logAnnounceInterval 0 (1/s)",
         "logAnnounceInterval 1",
         "A faster change-over when a master goes",
-        Some("--aes67-defaults; Clock: timing = \"aes67\""),
+        Some(
+            "--conformance (with aes67.announce-timeout and ptp.foreign-window-floor); Clock: timing = \"aes67\"",
+        ),
     ),
     d(
         "aes67.delay-req-interval",
@@ -443,7 +473,7 @@ pub const DEPARTURES: &[Departure] = &[
         "announceReceiptTimeout 4, with a 6 s floor",
         "announceReceiptTimeout 3",
         "No false loss on lossy links",
-        Some("--aes67-defaults"),
+        Some("--conformance (with aes67.announce-interval and ptp.foreign-window-floor)"),
     ),
     d(
         "ptp.foreign-window-floor",
@@ -454,7 +484,7 @@ pub const DEPARTURES: &[Departure] = &[
         "a 4 s floor on the foreign-master window",
         "four announce intervals",
         "Slow masters qualify the same way as fast ones",
-        Some("--aes67-defaults"),
+        Some("--conformance (with aes67.announce-interval and aes67.announce-timeout)"),
     ),
     d(
         "ptp.follow-then-take-over",
@@ -465,7 +495,7 @@ pub const DEPARTURES: &[Departure] = &[
         "a better clock follows the current master, then takes over",
         "the state decision applies at once",
         "No time step when a clock joins",
-        None,
+        Some("--conformance (each election row on its own)"),
     ),
     d(
         "ptp.serve-hold",
@@ -477,7 +507,7 @@ pub const DEPARTURES: &[Departure] = &[
          (each at most 16 s; 6 s at least; 48 s while fewer than two are known) before serving",
         "serves when the receipt timeout expires",
         "No two masters when a lost master comes back",
-        None,
+        Some("--conformance (each election row on its own)"),
     ),
     d(
         "ptp.two-worse-announces",
@@ -488,9 +518,9 @@ pub const DEPARTURES: &[Departure] = &[
         "takes over at the second worse Announce",
         "takes over at the first",
         "One bad Announce cannot move the network (ER 1009 5.11)",
-        None,
+        Some("--conformance (each election row on its own)"),
     ),
-    noted(
+    retired(noted(
         d(
             "ptp.clock-identity",
             "S9, K6",
@@ -504,11 +534,13 @@ pub const DEPARTURES: &[Departure] = &[
              on Clock, ptp4l's own",
             "an NUI-48 plus two octets, or an NUI-64; the first three octets an OUI or a CID",
             "The old form; the local-plan identity (the identity module) replaces it",
-            Some("--clock-id"),
+            None,
         ),
-        "Retires once the identity module is wired in (phase 2); owner, 2026-12-22 (Q4): \
-         the local-plan identity applies in every mode from the next release",
-    ),
+        "Retired in Stream's phase 2: the local-plan identity applies in every mode \
+         there (owner, 2026-12-22, Q4). Route and Clock have the old form until they \
+         take it up; --clock-id gives one by hand, and nothing gives the standard form by \
+         itself",
+    )),
     d(
         "ptp.manufacturer-identity",
         "S11",
@@ -520,7 +552,8 @@ pub const DEPARTURES: &[Departure] = &[
         "None is owned, and an Administrator CID is not owned (IEEE 802-2024 8.4.4.1)",
         None,
     ),
-    d(
+    // Retired in Stream's phase 2: 2019's in PTP 2.1, 2008's in 2.0.
+    retired(d(
         "ptp.profile-identifier",
         "S11a",
         Kind::D,
@@ -534,7 +567,7 @@ pub const DEPARTURES: &[Departure] = &[
         "the 1588-2019 identifiers of I.3.1 and I.4.1",
         "Not changed yet: fixed with the identifiers in phase 2",
         None,
-    ),
+    )),
     d(
         "aes67.sync-fallback",
         "S13",
@@ -550,7 +583,7 @@ pub const DEPARTURES: &[Departure] = &[
         "aes67.domain-mismatch",
         "S14",
         Kind::D,
-        STREAM,
+        STREAM.with(ROUTE),
         &[row(St::Aes67, AES67, "8.2", "8.2-4", Should)],
         "a receiver joins the stream's PTP domain",
         "does not connect",
@@ -561,7 +594,7 @@ pub const DEPARTURES: &[Departure] = &[
         "aes67.rtcp",
         "S17",
         Kind::D,
-        STREAM,
+        STREAM.with(ROUTE),
         &[row(St::Aes67, AES67, "6.3", "6.3-11/12", Should)],
         "no RTCP",
         "RTCP per RFC 3550 clause 6",
@@ -583,7 +616,7 @@ pub const DEPARTURES: &[Departure] = &[
         "st2110-10.tsmode",
         "S16",
         Kind::D,
-        STREAM,
+        STREAM.with(ROUTE),
         &[cl(St::St2110_10, ST2110_10, "8.7", Should)],
         "TSMODE and TSDELAY not written",
         "written",
@@ -605,7 +638,7 @@ pub const DEPARTURES: &[Departure] = &[
         "sap.interval",
         "S15",
         Kind::D,
-        STREAM,
+        STREAM.with(ROUTE),
         &[cl(St::Sap, RFC2974, "3.1", Should)],
         "1, 2, 4, 8, 16 s, then every 30 s",
         "from the bandwidth, at least 300 s",
@@ -617,7 +650,7 @@ pub const DEPARTURES: &[Departure] = &[
             "sap.hold-cap",
             "S15",
             Kind::D,
-            STREAM,
+            STREAM.with(ROUTE),
             &[cl(St::Sap, RFC2974, "4", Unrated)],
             "a session is held at most one hour",
             "ten announcement intervals or one hour, whichever is greater",
@@ -632,7 +665,7 @@ pub const DEPARTURES: &[Departure] = &[
             "sap.ttl",
             "S15",
             Kind::D,
-            STREAM,
+            STREAM.with(ROUTE),
             &[cl(St::Sap, RFC2974, "3", Should)],
             "announcements sent with the stream's TTL",
             "TTL 255",
@@ -725,7 +758,7 @@ pub const DEPARTURES: &[Departure] = &[
         "ptp.leader-allow-list",
         "S21",
         Kind::O,
-        STREAM,
+        STREAM.with(ROUTE),
         &[
             cl(St::Ptp, PTP, "9.3", Shall),
             cl(St::Ptp, PTP, "17.5", May),
@@ -906,23 +939,23 @@ pub const DEPARTURES: &[Departure] = &[
          the row is against the 2018 edition only",
         None,
     ),
-    // --- Shortfalls (G): 11 ---
-    d(
+    // --- Shortfalls (G): 11, one of them retired for Stream ---
+    retired(d(
         "aes67.master-ranges",
         "S8",
         Kind::G,
-        STREAM,
+        STREAM.with(ROUTE),
         &[cl(St::Aes67, AES67, "A.2.2", Shall)],
         "interval ranges are fixed when serving under the AES67 profiles",
         "the configurable ranges",
-        "Not built",
+        "Built in phase 2: the --ptp-*-interval flags take the A.2.2 ranges",
         None,
-    ),
+    )),
     d(
         "ptp.port-states",
         "A2",
         Kind::G,
-        STREAM,
+        STREAM.with(ROUTE),
         &[row(St::Ptp, PTP, "9.2.5", "A2", Unrated)],
         "no PRE_MASTER, UNCALIBRATED or PASSIVE state",
         "the full state machine",
@@ -933,7 +966,7 @@ pub const DEPARTURES: &[Departure] = &[
         "ptp.time-source",
         "A27, A29",
         Kind::G,
-        STREAM,
+        STREAM.with(ROUTE),
         &[
             row(St::Ptp, PTP, "7.6.2.8", "A27", Unrated),
             row(St::Ptp, PTP, "8.2.4.3", "A29", Unrated),
@@ -961,12 +994,13 @@ pub const DEPARTURES: &[Departure] = &[
         "aes67.gmid-eui64",
         "(none)",
         Kind::G,
-        STREAM.with(CLOCK),
+        STREAM.with(CLOCK).with(ROUTE),
         &[
             cl(St::Aes67, AES67, "3.19", Definition),
             cl(St::Aes67, AES67, "3.20", Definition),
         ],
-        "the grandmaster ID is an ELI-based identity, once the identity module is in",
+        "the grandmaster ID is an ELI-48 plus two octets, not an EUI-64, from the release that \
+         retires ptp.clock-identity for the product",
         "the grandmaster ID defined as an EUI-64",
         "AES67-2023 4.0 lets the 1588-2019 basis stand",
         None,
