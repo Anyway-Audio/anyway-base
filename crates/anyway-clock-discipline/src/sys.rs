@@ -228,6 +228,9 @@ pub struct SysStatus {
     pub state: SysState,
     /// The last offset, system clock − PHC (on UTC), ns.
     pub offset_ns: Option<f64>,
+    /// How far off it is estimated to be, ns: say it beside the state.
+    /// See [`SysSync::estimated_error_ns`].
+    pub estimated_error_ns: Option<f64>,
     /// Mean and standard deviation of the last offsets, ns.
     pub mean_ns: Option<f64>,
     /// See [`SysStatus::mean_ns`].
@@ -330,7 +333,7 @@ impl SysSync {
         let n = self.cfg.locked_count;
         let within = self.lock_window_ns();
         let tight = self.recent.len() >= n && self.recent.last(n).all(|o| o.abs() <= within);
-        self.state = if tight && d.state == ServoState::Locked {
+        self.state = if tight && d.state == ServoState::Locked && self.sure(self.cfg.interval_s) {
             SysState::Locked
         } else {
             SysState::Locking
@@ -353,10 +356,22 @@ impl SysSync {
         Vec::new()
     }
 
-    /// The status now.
+    /// The status at the last reading.
     pub fn status(&self) -> SysStatus {
+        self.status_after(0.0)
+    }
+
+    /// The status `elapsed_s` seconds after the last reading: the
+    /// estimated error grows, and "locked" ends when it passes
+    /// [`SysConfig::locked_within_max_ns`] (with noisy readings; see
+    /// [`SysSync::set_noise`]).
+    pub fn status_after(&self, elapsed_s: f64) -> SysStatus {
         SysStatus {
-            state: self.state,
+            state: match self.state {
+                SysState::Locked if !self.sure(elapsed_s) => SysState::Locking,
+                state => state,
+            },
+            estimated_error_ns: self.estimated_error_ns(elapsed_s),
             offset_ns: self.offset_ns,
             mean_ns: self.recent.mean(),
             std_ns: self.recent.std(),
@@ -452,6 +467,40 @@ impl SysSync {
     /// The time between readings, s.
     pub fn interval_s(&self) -> f64 {
         self.cfg.interval_s
+    }
+
+    /// Whether the estimated error allows "locked": with noisy readings
+    /// ([`SysSync::set_noise`]) it has to stay within
+    /// [`SysConfig::locked_within_max_ns`], `elapsed_s` after the last one.
+    /// Readings can agree by luck before the servo knows its frequency.
+    fn sure(&self, elapsed_s: f64) -> bool {
+        self.noise_ns == 0.0
+            || self
+                .estimated_error_ns(elapsed_s)
+                .is_some_and(|e| e <= self.cfg.locked_within_max_ns)
+    }
+
+    /// How far the clock is estimated to be from the reference, ns,
+    /// `elapsed_s` seconds after the last reading: what the servo believes
+    /// it is off by, and three standard deviations of that belief, which
+    /// grow until the next reading. Without a servo that has a model of
+    /// its error (PI), the largest of the last offsets, which do not grow.
+    /// `None` before there is enough to say.
+    ///
+    /// Say it beside [`SysState::Locked`]: the word alone does not tell a
+    /// microsecond from a few milliseconds. It is an estimate, and only of
+    /// what the readings show: an error they all share (a longer way out
+    /// than back, servers that are all wrong) is not in it. A bound on
+    /// that is the reference's to state (NTP's root distance).
+    pub fn estimated_error_ns(&self, elapsed_s: f64) -> Option<f64> {
+        if self.recent.is_empty() {
+            return None;
+        }
+        match (self.servo.estimate(), self.servo.uncertainty(elapsed_s)) {
+            (Some(e), Some(sd)) => Some(e.offset_ns.abs() + 3.0 * sd),
+            _ if self.cfg.servo == ServoKind::Kalman => None,
+            _ => self.recent.last(Recent::LEN).map(f64::abs).reduce(f64::max),
+        }
     }
 
     /// The configuration's step policy.
@@ -627,7 +676,7 @@ mod tests {
         // A clock within the noise of a public pool is.
         let mut sync = SysSync::new(SysConfig::ntp(64.0), 0.0);
         sync.set_noise(2e6);
-        for k in 0..8 {
+        for k in 0..60 {
             let off = if k % 2 == 0 { 3_000_000 } else { -3_000_000 };
             sync.reading(ntp_reading(f64::from(k) * 64.0, off));
         }
@@ -636,6 +685,46 @@ mod tests {
         let mut sync = SysSync::new(SysConfig::default(), 0.0);
         sync.set_noise(1e6);
         assert_eq!(sync.lock_window_ns(), 2_000.0);
+    }
+
+    /// The figure to say beside "locked".
+    #[test]
+    fn the_estimated_error_is_small_when_locked_and_grows_without_readings() {
+        let mut sync = SysSync::new(SysConfig::ntp(64.0), 0.0);
+        assert_eq!(sync.estimated_error_ns(0.0), None);
+        // Offsets of +2 and -2 ms: they agree within the window from the
+        // third on, before the frequency is known to better than ppm.
+        let mut locked_at = None;
+        for k in 0..60 {
+            sync.set_noise(2e6);
+            let off = if k % 2 == 0 { 2_000_000 } else { -2_000_000 };
+            sync.reading(ntp_reading(f64::from(k) * 64.0, off));
+            if sync.status().state == SysState::Locked {
+                locked_at.get_or_insert(k);
+                let e = sync.estimated_error_ns(64.0).unwrap();
+                assert!(e <= 5e6, "reading {k}: locked, within {e} ns");
+            }
+        }
+        assert!(locked_at.is_some_and(|k| k > 3), "{locked_at:?}");
+        let (now, hour) = (
+            sync.estimated_error_ns(0.0),
+            sync.estimated_error_ns(3600.0),
+        );
+        assert!(hour > now, "{hour:?} {now:?}");
+        // "Locked" does not outlive it.
+        assert_eq!(sync.status_after(64.0).state, SysState::Locked);
+        let late = sync.status_after(86_400.0);
+        assert_eq!(late.state, SysState::Locking);
+        assert!(late.estimated_error_ns.unwrap() > 5e6);
+
+        // PI has no model of its error: the largest of the last offsets.
+        let mut cfg = SysConfig::ntp(64.0);
+        cfg.servo = ServoKind::Pi;
+        let mut sync = SysSync::new(cfg, 0.0);
+        for (k, off) in [100, -900, 300].into_iter().enumerate() {
+            sync.reading(ntp_reading(k as f64 * 64.0, off));
+        }
+        assert_eq!(sync.estimated_error_ns(0.0), Some(900.0));
     }
 
     /// Microseconds for two days, and then milliseconds: it finds out by

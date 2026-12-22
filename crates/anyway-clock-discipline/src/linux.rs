@@ -109,11 +109,70 @@ impl SystemClock {
         Self::adjtime(&mut t).map(drop)
     }
 
+    /// Tells the kernel how good the clock is: `Some`, synchronised with
+    /// these errors (`STA_UNSYNC` cleared); `None`, not (it is set). Other
+    /// programs read it (`timedatectl`'s "synchronized", ntp_gettime(3)),
+    /// and while it is clear the kernel copies the time to the RTC every
+    /// eleven minutes, where it is built to.
+    ///
+    /// The kernel lets the maximum error grow by 500 ppm and sets
+    /// `STA_UNSYNC` itself when it passes 16 s, so a program that dies
+    /// leaves no lasting claim. Say it again at every update.
+    /// [`SystemClock::take_over`] leaves the bit as it was: call this with
+    /// `None` after it, or another program's claim stands.
+    pub fn set_errors(&self, errors: Option<ClockErrors>) -> io::Result<()> {
+        let now = Self::read()?;
+        Self::adjtime(&mut errors_call(now.status, errors)).map(drop)
+    }
+
+    /// The length of the kernel's tick, µs (`adjtimex`'s `tick`; 10 000
+    /// where nothing has changed it): with the frequency, the other way to
+    /// change the clock's rate, 100 ppm a step. chronyd uses it. Nothing
+    /// here sets it.
+    pub fn tick_us(&self) -> io::Result<i64> {
+        #[allow(clippy::unnecessary_cast)]
+        Ok(Self::read()?.tick as i64)
+    }
+
     /// The kernel's TAI − UTC (`tai`), 0 when nothing has set it.
     pub fn kernel_tai(&self) -> io::Result<i32> {
         #[allow(clippy::unnecessary_cast)]
         Ok(Self::read()?.tai as i32)
     }
+}
+
+/// How far off the clock is, for [`SystemClock::set_errors`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ClockErrors {
+    /// The estimated error, ns (the kernel's `esterror`).
+    pub estimated_ns: f64,
+    /// The largest it can be, ns (`maxerror`): NTP's root distance.
+    pub max_ns: f64,
+}
+
+/// The call of [`SystemClock::set_errors`], from kernel status `status`.
+/// Errors that are not numbers, or not below the kernel's 16 s, are no
+/// claim at all.
+fn errors_call(status: libc::c_int, errors: Option<ClockErrors>) -> libc::timex {
+    // SAFETY: an all-zero timex is valid.
+    let mut t: libc::timex = unsafe { std::mem::zeroed() };
+    t.modes = libc::ADJ_STATUS | libc::ADJ_MAXERROR | libc::ADJ_ESTERROR;
+    // Whole µs, never rounded down.
+    let us = |ns: f64| (ns / 1e3).ceil();
+    const LIMIT_US: f64 = 16e6;
+    match errors {
+        Some(e) if us(e.max_ns) < LIMIT_US && e.max_ns >= 0.0 && e.estimated_ns >= 0.0 => {
+            t.status = status & !libc::STA_UNSYNC;
+            t.maxerror = us(e.max_ns) as _;
+            t.esterror = us(e.estimated_ns.min(e.max_ns)) as _;
+        }
+        _ => {
+            t.status = status | libc::STA_UNSYNC;
+            t.maxerror = LIMIT_US as _;
+            t.esterror = LIMIT_US as _;
+        }
+    }
+    t
 }
 
 /// The two `clock_adjtime` calls that take the clock over from kernel
@@ -224,9 +283,71 @@ mod tests {
     }
 
     #[test]
+    fn the_kernel_is_told_the_errors_or_that_there_is_no_time() {
+        let status = libc::STA_NANO | libc::STA_UNSYNC | libc::STA_INS;
+        let good = ClockErrors {
+            estimated_ns: 1_200_400.0,
+            max_ns: 30_000_000.0,
+        };
+        let t = errors_call(status, Some(good));
+        assert_eq!(
+            t.modes,
+            libc::ADJ_STATUS | libc::ADJ_MAXERROR | libc::ADJ_ESTERROR
+        );
+        assert_eq!(t.status, libc::STA_NANO | libc::STA_INS);
+        assert_eq!((t.esterror, t.maxerror), (1_201, 30_000));
+        // An estimate larger than the bound is the bound.
+        let odd = ClockErrors {
+            estimated_ns: 9e9,
+            ..good
+        };
+        assert_eq!(errors_call(status, Some(odd)).esterror, 30_000);
+        for none in [
+            None,
+            Some(ClockErrors {
+                max_ns: f64::NAN,
+                ..good
+            }),
+            Some(ClockErrors {
+                max_ns: 16e9,
+                ..good
+            }),
+            Some(ClockErrors {
+                estimated_ns: f64::NAN,
+                ..good
+            }),
+        ] {
+            let t = errors_call(libc::STA_NANO, none);
+            assert_eq!(t.status, libc::STA_NANO | libc::STA_UNSYNC, "{none:?}");
+            assert_eq!(t.maxerror, 16_000_000);
+        }
+    }
+
+    /// Sets the machine's clock status: only in a virtual machine.
+    #[test]
+    #[ignore = "changes the kernel's clock status"]
+    fn a_real_kernel_takes_the_errors() {
+        assert!(std::env::var("ANYWAY_TEST_VM").is_ok(), "not in a VM");
+        let c = SystemClock;
+        assert_eq!(c.tick_us().unwrap(), 10_000);
+        let good = ClockErrors {
+            estimated_ns: 2e6,
+            max_ns: 40e6,
+        };
+        c.set_errors(Some(good)).unwrap();
+        let t = SystemClock::read().unwrap();
+        println!("{} {} {:#x}", t.maxerror, t.esterror, t.status);
+        assert_eq!(t.status & libc::STA_UNSYNC, 0);
+        assert!((40_000..42_000).contains(&t.maxerror) && t.esterror == 2_000);
+        c.set_errors(None).unwrap();
+        assert_ne!(SystemClock::read().unwrap().status & libc::STA_UNSYNC, 0);
+    }
+
+    #[test]
     fn the_system_clock_can_be_read_without_privilege() {
         let c = SystemClock;
         assert!(c.frequency_ppb().unwrap().abs() <= SYSTEM_MAX_PPB * 1.1);
         assert!(c.kernel_tai().unwrap() >= 0);
+        assert!((9_000..=11_000).contains(&c.tick_us().unwrap()));
     }
 }

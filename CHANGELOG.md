@@ -106,6 +106,14 @@ repository and are in
   changes later and for a first figure that was wrong. "Locked" allows
   for the noise, up to 5 ms off and no more
   (`SysConfig::locked_within_max_ns`).
+  `SysStatus::estimated_error_ns` is how far off the clock is estimated
+  to be, to be said beside "locked"; with noisy readings "locked" also
+  needs it to be within the same 5 ms. `SysSync::status_after` gives
+  both some time after the last reading. `phc::PhcReader` reads a card's
+  clock (from Anyway Stream's `RealtimeReader`; a passing failure no
+  longer ends the use of the best method), `pps::PpsReader` a kernel PPS
+  source, and `linux::SystemClock::set_errors` tells the kernel how good
+  the clock is, or that it has no time.
 - `anyway-ptp-servo`: `Servo::set_measurement_std` (does nothing by
   default), `KalmanConfig::unknown_noise` (off by default) and
   `KalmanConfig::ntp()`, whose documentation says which false servers no
