@@ -106,7 +106,7 @@ impl fmt::Display for Clause {
     }
 }
 
-/// Whether a row is in force.
+/// Whether a row is in force, for one product.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Status {
     /// In force.
@@ -142,13 +142,15 @@ pub struct Departure {
     pub default_on: Products,
     /// The flag or setting that turns it off (D) or on (O, X) today, or
     /// `None`. A D row with none cannot be turned off yet: under strict it
-    /// is residual.
+    /// is residual. It says what the setting reaches once a product reads
+    /// it; Stream does, and the others do not yet.
     pub switch: Option<&'static str>,
     /// True only for an operator's list or choice that the standard
     /// permits: allowed under strict, and declared.
     pub strict_ok: bool,
-    /// Live or retired.
-    pub status: Status,
+    /// The products that no longer depart so, each with the release that
+    /// carried it out; the rest still do ([`Departure::status`]).
+    pub retired: &'static [(Product, &'static str)],
     /// What is not yet verified about the row, if anything.
     pub note: Option<&'static str>,
 }
@@ -157,6 +159,22 @@ impl Departure {
     /// Whether the row applies to `product`.
     pub const fn applies_to(&self, product: Product) -> bool {
         self.products.contains(product)
+    }
+
+    /// Whether the row is in force for `product`: a row is retired where
+    /// it was carried out and nowhere else, since the products take a
+    /// change at different releases.
+    pub fn status(&self, product: Product) -> Status {
+        match self.retired.iter().find(|(p, _)| *p == product) {
+            Some(&(_, release)) => Status::Retired { release },
+            None => Status::Live,
+        }
+    }
+
+    /// Whether `product` has the row now: it applies and is not retired
+    /// there.
+    pub fn is_live(&self, product: Product) -> bool {
+        self.applies_to(product) && self.status(product) == Status::Live
     }
 
     /// The standards it touches, one per clause (a standard may repeat).
@@ -373,7 +391,7 @@ const fn d(
         default_on: NONE,
         switch,
         strict_ok: false,
-        status: Status::Live,
+        retired: &[],
         note: None,
     }
 }
@@ -383,12 +401,13 @@ const fn noted(mut row: Departure, note: &'static str) -> Departure {
     row
 }
 
-/// The release that retires rows in phase 2: the next Anyway Stream
-/// release after 0.1.0-beta.7.
-const PHASE_2: &str = "0.1.0-beta.8";
+/// Phase 2: Anyway Stream alone, from its next release after 0.1.0-beta.7.
+/// Route follows when it pins that release, Clock when it renders its own
+/// identity: each is added here then.
+const STREAM_PHASE_2: &[(Product, &str)] = &[(Product::Stream, "0.1.0-beta.8")];
 
 const fn retired(mut row: Departure) -> Departure {
-    row.status = Status::Retired { release: PHASE_2 };
+    row.retired = STREAM_PHASE_2;
     row
 }
 
@@ -476,7 +495,7 @@ pub const DEPARTURES: &[Departure] = &[
         "a better clock follows the current master, then takes over",
         "the state decision applies at once",
         "No time step when a clock joins",
-        Some("--conformance: the standard election (these three switch together)"),
+        Some("--conformance (each election row on its own)"),
     ),
     d(
         "ptp.serve-hold",
@@ -488,7 +507,7 @@ pub const DEPARTURES: &[Departure] = &[
          (each at most 16 s; 6 s at least; 48 s while fewer than two are known) before serving",
         "serves when the receipt timeout expires",
         "No two masters when a lost master comes back",
-        Some("--conformance: the standard election (these three switch together)"),
+        Some("--conformance (each election row on its own)"),
     ),
     d(
         "ptp.two-worse-announces",
@@ -499,7 +518,7 @@ pub const DEPARTURES: &[Departure] = &[
         "takes over at the second worse Announce",
         "takes over at the first",
         "One bad Announce cannot move the network (ER 1009 5.11)",
-        Some("--conformance: the standard election (these three switch together)"),
+        Some("--conformance (each election row on its own)"),
     ),
     retired(noted(
         d(
@@ -515,10 +534,12 @@ pub const DEPARTURES: &[Departure] = &[
              on Clock, ptp4l's own",
             "an NUI-48 plus two octets, or an NUI-64; the first three octets an OUI or a CID",
             "The old form; the local-plan identity (the identity module) replaces it",
-            Some("--clock-id"),
+            None,
         ),
-        "Retired in phase 2: the local-plan identity applies in every mode (owner, \
-         2026-12-22, Q4)",
+        "Retired in Stream's phase 2: the local-plan identity applies in every mode \
+         there (owner, 2026-12-22, Q4). Route and Clock have the old form until they \
+         take it up; --clock-id gives one by hand, and nothing gives the standard form by \
+         itself",
     )),
     d(
         "ptp.manufacturer-identity",
@@ -531,7 +552,7 @@ pub const DEPARTURES: &[Departure] = &[
         "None is owned, and an Administrator CID is not owned (IEEE 802-2024 8.4.4.1)",
         None,
     ),
-    // Retired in phase 2: the 2019 identifiers in PTP 2.1, 2008's in 2.0.
+    // Retired in Stream's phase 2: 2019's in PTP 2.1, 2008's in 2.0.
     retired(d(
         "ptp.profile-identifier",
         "S11a",
@@ -918,12 +939,12 @@ pub const DEPARTURES: &[Departure] = &[
          the row is against the 2018 edition only",
         None,
     ),
-    // --- Shortfalls (G): 11, of which one is retired ---
+    // --- Shortfalls (G): 11, one of them retired for Stream ---
     retired(d(
         "aes67.master-ranges",
         "S8",
         Kind::G,
-        STREAM,
+        STREAM.with(ROUTE),
         &[cl(St::Aes67, AES67, "A.2.2", Shall)],
         "interval ranges are fixed when serving under the AES67 profiles",
         "the configurable ranges",
@@ -973,12 +994,13 @@ pub const DEPARTURES: &[Departure] = &[
         "aes67.gmid-eui64",
         "(none)",
         Kind::G,
-        STREAM.with(CLOCK),
+        STREAM.with(CLOCK).with(ROUTE),
         &[
             cl(St::Aes67, AES67, "3.19", Definition),
             cl(St::Aes67, AES67, "3.20", Definition),
         ],
-        "the grandmaster ID is an ELI-based identity, once the identity module is in",
+        "the grandmaster ID is an ELI-48 plus two octets, not an EUI-64, from the release that \
+         retires ptp.clock-identity for the product",
         "the grandmaster ID defined as an EUI-64",
         "AES67-2023 4.0 lets the 1588-2019 basis stand",
         None,

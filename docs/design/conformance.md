@@ -209,7 +209,7 @@ The conflict table from the scorecard (3.3) becomes registry data. Each row is t
 | `products` | which products have it |
 | `switch` | the flag or setting, or none |
 | `strict_ok` | true only for an operator list that the standard permits (for example a leader allow-list) |
-| `status` | live, or retired with a release |
+| `retired` | the products that no longer have it, each with the release that carried it out (live for the rest) |
 
 The registry is a static table in `anyway-conformance`. Its source is one data file
 (`registry.toml`) built into the crate.
@@ -283,11 +283,11 @@ are built.
 
 | ID | Product | Standard, clause or audit row | What is missing |
 |---|---|---|---|
-| `aes67.master-ranges` | Stream | AES67-2023 A.2.2 ranges (S8) | Interval ranges are fixed when serving under the AES67 profiles |
+| `aes67.master-ranges` | Stream, Route | AES67-2023 A.2.2 ranges (S8) | Interval ranges are fixed when serving under the AES67 profiles |
 | `ptp.port-states` | Stream | 1588-2019, audit row A2 | PRE_MASTER, UNCALIBRATED, PASSIVE |
 | `ptp.time-source` | Stream | 1588-2019, audit rows A27, A29 | timeSource fixed at 0xA0; currentUtcOffsetValid taken from the NTP-kept clock |
 | `aes67.p2p-profile` | Clock | AES67-2023 4.0 (default profile I.4) | ptp4l is rendered E2E only (K4) |
-| `aes67.gmid-eui64` | Stream, Clock | AES67-2023 3.19, 3.20 (definitions) | After 2.3 the grandmaster ID is an ELI-based identity, not an EUI-64. Declared: 4.0 lets the 1588-2019 basis stand |
+| `aes67.gmid-eui64` | Stream, Clock, Route | AES67-2023 3.19, 3.20 (definitions) | After 2.3 the grandmaster ID is an ELI-based identity, not an EUI-64. Declared: 4.0 lets the 1588-2019 basis stand |
 | `aes70.exception-events` | Control | AES70-3-2024, rows R26, M27 | No exception notification |
 | `aes70.no-listener` | Control | AES70-3-2024, row R74 | A server with no listener is allowed |
 | `aes70.client-version` | Control | AES70-3-2024, row C7 | The client does not read GetOcaVersion or ClassVersion |
@@ -663,6 +663,8 @@ Decided in building `anyway-conformance`:
 - **O rows on by default in one product** (`aes70.private-listener` in Route): `default_on`
   makes the row behave as a D row there, with its switch. The phone's `aes67.no-ptp` is the
   same field on an X row: under strict AES67 the phone is refused, naming AES67-2023 4.0.
+  Under strict such a row is residual: its switch turns it on, and nothing turns it off yet
+  (added after the review of Base pull request 4).
 - **An O row set `=off` while its flag is given** is refused, as under strict.
 - **Older editions.** `ptp-2008`, `aes67-2018` and `aes70-2018` parse; `=strict` on them is
   refused until they have a strict mode. Their E rows are never active or residual.
@@ -760,7 +762,9 @@ What landed in Anyway Stream, and where it differs from the plan above.
   TSDELAY, except with `--card`, whose delay is not known, where the row
   stays on and a line says so; `receive --sync-failure` defaults to
   `report`.
-- Retired: `ptp.clock-identity` (the local plan, 2.3, in every mode;
+- Retired, for Stream only (Route pins an older Stream and Clock runs ptp4l, so there
+  the rows stay live until each carries the change out):
+  `ptp.clock-identity` (the local plan, 2.3, in every mode;
   **Breaking**), `aes67.master-ranges` (the interval flags under the AES67
   profiles, within A.2.2: announce 0 to 4, sync -4 to 1, delay request
   -3 to 5 and the Sync interval's to 5 more, timeout 2 to 10), and
