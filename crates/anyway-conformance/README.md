@@ -6,7 +6,7 @@
 Anyway's conformance switch, written once for every Anyway product: one
 setting, "a global with individual overrides". Part of
 [Anyway Audio](https://anyway.audio). The design is
-[docs/design/conformance.md](https://github.com/Anyway-Audio/anyway-stream/blob/main/docs/design/conformance.md).
+[docs/design/conformance.md](https://github.com/Anyway-Audio/anyway-base/blob/main/docs/design/conformance.md).
 
 - `DEPARTURES`: every place where Anyway's default or a flag departs from
   a standard, with its clauses (numbers only), our default, the
