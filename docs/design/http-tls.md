@@ -79,3 +79,6 @@ P-384 and now needs the second round trip.
 
 Not tried: the tool's authorization tests (they need a whole NMOS node),
 a real authorization server, Firefox, Safari and phones.
+
+The fuzz target `http_token` ran 10 minutes in 4 processes (3.3 million
+inputs in the one counted) with no finding.

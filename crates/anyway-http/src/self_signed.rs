@@ -6,14 +6,15 @@
 //!
 //! **What it is worth.** The connection is private from who only listens.
 //! It does not say who the device is: a browser shows a full-page warning
-//! the first time (Chromium: `ERR_CERT_AUTHORITY_INVALID`), and somebody in between can show a
-//! certificate of their own and get the same warning. Only a person who
-//! compares the [fingerprint](SelfMade::fingerprint) with the one the
-//! device shows by another way knows the difference. A WebSocket or a
-//! `fetch` to such a device fails without a word until the warning has been
-//! passed in a tab of its own. BCP-003-01 allows self-signed certificates
-//! only where no authority can be had, exchanged by hand; an NMOS
-//! controller refuses one it was not given.
+//! the first time (Chromium: `ERR_CERT_AUTHORITY_INVALID`), and somebody
+//! in between can show a certificate of their own and get the same
+//! warning. Only a person who compares the
+//! [fingerprint](SelfMade::fingerprint) with the one the device shows by
+//! another way knows the difference. A WebSocket or a `fetch` to such a
+//! device fails without a word until the warning has been passed in a tab
+//! of its own. BCP-003-01 allows self-signed certificates only where no
+//! authority can be had, exchanged by hand; an NMOS controller refuses one
+//! it was not given.
 //!
 //! So this is never put in by itself: a program asks for it. It is an
 //! ECDSA P-256 one, so TLS 1.2 clients that have only RSA suites are
