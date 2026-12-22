@@ -10,7 +10,7 @@ version = "0.0.0"
 edition = "2021"
 license = "AGPL-3.0-or-later"
 publish = false
-description = "Fuzz targets for the parsers of network input in anyway-stream-proto, anyway-dns and anyway-link-core. Not published."
+description = "Fuzz targets for the parsers of network input in anyway-stream-proto, anyway-dns, anyway-link-core and anyway-trust. Not published."
 
 [package.metadata]
 cargo-fuzz = true
@@ -20,6 +20,7 @@ libfuzzer-sys = "0.4"
 anyway-stream-proto = { path = "../crates/anyway-stream-proto" }
 anyway-dns = { path = "../crates/anyway-dns" }
 anyway-link-core = { path = "../crates/anyway-link-core" }
+anyway-trust = { path = "../crates/anyway-trust" }
 
 [workspace]
 
@@ -82,6 +83,41 @@ bench = false
 [[bin]]
 name = "link"
 path = "fuzz_targets/link.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "pairing_line"
+path = "fuzz_targets/pairing_line.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "pairing_messages"
+path = "fuzz_targets/pairing_messages.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "pairing_limits"
+path = "fuzz_targets/pairing_limits.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "key_change"
+path = "fuzz_targets/key_change.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "trust_book"
+path = "fuzz_targets/trust_book.rs"
 test = false
 doc = false
 bench = false

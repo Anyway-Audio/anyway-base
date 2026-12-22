@@ -6,7 +6,8 @@
 [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz) (libFuzzer) targets
 for every parser of network input in this repository. A workspace of its
 own, not published; it uses only the public API of `anyway-stream-proto`,
-`anyway-dns` and `anyway-link-core`.
+`anyway-dns`, `anyway-link-core` and `anyway-trust` (which also reads a
+clipboard and the disk).
 
 The targets for what interprets those messages statefully (the AM824
 reader, the receiver, the ordinary clock's management and peer delay
@@ -57,6 +58,11 @@ and the two values must be equal.
 | `dns_wire` | `dns::Message::parse_counting_skipped` (anyway-dns `wire`) | `Message::write` |
 | `dns_message` | `anyway_dns::Message::parse` | `Message::write` |
 | `link` | what a link between sites takes from its port: `anyway_link_core::wire::Message::read` and `rtcp::read_nacks`; two ends of `session::Link`, brought up first, given lost, repeated, changed and made-up datagrams from several ports at any times; `timeline::Timeline`, `repair::Repair` and `history::History` under any headers, gaps and requests | `Message::write`; no answer is longer than a hello, the path moves only to an address that answered, only sent packets are sent again and never more than twice as many |
+| `pairing_line` | `anyway_trust::Invite::from_line`, a pasted pairing line | `to_line` |
+| `pairing_messages` | the four messages of a pairing, and typed digits | each message's `encode` |
+| `pairing_limits` | `Approver` under any order of requests, codes, refusals and waiting | none: its bounds hold, and only digits revealed in their own channel, in time, approve |
+| `key_change` | `PeerBook::rotate` and `Rotation::decode_chain`, a chain of signed key changes | `Rotation::encode`; one that leads from nobody approved changes nothing |
+| `trust_book` | `PeerBook::from_json`, the store of approved peers | `to_json` |
 
 A new parser gets its target, its seeds and its row here in the pull
 request that adds it, and its name in the lists of
@@ -71,7 +77,9 @@ tests and `tests/hostile.rs`, the RTSP responses of `rtsp.rs`'s tests,
 and the DNS-SD answer and EDNS query of `wire.rs`'s tests. Binary seeds
 are written by the crates' own writers. No capture of a real network is
 used. To make them again:
-`cargo +nightly-2026-12-01 run --example make_seeds -- corpus`.
+`cargo +nightly-2026-12-01 run --example make_seeds -- corpus`, and for
+`anyway-trust`'s five targets `cargo +nightly-2026-12-01 run --example
+make_trust_seeds` (the same at every run, with no real key).
 
 ### Grown corpora
 

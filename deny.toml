@@ -40,7 +40,9 @@ ignore = []
 allow = [
     "AGPL-3.0-or-later",  # this project's own crates
     "Apache-2.0",         # with MIT in most crates
+    "BSD-3-Clause",       # subtle (anyway-trust)
     "MIT",                # many, alone or as one choice
+    "Unicode-3.0",        # unicode-ident: "(MIT OR Apache-2.0) AND Unicode-3.0" (build time only)
 ]
 confidence-threshold = 0.93
 
