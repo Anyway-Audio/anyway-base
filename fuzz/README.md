@@ -6,7 +6,7 @@
 [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz) (libFuzzer) targets
 for every parser of network input in this repository. A workspace of its
 own, not published; it uses only the public API of `anyway-stream-proto`,
-`anyway-dns` and `anyway-link-core`.
+`anyway-dns`, `anyway-link-core` and `anyway-http`.
 
 The targets for what interprets those messages statefully (the AM824
 reader, the receiver, the ordinary clock's management and peer delay
@@ -53,6 +53,9 @@ and the two values must be equal.
 | `dns_wire` | `dns::Message::parse_counting_skipped` (anyway-dns `wire`) | `Message::write` |
 | `dns_message` | `anyway_dns::Message::parse` | `Message::write` |
 | `link` | what a link between sites takes from its port: `anyway_link_core::wire::Message::read` and `rtcp::read_nacks`; two ends of `session::Link`, brought up first, given lost, repeated, changed and made-up datagrams from several ports at any times; `timeline::Timeline`, `repair::Repair` and `history::History` under any headers, gaps and requests | `Message::write`; no answer is longer than a hello, the path moves only to an address that answered, only sent packets are sent again and never more than twice as many |
+| `http_head` | `anyway_http::head::parse_head` | `encode` of an answer that echoes the `Origin`: one head, no control character |
+| `http_host` | `anyway_http::authority::authority` and `host_allowed`, and `guard::check` with the text as `Host` and `Origin` | a served host's text reads again as the same host |
+| `http_page` | `anyway_http::page::serve`: one connection of a page listener on an in-memory stream | none: one whole answer, or an upgrade handed over unanswered |
 
 A new parser gets its target, its seeds and its row here in the pull
 request that adds it, and its name in the lists of
@@ -64,7 +67,8 @@ request that adds it, and its name in the lists of
 (documentation addresses and made-up clock identities, as in the tests):
 the Dante, RAVENNA and DUP descriptions of `anyway-stream-proto`'s SDP
 tests and `tests/hostile.rs`, the RTSP responses of `rtsp.rs`'s tests,
-and the DNS-SD answer and EDNS query of `wire.rs`'s tests. Binary seeds
+the DNS-SD answer and EDNS query of `wire.rs`'s tests, and the
+request heads and hosts of `anyway-http`'s tests. Binary seeds
 are written by the crates' own writers. No capture of a real network is
 used. To make them again:
 `cargo +nightly-2026-12-01 run --example make_seeds -- corpus`.

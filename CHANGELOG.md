@@ -73,6 +73,45 @@ repository and are in
   on evidence that is there to look at. Off by default, so the
   library stays `no_std` with no dependencies.
 
+### `anyway-http` (new)
+
+- New crate `anyway-http` (settling, not on crates.io until its first
+  publish by hand): HTTP/1.1 for a device on a LAN, serving only. It is
+  the listener parts of two crates of Anyway Control made one: the page
+  listener of `anyway-control-net` (`web.rs`) and the API listener of
+  `anyway-control-nmos-net` with the guard of `anyway-control-nmos`.
+  With no features (no standard library, no I/O): `authority` (an
+  authority read strictly, and the one `Host` rule), `guard` (the
+  `Host`, `Origin` and `Content-Type` checks of an API, and its CORS
+  policy), `head` (a request head read under bounds, an answer
+  written), `prefix` (IP prefixes) and `seats` (connections per address
+  and per IPv6 /64). With the `tokio` feature: `io` (requests read
+  under deadlines, keep-alive, `100 Continue`), `peers` (which peers a
+  listener serves) and `page` (a page's files with ETags and gzip, the
+  per-address bounds, and the WebSocket upgrade).
+  What differs from the two it came from:
+  - One `Host` rule, the stricter of the two wherever they differed: a
+    public, documentation, multicast, unspecified or IPv4-mapped address
+    literal, a trailing dot, and a port that is 0, over 65535 or written
+    with a leading zero are refused (the API listener served them). A
+    `.local` name stays served (the page listener's answer; the API
+    listener refused it unless listed). Every case is in the test
+    `the_stricter_host_rule_is_kept_case_by_case`.
+  - A control character in the request line or inside any header's
+    value is refused with 400 by both readers (a tab between words
+    included), and `encode` writes none: an echoed `Origin` cannot
+    carry one.
+  - The page listener has no WebSocket in it. An upgrade that passes its
+    checks is handed to the program unanswered (`page::Upgrade`) with
+    its place in the pool (`page::Place`), which the program gives back
+    when its handshake is done. The subprotocol it checks is an option
+    (`WebOptions::ws_protocol`, `ws_reserved`), and `WebOptions` has no
+    `private` field.
+  - Both readers take at most 64 header fields in 8 KiB (the API reader
+    took 48).
+  - `head::refusal` answers in plain text; the JSON error body of an
+    NMOS API is its caller's.
+
 ### `anyway-clock-discipline` (new)
 
 - New crate `anyway-clock-discipline` (settling): the system-clock

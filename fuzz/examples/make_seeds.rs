@@ -326,4 +326,63 @@ fn main() {
     let bytes = full.write().unwrap();
     put(&root, "dns_message", "aaaa_nsec_txt", &bytes);
     put(&root, "dns_wire", "aaaa_nsec_txt", &bytes);
+
+    // From anyway-http's src/head.rs and src/page_tests.rs tests.
+    let heads: [(&str, &[u8]); 8] = [
+        (
+            "get",
+            b"GET /x-nmos/query/v1.3/nodes?label=a HTTP/1.1\r\nHost: 127.0.0.1:8080\r\n\r\n",
+        ),
+        (
+            "post",
+            b"POST /x-nmos/registration/v1.3/resource HTTP/1.1\r\nHost: localhost\r\n\
+              Origin: http://studio.example\r\nContent-Type: application/json\r\n\
+              Content-Length: 2\r\nExpect: 100-continue\r\n\r\n{}",
+        ),
+        (
+            "preflight",
+            b"OPTIONS /x HTTP/1.1\r\nHost: [::1]:80\r\nOrigin: null\r\n\
+              Access-Control-Request-Headers: content-type\r\nConnection: close\r\n\r\n",
+        ),
+        (
+            "upgrade",
+            b"GET / HTTP/1.1\r\nHost: 127.0.0.1:65080\r\nUpgrade: websocket\r\n\
+              Connection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\
+              Sec-WebSocket-Version: 13\r\nOrigin: http://127.0.0.1:65080\r\n\
+              Sec-WebSocket-Protocol: other, example\r\n\r\n",
+        ),
+        (
+            "file",
+            b"GET /app.js HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: gzip, br\r\n\
+              If-None-Match: \"0-0\"\r\n\r\n",
+        ),
+        (
+            "head",
+            b"HEAD / HTTP/1.0\r\nHost: 127.0.0.1\r\nConnection: keep-alive\r\n\r\n",
+        ),
+        (
+            "chunked",
+            b"POST /x HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\n\r\n",
+        ),
+        (
+            "control",
+            b"GET /x\ty HTTP/1.1\r\nHost: localhost\r\nOrigin: http://a\0b\r\n\r\n",
+        ),
+    ];
+    for (name, bytes) in heads {
+        put(&root, "http_head", name, bytes);
+        put(&root, "http_page", name, bytes);
+    }
+    for (name, text) in [
+        ("v4", "127.0.0.1:8080"),
+        ("v6", "[::1]:65080"),
+        ("mapped", "[::ffff:127.0.0.1]"),
+        ("public", "203.0.113.9"),
+        ("listed", "studio.example:80"),
+        ("number", "0x7f.1"),
+        ("user", "127.0.0.1@evil.example"),
+        ("port", "localhost:065536"),
+    ] {
+        put(&root, "http_host", name, text.as_bytes());
+    }
 }

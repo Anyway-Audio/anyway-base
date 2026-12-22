@@ -1,0 +1,5 @@
+GET /app.js HTTP/1.1
+Host: localhost
+Accept-Encoding: gzip, br
+If-None-Match: "0-0"
+

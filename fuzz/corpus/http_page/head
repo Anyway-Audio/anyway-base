@@ -1,0 +1,4 @@
+HEAD / HTTP/1.0
+Host: 127.0.0.1
+Connection: keep-alive
+
