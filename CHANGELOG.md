@@ -12,6 +12,16 @@ repository and are in
 
 ## Unreleased
 
+- New crate `anyway-analyzer`: measures AES67 and ST 2110-30/-31 audio
+  streams and the PTP beside them from packets (or, with the `pcap`
+  feature, a pcap or pcapng file's bytes), and reports each check as a
+  verdict that names its clause. Written in Anyway Stream's repository
+  (its pull request 158) and moved here before its first release,
+  because Anyway Route uses it too. `no_std` with `alloc` without the
+  `pcap` feature. Settling: the report's types may still change. The
+  `anyway analyze` command stays in Anyway Stream. Design:
+  `docs/design/analyzer.md`.
+
 ## 0.1.0-beta.8
 
 The first release from this repository.

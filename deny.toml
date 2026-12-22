@@ -41,6 +41,7 @@ allow = [
     "AGPL-3.0-or-later",  # this project's own crates
     "Apache-2.0",         # with MIT in most crates
     "MIT",                # many, alone or as one choice
+    "Unicode-3.0",        # unicode-ident (a build-time part of serde's and thiserror's derives), with MIT or Apache-2.0
 ]
 confidence-threshold = 0.93
 
