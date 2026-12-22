@@ -377,9 +377,12 @@ pub struct WebOptions {
     /// See [`MAX_ANSWERING_PER_ADDRESS`] (the default). Taken as at most
     /// [`WebOptions::max_handshakes`].
     pub max_answering_per_address: usize,
-    /// Who the listener is for (default [`Reach::Lan`]): a listener bound
-    /// to loopback, or whose peers are named, is set [`Reach::Narrow`]
-    /// and takes no `.local` name and no private address unlisted.
+    /// Who the listener is for (default [`Reach::Lan`]): a listener
+    /// whose peers are named is set [`Reach::Narrow`] and takes no
+    /// `.local` name and no private address unlisted. A connection that
+    /// came in on a loopback address is narrow whatever is set here
+    /// (in a [`Pool`], which knows the connection's address; a program
+    /// that calls [`serve`] itself on a loopback stream sets it).
     pub reach: Reach,
     /// Hosts accepted beside [`WebOptions::allowed_hosts`], in a list
     /// that may change while the listener runs (default an empty one).

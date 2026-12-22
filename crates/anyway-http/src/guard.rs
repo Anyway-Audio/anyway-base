@@ -26,7 +26,6 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
 use core::net::IpAddr;
-use core::ops::Deref;
 
 use crate::authority::{HostRule, Reach, host_allowed};
 use crate::head::UncheckedRequest;
@@ -217,21 +216,77 @@ pub struct Policy {
 }
 
 /// A request that passed the guard: the only kind a handler is given.
-/// It reads as the [`UncheckedRequest`] it was made from.
+///
+/// It is not an [`UncheckedRequest`] and does not pass for one: what is
+/// written for `&UncheckedRequest` cannot be handed a `Request`, nor the
+/// other way round, so no helper takes both by accident. It reads
+/// through its own methods.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Request {
     inner: UncheckedRequest,
-}
-
-impl Deref for Request {
-    type Target = UncheckedRequest;
-
-    fn deref(&self) -> &UncheckedRequest {
-        &self.inner
-    }
+    read_only: bool,
 }
 
 impl Request {
+    /// The method.
+    pub fn method(&self) -> &str {
+        &self.inner.method
+    }
+
+    /// The request target (path and query).
+    pub fn target(&self) -> &str {
+        &self.inner.target
+    }
+
+    /// `Host`.
+    pub fn host(&self) -> Option<&str> {
+        self.inner.host.as_deref()
+    }
+
+    /// `Origin`.
+    pub fn origin(&self) -> Option<&str> {
+        self.inner.origin.as_deref()
+    }
+
+    /// `Content-Type`.
+    pub fn content_type(&self) -> Option<&str> {
+        self.inner.content_type.as_deref()
+    }
+
+    /// `Access-Control-Request-Headers`.
+    pub fn request_headers(&self) -> Option<&str> {
+        self.inner.request_headers.as_deref()
+    }
+
+    /// `Sec-WebSocket-Key`, when the request asks to upgrade to
+    /// WebSocket.
+    pub fn websocket_key(&self) -> Option<&str> {
+        self.inner.websocket_key.as_deref()
+    }
+
+    /// Whether the connection ends after the answer.
+    pub fn close(&self) -> bool {
+        self.inner.close
+    }
+
+    /// The body.
+    pub fn body(&self) -> &[u8] {
+        &self.inner.body
+    }
+
+    /// Whether the request comes from a page that may read and may not
+    /// write: it has an `Origin`, and the policy does not let that
+    /// origin change anything ([`Cors::allows_write`]).
+    ///
+    /// The guard has already refused such a page's `POST`. It cannot
+    /// refuse what the page sends later on a WebSocket it was let open
+    /// (under [`Cors::AnyRead`] or [`Cors::Any`] every page may open
+    /// one): **a service takes no command on a connection whose request
+    /// is read-only**, and sends it only what a `GET` would have given.
+    pub fn read_only(&self) -> bool {
+        self.read_only
+    }
+
     /// The request, its checks behind it.
     pub fn into_inner(self) -> UncheckedRequest {
         self.inner
@@ -262,12 +317,20 @@ pub fn admit(
         &policy.cors,
         &rule,
     )?;
-    Ok(Request { inner: request })
+    let read_only = request
+        .origin
+        .as_deref()
+        .is_some_and(|origin| !policy.cors.allows_write(origin));
+    Ok(Request {
+        inner: request,
+        read_only,
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alloc::format;
     use alloc::vec;
 
     #[test]
@@ -442,7 +505,8 @@ mod tests {
             None,
         )
         .unwrap();
-        assert_eq!((ok.method.as_str(), ok.target.as_str()), ("GET", "/x"));
+        assert_eq!((ok.method(), ok.target()), ("GET", "/x"));
+        assert!(!ok.read_only());
         for (text, code) in [
             ("GET /x HTTP/1.1\r\nHost: evil.example\r\n\r\n", 403),
             (
@@ -468,5 +532,35 @@ mod tests {
         let text = "GET /x HTTP/1.1\r\nHost: 203.0.113.5:8080\r\n\r\n";
         assert_eq!(admit(head(text), &policy, None).unwrap_err().code, 403);
         assert!(admit(head(text), &policy, Some("203.0.113.5".parse().unwrap())).is_ok());
+    }
+
+    /// Under `AnyRead` any page may open a WebSocket; the service is
+    /// told which requests come from a page that may only read.
+    #[test]
+    fn a_request_says_when_its_page_may_only_read() {
+        let head = |origin: &str| {
+            let text = format!(
+                "GET /ws HTTP/1.1\r\nHost: 127.0.0.1\r\n{origin}Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"
+            );
+            crate::head::parse_head(text.as_bytes()).unwrap().0
+        };
+        let policy = |cors| Policy {
+            cors,
+            ..Policy::default()
+        };
+        let any_read = policy(Cors::AnyRead(vec!["http://ok.example".into()]));
+        let stranger = admit(head("Origin: http://evil.example\r\n"), &any_read, None).unwrap();
+        assert!(stranger.read_only() && stranger.websocket_key().is_some());
+        let listed = admit(head("Origin: http://ok.example\r\n"), &any_read, None).unwrap();
+        assert!(!listed.read_only());
+        // A program (no Origin) is not a page.
+        assert!(!admit(head(""), &any_read, None).unwrap().read_only());
+        // Where every page may write, none is read-only.
+        let any = policy(Cors::Any);
+        assert!(
+            !admit(head("Origin: http://evil.example\r\n"), &any, None)
+                .unwrap()
+                .read_only()
+        );
     }
 }

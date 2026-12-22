@@ -23,9 +23,11 @@
 //! The parts stay public for a program that must put them together
 //! another way; this is the way that forgets none of them.
 //!
-//! **Who the listener is for** is worked out, not asked: a listener
-//! bound to a loopback address, or whose peer filter leaves out the
-//! local subnets, is [`Reach::Narrow`] (it takes `localhost`, loopback
+//! **Who a connection is for** is worked out, not asked, and for each
+//! connection: one that came in on a loopback address (a listener bound
+//! to loopback, or a wildcard listener reached on 127.0.0.1), and every
+//! connection of a listener whose peer filter leaves out the local
+//! subnets, is [`Reach::Narrow`] (it takes `localhost`, loopback
 //! literals and the listed hosts, and no `.local` name); any other is
 //! [`Reach::Lan`].
 
@@ -134,8 +136,10 @@ fn lock(seats: &Mutex<Seats>) -> std::sync::MutexGuard<'_, Seats> {
 /// Serves `listener` until the future is dropped; every connection ends
 /// with it. See the module for what is checked, and in which order.
 pub async fn serve<S: Service>(listener: TcpListener, options: ApiOptions, service: Arc<S>) {
-    let narrow =
-        listener.local_addr().is_ok_and(|a| a.ip().is_loopback()) || !options.peers.local_subnets;
+    // For named peers: narrow. A connection that comes in on a loopback
+    // address is narrow whatever is said here (`host_allowed` decides
+    // that for each connection, from its local address).
+    let narrow = !options.peers.local_subnets;
     let reach = if narrow { Reach::Narrow } else { Reach::Lan };
     let options = Arc::new(options);
     let seats = Arc::new(Mutex::new(Seats::new()));
@@ -229,7 +233,7 @@ async fn connection<S: Service>(
                 return;
             }
         };
-        if request.websocket_key.is_some() {
+        if request.websocket_key().is_some() {
             match service.upgrade(&request, peer) {
                 Some(upgrade) => upgrade(request, stream, carry).await,
                 None => {

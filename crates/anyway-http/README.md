@@ -27,14 +27,19 @@ only), so the same rules run on a microcontroller, in a browser page
   responder can point a `.local` name at it in the owner's browser. For
   both, a `Host` that is an address literal equal to the address the
   connection came to is served (a routable address, a VPN's): a
-  rebinding attack needs a name. It is the defence against DNS
-  rebinding.
+  rebinding attack needs a name. A connection that came in on a
+  loopback address gets the narrow rule whatever the listener was told
+  (a wildcard bind is reached on 127.0.0.1 too). It is the defence
+  against DNS rebinding.
 - `guard`: the three checks that keep a web page of another site from
   changing a device through its API (`Host`, `Origin`, `Content-Type`),
   the `Origin` rule of a WebSocket upgrade (a browser applies no CORS to
   one), and the CORS policy (`Cors`) that says which pages may read and
   write, or that none may come at all (`Cors::NoPages`). `admit` turns an
-  `UncheckedRequest` into a `Request`; nothing else does.
+  `UncheckedRequest` into a `Request`; nothing else does, and neither
+  type passes for the other. `Request::read_only` says that the request
+  comes from a page that may read and not write: a service takes no
+  command on a WebSocket opened by such a request.
 - `head`: `parse_head`, one request head read under bounds (8 KiB, 64
   fields, a body of at most 256 KiB), refusing what the crate will not
   handle and any control character in the request line or in a header's
@@ -95,6 +100,21 @@ piece's time when nobody reads (measured on loopback: 3.8 s with 16
 addresses each holding one unread 8 MiB answer). What is not bounded
 here: 16 or more addresses that each read slowly but above the least
 rate hold the places for as long as their files last.
+
+## What it does not defend
+
+- **A proxy on the same machine that rewrites `Host`.** A reverse proxy
+  that sends every request on with `Host: 127.0.0.1` (or `localhost`)
+  makes every request look local: the `Host` rule then sees nothing of
+  the name the browser used, and a rebinding page passes. Behind a
+  proxy, have it pass `Host` through unchanged, or check the name in the
+  proxy.
+- **Memory on a small device, at the defaults.** `SeatLimits::default`
+  lets 512 connections in at once, and each may hold a head and a body
+  being read (8 KiB and 256 KiB) and an answer being written: about
+  266 MiB at the worst when each answer is as large as a body may be.
+  A small device lowers `SeatLimits::total` to what it has: 16 seats
+  are about 8 MiB by the same sum.
 
 ## Two readers
 
