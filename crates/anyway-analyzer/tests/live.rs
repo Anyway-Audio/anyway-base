@@ -43,6 +43,7 @@ fn record(n: u32) -> Record {
         payload_hash: n,
         dscp: None,
         ttl: None,
+        on_ptp: false,
     }
 }
 
@@ -293,4 +294,72 @@ fn two_legs_are_a_pair() {
     let window = report.last_window.as_ref().unwrap();
     assert_eq!(window.redundant.len(), 1, "{window}");
     assert_eq!(report.totals.lost, 1);
+}
+
+#[test]
+fn records_say_when_their_times_are_ptp_time_and_a_change_begins_a_window() {
+    // The receiver is not yet locked for 1.5 s: its arrival times are on
+    // its own clock, 5 hours from PTP time. Then it locks.
+    let (writer, reader) = tap(8192);
+    let mut live = LiveAnalyzer::new(
+        reader,
+        &[leg()],
+        Some(SDP),
+        LiveOptions {
+            window_ns: SECOND,
+            analyzer: Options::default(),
+        },
+    )
+    .unwrap();
+    for n in 0..4000 {
+        let mut r = record(n);
+        if n < 1500 {
+            r.arrival_ns -= 5 * 3600 * SECOND;
+        } else {
+            r.on_ptp = true;
+        }
+        writer.push(&r);
+    }
+    live.poll();
+    let report = live.report();
+    // 0..999, 1000..1499 (ended by the change), 1500..2499, 2500..3499.
+    assert_eq!(report.totals.windows, 4);
+    assert_eq!(report.totals.lost, 0);
+    assert_eq!(report.totals.discontinuities, 0);
+    assert_ne!(report.totals.worst, Level::Fail);
+    let last = report.last_window.as_ref().unwrap();
+    let latency = last.streams[0]
+        .verdicts
+        .iter()
+        .find(|v| v.check == "rtp_timestamp")
+        .unwrap();
+    assert_eq!(latency.level, Level::Pass, "{}", latency.text);
+    // The first 1.5 s were not held against PTP time, and that is said.
+    assert!(report.not_seen.join(" ").contains("not on PTP time"));
+
+    // Never on PTP time, and not said to be: not measured, and said.
+    let (writer, reader) = tap(8192);
+    let mut live = LiveAnalyzer::new(
+        reader,
+        &[leg()],
+        Some(SDP),
+        LiveOptions {
+            window_ns: SECOND,
+            analyzer: Options::default(),
+        },
+    )
+    .unwrap();
+    for n in 0..1500 {
+        writer.push(&record(n));
+    }
+    live.poll();
+    let report = live.report();
+    let latency = report.last_window.as_ref().unwrap().streams[0]
+        .verdicts
+        .iter()
+        .find(|v| v.check == "rtp_timestamp")
+        .unwrap()
+        .clone();
+    assert_eq!(latency.level, Level::NotMeasured);
+    assert!(report.not_seen.join(" ").contains("not on PTP time"));
 }

@@ -89,6 +89,12 @@ pub struct Record {
     pub dscp: Option<u8>,
     /// The time to live it came with, where the socket gives it.
     pub ttl: Option<u8>,
+    /// `arrival_ns` is PTP time: the receiver has brought its stamp to
+    /// the time of the leader the stream's clock follows. RTP timestamps
+    /// are then held against it. When this changes from one record to
+    /// the next (the receiver locked, or lost its lock), a new window
+    /// begins: times on two clocks are not measured together.
+    pub on_ptp: bool,
 }
 
 impl Record {
@@ -111,7 +117,8 @@ impl Record {
                 | u32::from(self.leg) << 8
                 | stamp << 16
                 | u32::from(self.dscp.is_some()) << 18
-                | u32::from(self.ttl.is_some()) << 19,
+                | u32::from(self.ttl.is_some()) << 19
+                | u32::from(self.on_ptp) << 21,
             u32::from(self.dscp.unwrap_or(0)) | u32::from(self.ttl.unwrap_or(0)) << 8,
         ]
     }
@@ -135,6 +142,7 @@ impl Record {
             payload_hash: w[4],
             dscp: (w[6] & 1 << 18 != 0).then_some(w[7] as u8),
             ttl: (w[6] & 1 << 19 != 0).then_some((w[7] >> 8) as u8),
+            on_ptp: w[6] & 1 << 21 != 0,
         };
         (record, w[6] & GAP != 0)
     }
@@ -392,6 +400,10 @@ pub struct LiveAnalyzer {
     user_stamps: bool,
     dscp_seen: bool,
     ttl_seen: bool,
+    /// The window filling holds records on PTP time ([`Record::on_ptp`]).
+    on_ptp: bool,
+    /// Some record was not on PTP time.
+    off_ptp_seen: bool,
 }
 
 impl LiveAnalyzer {
@@ -435,6 +447,8 @@ impl LiveAnalyzer {
             user_stamps: false,
             dscp_seen: false,
             ttl_seen: false,
+            on_ptp: false,
+            off_ptp_seen: false,
         };
         if let Some(sdp) = description {
             live.current.describe(sdp)?;
@@ -444,7 +458,11 @@ impl LiveAnalyzer {
 
     /// A new analyzer for the next window.
     fn fresh(&self) -> Analyzer {
-        let mut analyzer = Analyzer::new(self.options.analyzer.clone());
+        let mut options = self.options.analyzer.clone();
+        if self.on_ptp {
+            options.capture_clock = crate::CaptureClock::Ptp;
+        }
+        let mut analyzer = Analyzer::new(options);
         if let Some(sdp) = &self.description {
             // It read when this began.
             let _ = analyzer.describe(sdp);
@@ -512,7 +530,17 @@ impl LiveAnalyzer {
                 continue;
             }
             let ends = self.window_end.is_some_and(|end| record.arrival_ns >= end);
-            if gap {
+            if record.on_ptp != self.on_ptp {
+                // The receiver's times change clock here: the window
+                // ends, and the next begins with nothing carried over.
+                if self.window_end.is_some() {
+                    self.close();
+                }
+                self.on_ptp = record.on_ptp;
+                self.current = self.fresh();
+                self.carried.iter_mut().for_each(|c| *c = None);
+                self.window_end = None;
+            } else if gap {
                 // Records were dropped between the last one and this:
                 // the window they fell in is not judged, and nothing is
                 // measured across the hole.
@@ -540,6 +568,7 @@ impl LiveAnalyzer {
             self.user_stamps |= record.stamp == Stamp::User;
             self.dscp_seen |= record.dscp.is_some();
             self.ttl_seen |= record.ttl.is_some();
+            self.off_ptp_seen |= !record.on_ptp;
         }
         let missed = self.reader.take_missed();
         self.totals.records_missed += missed;
@@ -573,6 +602,13 @@ impl LiveAnalyzer {
         }
         if !self.ttl_seen {
             not_seen.push("The time to live: this platform's socket did not give it.".to_string());
+        }
+        if self.off_ptp_seen && self.options.analyzer.capture_clock == crate::CaptureClock::Unknown
+        {
+            not_seen.push(
+                "Arrival less RTP timestamp, while the receiver's times were not on PTP time (it was not locked to the leader, or does not follow one)."
+                    .to_string(),
+            );
         }
         if self.user_stamps {
             not_seen.push(

@@ -281,7 +281,8 @@ no capture and no privilege.
 
 - The receiver makes a `Record` of each packet (arrival time and what
   stamped it, the leg, the RTP header's fields, the payload's length and
-  hash, DSCP and time to live where the socket gives them: 32 bytes) and
+  hash, DSCP and time to live where the socket gives them, and whether
+  the arrival time is PTP time: 32 bytes) and
   gives it to a `TapWriter`. `push` is 8 stores and 3 loads on a ring of
   `AtomicU32`: no lock, no allocation, no wait, no `unsafe`. It may be
   called on the thread that reads the socket. A full ring drops the new
@@ -299,6 +300,11 @@ no capture and no privilege.
   is measured across the hole: what the tap missed is this program
   falling behind, not the network's loss. The totals say how many
   windows and records.
+- A record says whether its arrival time is PTP time (a receiver that
+  follows the leader brings its stamps to it). RTP timestamps are held
+  against such times. Where that changes (the receiver locked, or lost
+  its lock) the window ends and a new one begins with nothing carried
+  over: times on two clocks are not measured together.
 - `LiveReport::not_seen` says in words what this way does not see: PTP
   messages (so no leader, no path delay, nothing of other hosts' PTP;
   RTP timestamps are held against the receiver's clock only when the

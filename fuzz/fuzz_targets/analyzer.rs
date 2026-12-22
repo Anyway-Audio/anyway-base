@@ -118,6 +118,7 @@ fn live(mode: u8, mut rest: &[u8]) {
             payload_hash: u32::from(*q0),
             dscp: (flags & 16 != 0).then_some(34),
             ttl: (flags & 32 != 0).then_some(16),
+            on_ptp: flags & 128 != 0,
         };
         if writer.push(&record) {
             written += 1;
