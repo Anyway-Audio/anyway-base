@@ -95,11 +95,11 @@ jobs:
 
   macos:
     name: macOS
-    # An Intel Mac: GitHub's Apple silicon machines have no capacity to spare
-    # (2026-12-22: jobs waited 40 minutes and were dropped). Nothing here
-    # depends on the processor. WarpBuild's `warp-macos-26-arm64-6x` is the
-    # alternative, for tests only.
-    runs-on: macos-26-intel
+    # WarpBuild: GitHub's own Apple silicon machines have no capacity to spare
+    # (2026-12-22: jobs waited 40 minutes and were dropped). For tests only:
+    # nothing is signed, published or released there. If it has none either,
+    # `macos-26-intel` passed here in 4m39s.
+    runs-on: warp-macos-26-arm64-6x
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
