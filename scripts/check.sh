@@ -61,6 +61,7 @@ RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --all-features
 
 step "Scans"
 scripts/test-privacy-scan.sh
+scripts/test-fuzz-quiet.sh
 scripts/privacy-scan.sh
 scripts/check-licence-notice.sh
 scripts/check-cla.sh --self-test

@@ -43,9 +43,13 @@ repository and are in
 - `anyway-ptp-servo`: `sim` gains what the NTP poll tests need (from
   the same pull request); additions only.
 - **Breaking** (`anyway-ptp-servo`, settling): one of those additions
-  is the variant `sim::Mode::Ntp`, and `sim::Mode` is not
-  `#[non_exhaustive]`, so a `match` on it with no `_` arm must add the
-  variant. No Anyway product matches on it.
+  is the variant `sim::Mode::Ntp`, on an enum that was exhaustive in
+  0.1.0-beta.8. No Anyway product matches on it.
+- **Breaking** (`anyway-ptp-servo`, settling): `ServoKind`,
+  `ServoState`, `StampSource`, `replay::Program`, `sim::Mode`,
+  `sim::Pdv` and `sim::Event` are `#[non_exhaustive]`: a `match` on any
+  of them outside the crate needs a `_` arm. Each of them is expected to
+  grow, and a new variant is then no break.
 
 ### `anyway-conformance` (new)
 
@@ -72,6 +76,11 @@ repository and are in
   every statement of the standard's form (`statement::forms`) answered,
   on evidence that is there to look at. Off by default, so the
   library stays `no_std` with no dependencies.
+- `anyway-conformance`: `Standard`, `PtpParam`, `Profile`, `PtpRefusal`,
+  `IdentityRefusal` and `ParseErrorKind` are `#[non_exhaustive]`, so a
+  standard, a constrained value, a profile or a reason can be added
+  without a break. `Product` is not: a new product is meant to stop the
+  build wherever products are listed.
 
 ### `anyway-http` (new)
 
@@ -170,6 +179,10 @@ repository and are in
   servo can see through. PTP's settings behave as they did.
   **Breaking**: a `KalmanConfig` literal without
   `..KalmanConfig::default()` no longer builds.
+- `anyway-clock-discipline`: published from this release
+  (`publish = false` is gone). `make_servo_tuned` panics for a
+  `ServoKind` it does not know, now that the enum can grow, and never
+  makes another servo in its place.
 
 ### `anyway-link-core` (new)
 

@@ -290,6 +290,7 @@ pub enum GivenIdentity {
 
 /// Why strict refuses a given identity.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum IdentityRefusal {
     /// All ones: it designates every PTP instance (1588-2019 7.5.2.2.3).
     AllOnes,

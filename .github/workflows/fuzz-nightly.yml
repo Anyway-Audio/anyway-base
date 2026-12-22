@@ -5,9 +5,11 @@
 # each night, on top of the 60 s per pull request ("Fuzz targets" in
 # ci.yml). Each target is its own matrix job so one crash does not hide
 # another. The corpus of each target is carried from night to night in the
-# Actions cache (the checked-in seeds stay as they are); a crashing input is
-# printed as a hex dump in the log and kept as an artifact for 14 days. A
-# fuzz run only: nothing touches the network.
+# Actions cache (the checked-in seeds stay as they are). A crash fails the
+# target's job and names the target; the input is neither printed nor
+# kept (scripts/fuzz-quiet.sh: these are parsers of network input, and an
+# input that crashes one goes in a private report). A fuzz run only:
+# nothing touches the network.
 name: Fuzz nightly
 
 on:
@@ -54,24 +56,9 @@ jobs:
       - name: Build the target
         working-directory: fuzz
         run: cargo +nightly-2026-12-01 fuzz build ${{ matrix.target }}
+      # Nothing of a crashing input is shown or kept: the script names
+      # the target and fails (scripts/fuzz-quiet.sh says why).
       - name: Run for 5 minutes
-        working-directory: fuzz
-        run: |
-          mkdir -p "$RUNNER_TEMP/corpus/${{ matrix.target }}"
-          cargo +nightly-2026-12-01 fuzz run ${{ matrix.target }} "$RUNNER_TEMP/corpus/${{ matrix.target }}" "corpus/${{ matrix.target }}" -- -max_total_time=300
-      - name: The crashing inputs, if any
-        if: ${{ failure() }}
-        working-directory: fuzz
-        run: |
-          for f in artifacts/*/*; do
-            [ -f "$f" ] && { echo "::group::$f"; xxd "$f" | head -50; echo "::endgroup::"; }
-          done
-          true
-      - name: Keep the crashing inputs
-        if: ${{ failure() }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: fuzz-crash-${{ matrix.target }}
-          path: fuzz/artifacts/${{ matrix.target }}/
-          retention-days: 14
-          if-no-files-found: ignore
+        env:
+          FUZZ_TOOLCHAIN: nightly-2026-12-01
+        run: scripts/fuzz-quiet.sh ${{ matrix.target }} 300 "$RUNNER_TEMP/corpus/${{ matrix.target }}"

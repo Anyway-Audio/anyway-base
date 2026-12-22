@@ -199,24 +199,19 @@ jobs:
         working-directory: fuzz
         run: cargo +nightly-2026-12-01 fuzz build
       # Each runs on a scratch copy of its seeds, so the checked-in corpus
-      # stays the seeds. A crash fails the step and prints its input.
+      # stays the seeds. A crash fails the step and names the target;
+      # nothing of the input is shown or kept (scripts/fuzz-quiet.sh).
+      # Every target runs even after one has failed.
       - name: Run each target
-        working-directory: fuzz
         env:
           SECONDS_EACH: ${{ github.event_name == 'pull_request' && '10' || '60' }}
+          FUZZ_TOOLCHAIN: nightly-2026-12-01
         run: |
+          failed=0
           for target in rtp sdp sap ptp rtsp dns_wire dns_message pcm_decode link http_head http_host http_page; do
-            mkdir -p "$RUNNER_TEMP/corpus/$target"
-            cargo +nightly-2026-12-01 fuzz run "$target" "$RUNNER_TEMP/corpus/$target" "corpus/$target" -- -max_total_time="$SECONDS_EACH"
+            scripts/fuzz-quiet.sh "$target" "$SECONDS_EACH" "$RUNNER_TEMP/corpus/$target" || failed=1
           done
-      - name: The crashing inputs, if any
-        if: ${{ failure() }}
-        working-directory: fuzz
-        run: |
-          for f in artifacts/*/*; do
-            [ -f "$f" ] && { echo "::group::$f"; xxd "$f" | head -50; echo "::endgroup::"; }
-          done
-          true
+          exit "$failed"
 
   sign-off:
     name: Commits are signed off
@@ -313,6 +308,8 @@ jobs:
       # library only; cargo lists the packaged crates' files.
       - name: The scan's own tests
         run: scripts/test-privacy-scan.sh
+      - name: The fuzz runner hides a crashing input (its own tests)
+        run: scripts/test-fuzz-quiet.sh
       - name: Tracked files and packaged crates
         run: scripts/privacy-scan.sh
       - name: Every source file carries the licence header
