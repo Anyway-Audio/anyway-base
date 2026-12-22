@@ -12,76 +12,6 @@ repository and are in
 
 ## Unreleased
 
-### `anyway-dns`
-
-- `anyway-dns`: a reply to a legacy query (a resolver not on port 5353)
-  writes the name inside SRV and NSEC data in full; it was compressed,
-  which RFC 6762 §18.14 forbids there. No change to the API. Multicast
-  is as it was.
-- `anyway-dns`: `Responder::register` refuses an instance name holding
-  an ASCII control character (`ResponderError::BadInstance`; RFC 6763
-  §4.1.1). `Txt::push` refuses a key that is empty, holds `=`, or is not
-  printable US-ASCII (`Error::Unwritable`; RFC 6763 §6.4); both took
-  them before.
-- `anyway-dns` (`std` feature): the socket driver is built on `socket2`
-  0.6 (was 0.5) and, on Windows, `windows-sys` 0.101 (was 0.61).
-  Neither is part of the crate's API. A program that also uses `socket2`
-  0.5 or `windows-sys` 0.61 itself builds both versions until it moves.
-
-### `anyway-stream-proto`
-
-- `anyway-stream-proto`: a description's `s=` line is never empty (no
-  name is written `s=-`; RFC 8866 clause 5.3), and a NUL, CR or LF in a
-  session's name is written as a space, so a name cannot add lines to a
-  description.
-- `anyway-stream-proto`: a description with no `a=ptime` is read as
-  AES67-2023 7.2.1's required packet, 48 frames at 44.1 kHz too (and 96
-  at 88.2 kHz); it was a millisecond's 44 (and 88).
-
-### `anyway-ptp-servo`
-
-- `anyway-ptp-servo`: `sim` gains what the NTP poll tests need (from
-  the same pull request); additions only.
-- **Breaking** (`anyway-ptp-servo`, settling): one of those additions
-  is the variant `sim::Mode::Ntp`, on an enum that was exhaustive in
-  0.1.0-beta.8. No Anyway product matches on it.
-- **Breaking** (`anyway-ptp-servo`, settling): `ServoKind`,
-  `ServoState`, `StampSource`, `replay::Program`, `sim::Mode`,
-  `sim::Pdv` and `sim::Event` are `#[non_exhaustive]`: a `match` on any
-  of them outside the crate needs a `_` arm. Each of them is expected to
-  grow, and a new variant is then no break.
-
-### `anyway-conformance` (new)
-
-- New crate `anyway-conformance` (settling): the conformance switch
-  every Anyway product reads its setting with. Written in Anyway
-  Stream's pull request 157 and brought here before it merged there.
-- `anyway-conformance`, for Stream's phase 2: rows retired once Stream
-  carries them out (`ptp.clock-identity`, `aes67.master-ranges`,
-  `ptp.profile-identifier`) are never on for Stream, and stay live for
-  Route and Clock until they do the same (`Departure::retired`,
-  `status(product)`, `is_live(product)`); each election row names
-  `--conformance` as its own switch.
-- `anyway-conformance`: nine rows of Stream's library are Route's too
-  (PTP states, time source and allow-list, the PTP domain, RTCP, TSMODE,
-  SAP), so a statement for Route no longer leaves them out.
-- `anyway-conformance`: a row a product has on by default with nothing to
-  turn it off is residual under strict (Route's private listener); the
-  built-in default cannot be replaced (`SettingRefused`, which was
-  `Pinned`).
-- `anyway-conformance`, feature `statement` and the tool
-  `anyway-conformance`: writes a product's conformance statement for each
-  standard from the registry and the product's facts, as Markdown, and
-  `--check` fails when a committed one is stale. "Conforms to" needs
-  every statement of the standard's form (`statement::forms`) answered,
-  on evidence that is there to look at. Off by default, so the
-  library stays `no_std` with no dependencies.
-- `anyway-conformance`: `Standard`, `PtpParam`, `Profile`, `PtpRefusal`,
-  `IdentityRefusal` and `ParseErrorKind` are `#[non_exhaustive]`, so a
-  standard, a constrained value, a profile or a reason can be added
-  without a break. `Product` is not: a new product is meant to stop the
-  build wherever products are listed.
-
 ### `anyway-http` (new)
 
 - New crate `anyway-http` (settling, not on crates.io until its first
@@ -140,6 +70,107 @@ repository and are in
   (`io::Pieces`). A control character above 0x7f in a request target is
   refused (found by the fuzzer).
 
+## 0.1.0-beta.9
+
+Six crates: `anyway-dns`, `anyway-stream-proto` and `anyway-ptp-servo`,
+and three new ones, `anyway-conformance`, `anyway-clock-discipline` and
+`anyway-link-core`.
+
+Moving from 0.1.0-beta.8:
+
+- `anyway-dns` and `anyway-stream-proto` (frozen): nothing to change in
+  code that builds today. Three behaviours differ. `Responder::register`
+  and `Txt::push` now refuse names and keys the RFCs forbid, where they
+  took them before, so handle the error if such input can reach them. A
+  description with no `a=ptime` at 44.1 kHz or 88.2 kHz is read as 48 or
+  96 frames a packet, not 44 or 88. With the `std` feature, `anyway-dns`
+  brings `socket2` 0.6 and, on Windows, `windows-sys` 0.101.
+- `anyway-ptp-servo` (settling) has three breaks, each marked below. Add
+  a `_` arm to any `match` on `ServoKind`, `ServoState`, `StampSource`,
+  `replay::Program`, `sim::Mode`, `sim::Pdv` or `sim::Event`. End any
+  `KalmanConfig { .. }` literal with `..KalmanConfig::default()`. A
+  crate with that `_` arm should require `anyway-ptp-servo` as
+  `"0.1.0-beta.9"`: against 0.1.0-beta.8 the arm is an unreachable
+  pattern.
+- The three new crates have no earlier release to move from.
+
+### `anyway-dns`
+
+- `anyway-dns`: a reply to a legacy query (a resolver not on port 5353)
+  writes the name inside SRV and NSEC data in full; it was compressed,
+  which RFC 6762 §18.14 forbids there. No change to the API. Multicast
+  is as it was.
+- `anyway-dns`: `Responder::register` refuses an instance name holding
+  an ASCII control character (`ResponderError::BadInstance`; RFC 6763
+  §4.1.1). `Txt::push` refuses a key that is empty, holds `=`, or is not
+  printable US-ASCII (`Error::Unwritable`; RFC 6763 §6.4); both took
+  them before.
+- `anyway-dns` (`std` feature): the socket driver is built on `socket2`
+  0.6 (was 0.5) and, on Windows, `windows-sys` 0.101 (was 0.61).
+  Neither is part of the crate's API. A program that also uses `socket2`
+  0.5 or `windows-sys` 0.61 itself builds both versions until it moves.
+
+### `anyway-stream-proto`
+
+- `anyway-stream-proto`: a description's `s=` line is never empty (no
+  name is written `s=-`; RFC 8866 clause 5.3), and a NUL, CR or LF in a
+  session's name is written as a space, so a name cannot add lines to a
+  description.
+- `anyway-stream-proto`: a description with no `a=ptime` is read as
+  AES67-2023 7.2.1's required packet, 48 frames at 44.1 kHz too (and 96
+  at 88.2 kHz); it was a millisecond's 44 (and 88).
+
+### `anyway-ptp-servo`
+
+- `anyway-ptp-servo`: `sim` gains what the NTP poll tests need (from
+  the same pull request); additions only.
+- **Breaking** (`anyway-ptp-servo`, settling): one of those additions
+  is the variant `sim::Mode::Ntp`, on an enum that was exhaustive in
+  0.1.0-beta.8. No Anyway product matches on it.
+- **Breaking** (`anyway-ptp-servo`, settling): `ServoKind`,
+  `ServoState`, `StampSource`, `replay::Program`, `sim::Mode`,
+  `sim::Pdv` and `sim::Event` are `#[non_exhaustive]`: a `match` on any
+  of them outside the crate needs a `_` arm. Each of them is expected to
+  grow, and a new variant is then no break.
+- `anyway-ptp-servo`: `Servo::set_measurement_std` (does nothing by
+  default), `KalmanConfig::unknown_noise` (off by default) and
+  `KalmanConfig::ntp()`, whose documentation says which false servers no
+  servo can see through. PTP's settings behave as they did.
+- **Breaking** (`anyway-ptp-servo`, settling): `KalmanConfig` has the
+  new field `unknown_noise`, so a `KalmanConfig` literal without
+  `..KalmanConfig::default()` no longer builds.
+
+### `anyway-conformance` (new)
+
+- New crate `anyway-conformance` (settling): the conformance switch
+  every Anyway product reads its setting with. Written in Anyway
+  Stream's pull request 157 and brought here before it merged there.
+- `anyway-conformance`, for Stream's phase 2: rows retired once Stream
+  carries them out (`ptp.clock-identity`, `aes67.master-ranges`,
+  `ptp.profile-identifier`) are never on for Stream, and stay live for
+  Route and Clock until they do the same (`Departure::retired`,
+  `status(product)`, `is_live(product)`); each election row names
+  `--conformance` as its own switch.
+- `anyway-conformance`: nine rows of Stream's library are Route's too
+  (PTP states, time source and allow-list, the PTP domain, RTCP, TSMODE,
+  SAP), so a statement for Route no longer leaves them out.
+- `anyway-conformance`: a row a product has on by default with nothing to
+  turn it off is residual under strict (Route's private listener); the
+  built-in default cannot be replaced (`SettingRefused`, which was
+  `Pinned`).
+- `anyway-conformance`, feature `statement` and the tool
+  `anyway-conformance`: writes a product's conformance statement for each
+  standard from the registry and the product's facts, as Markdown, and
+  `--check` fails when a committed one is stale. "Conforms to" needs
+  every statement of the standard's form (`statement::forms`) answered,
+  on evidence that is there to look at. Off by default, so the
+  library stays `no_std` with no dependencies.
+- `anyway-conformance`: `Standard`, `PtpParam`, `Profile`, `PtpRefusal`,
+  `IdentityRefusal` and `ParseErrorKind` are `#[non_exhaustive]`, so a
+  standard, a constrained value, a profile or a reason can be added
+  without a break. `Product` is not: a new product is meant to stop the
+  build wherever products are listed.
+
 ### `anyway-clock-discipline` (new)
 
 - New crate `anyway-clock-discipline` (settling): the system-clock
@@ -155,7 +186,7 @@ repository and are in
   reading near a leap second for a reference on UTC as it does for one
   on TAI; `SysConfig`, `SysStatus`, `SysState`, `sys::Method`,
   `OffsetSource`, `Action` and `Tuning` are `#[non_exhaustive]`; no type
-  of `libc` is in the API. `publish = false` until its first publish.
+  of `libc` is in the API.
   Its `steerers` module, from Anyway Stream's `phc_tools::linux`, finds
   another program that already steers the clock. Since Anyway Stream's:
   it says so when it runs in a container, which sees its own processes
@@ -173,14 +204,7 @@ repository and are in
   changes later and for a first figure that was wrong. "Locked" allows
   for the noise, up to 5 ms off and no more
   (`SysConfig::locked_within_max_ns`).
-- `anyway-ptp-servo`: `Servo::set_measurement_std` (does nothing by
-  default), `KalmanConfig::unknown_noise` (off by default) and
-  `KalmanConfig::ntp()`, whose documentation says which false servers no
-  servo can see through. PTP's settings behave as they did.
-  **Breaking**: a `KalmanConfig` literal without
-  `..KalmanConfig::default()` no longer builds.
-- `anyway-clock-discipline`: published from this release
-  (`publish = false` is gone). `make_servo_tuned` panics for a
+- `anyway-clock-discipline`: `make_servo_tuned` panics for a
   `ServoKind` it does not know, now that the enum can grow, and never
   makes another servo in its place.
 
