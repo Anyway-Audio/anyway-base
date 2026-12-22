@@ -51,6 +51,22 @@ repository and are in
   of `libc` is in the API. `publish = false` until its first publish.
 - `anyway-ptp-servo`: `sim` gains what the NTP poll tests need (from
   the same pull request); additions only.
+- `anyway-dns`: a reply to a legacy query (a resolver not on port 5353)
+  writes the name inside SRV and NSEC data in full; it was compressed,
+  which RFC 6762 §18.14 forbids there. No change to the API. Multicast
+  is as it was.
+- `anyway-dns`: `Responder::register` refuses an instance name holding
+  an ASCII control character (`ResponderError::BadInstance`; RFC 6763
+  §4.1.1). `Txt::push` refuses a key that is empty, holds `=`, or is not
+  printable US-ASCII (`Error::Unwritable`; RFC 6763 §6.4); both took
+  them before.
+- `anyway-stream-proto`: a description's `s=` line is never empty (no
+  name is written `s=-`; RFC 8866 clause 5.3), and a NUL, CR or LF in a
+  session's name is written as a space, so a name cannot add lines to a
+  description.
+- `anyway-stream-proto`: a description with no `a=ptime` is read as
+  AES67-2023 7.2.1's required packet, 48 frames at 44.1 kHz too (and 96
+  at 88.2 kHz); it was a millisecond's 44 (and 88).
 
 ## 0.1.0-beta.8
 
