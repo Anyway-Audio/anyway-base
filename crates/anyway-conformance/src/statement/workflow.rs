@@ -10,7 +10,8 @@
 //! for plainer CI, never lets a test pass for run that was not.
 //!
 //! It does not look at when the workflow itself runs (`on:`). Of a job's
-//! own conditions it knows one, [`READY`], and the statement says so.
+//! own conditions it knows one, [`READY`], and the statement says so; of a
+//! job's other keys it knows those of [`job_key`], and refuses the rest.
 
 use std::borrow::ToOwned;
 use std::format;
@@ -24,6 +25,8 @@ use super::names::{Place, Test};
 pub(super) struct Step {
     /// Its name.
     pub name: String,
+    /// The workflow's file name.
+    pub file: String,
     /// Why it does not count, whatever it runs.
     pub refused: Option<String>,
     /// Its job runs for a pull request only once that is ready: [`READY`].
@@ -67,12 +70,106 @@ fn condition(key: &str, value: &str) -> Option<String> {
     }
 }
 
-/// The named steps of a workflow.
-pub(super) fn steps_in(text: &str, into: &mut Vec<Step>) {
+/// `[a, b]`: a list on one line with a plain value at least, and nothing
+/// that is worked out when the workflow runs.
+fn plain_list(value: &str) -> bool {
+    let inner = value.strip_prefix('[').and_then(|v| v.strip_suffix(']'));
+    inner.is_some_and(|inner| {
+        inner.split(',').all(|item| {
+            let item = item.trim();
+            !item.is_empty() && !item.contains(['$', '[', ']', '{', '}', '"', '\''])
+        })
+    })
+}
+
+/// `defaults:` that only says the shell is bash: `run:` and `shell: bash`
+/// under it, and no more. Another shell or directory changes what every
+/// `run:` means, as it does on a step.
+fn bash_only(block: &[&str]) -> bool {
+    let keys: Vec<_> = block.iter().map(|l| pair(l.trim())).collect();
+    keys == [
+        Some(("defaults", "")),
+        Some(("run", "")),
+        Some(("shell", "bash")),
+    ] && indent(block[0]) < indent(block[1])
+        && indent(block[1]) < indent(block[2])
+}
+
+/// `strategy:` under which the job runs once at least: `fail-fast`, and a
+/// `matrix` of names that each have a plain list on their line. A matrix
+/// with `exclude` can be empty, and so can one that is worked out when the
+/// workflow runs, and a job with an empty matrix does not run: those, and
+/// `include` and every other key, are not known here.
+fn runs_once_at_least(block: &[&str]) -> bool {
+    let Some(at) = block.get(1).map(|l| indent(l)) else {
+        return false;
+    };
+    pair(block[0].trim()).is_some_and(|(_, value)| value.is_empty())
+        && blocks(&block[1..], at)
+            .iter()
+            .all(|b| match pair(b[0].trim()) {
+                Some(("fail-fast", "true" | "false")) => b.len() == 1,
+                Some(("matrix", "")) => {
+                    b.len() > 1
+                        && b[1..].iter().all(|l| {
+                            pair(l.trim()).is_some_and(|(name, list)| {
+                                !matches!(name, "include" | "exclude") && plain_list(list)
+                            })
+                        })
+                }
+                _ => false,
+            })
+}
+
+/// Why a job with this key does not count, if it does not. `steps`, `if`
+/// and `continue-on-error` are judged elsewhere. The keys known here are
+/// those the test jobs of Anyway's repositories have, and none of them
+/// can keep the job from running, or let it pass without its steps:
+///
+/// - `name`: what the job is called on the page.
+/// - `runs-on`: the machine. With one that does not exist the job waits
+///   and the run does not pass.
+/// - `permissions`: what the job's token may do.
+/// - `timeout-minutes`: can only fail the job.
+/// - `env`: variables for the steps, as a step may set its own.
+/// - `container`: the image the steps run in. One that cannot be pulled
+///   fails the job.
+/// - `defaults`: only as [`bash_only`].
+/// - `strategy`: only as [`runs_once_at_least`].
+///
+/// Every other is refused: `needs` (the job is skipped when the other is,
+/// and that one's conditions are not followed here), `uses` (another
+/// workflow's jobs, not these steps), `environment` (may wait for an
+/// approval for ever), `concurrency` (may cancel it), and any key not
+/// known when this was written.
+fn job_key(block: &[&str], key: &str) -> Option<String> {
+    match key {
+        "name" | "runs-on" | "permissions" | "timeout-minutes" | "env" | "container" | "steps"
+        | "if" | "continue-on-error" => None,
+        "defaults" if bash_only(block) => None,
+        "defaults" => Some("has `defaults` other than `run:` with `shell: bash`".into()),
+        "strategy" if runs_once_at_least(block) => None,
+        "strategy" => Some(
+            "has a `strategy` this cannot judge: `fail-fast`, and a `matrix` of plain \
+             lists, each on its name's line, are known"
+                .into(),
+        ),
+        _ => Some(format!("has `{key}`, which this cannot judge")),
+    }
+}
+
+/// The named steps of a workflow, whose file's name is `file`.
+pub(super) fn steps_in(text: &str, file: &str, into: &mut Vec<Step>) {
     let lines: Vec<&str> = text
         .lines()
         .filter(|l| !l.trim().is_empty() && !l.trim_start().starts_with('#'))
         .collect();
+    // What the workflow sets for every job's `run:`.
+    let for_all = blocks(&lines, 0)
+        .into_iter()
+        .find(|b| pair(b[0]).is_some_and(|(key, _)| key == "defaults"))
+        .filter(|b| !bash_only(b))
+        .map(|_| "is in a workflow that has `defaults` other than `run:` with `shell: bash`");
     let mut at = lines.iter().position(|l| pair(l) == Some(("jobs", "")));
     let Some(jobs) = at.take() else { return };
     let body = &lines[jobs + 1..];
@@ -88,7 +185,7 @@ pub(super) fn steps_in(text: &str, into: &mut Vec<Step>) {
         let Some(key_at) = job.get(1).map(|l| indent(l)) else {
             continue;
         };
-        let mut refused = None;
+        let mut refused = for_all.map(ToOwned::to_owned);
         let mut when_ready = false;
         let mut steps: &[&str] = &[];
         for block in blocks(&job[1..], key_at) {
@@ -96,7 +193,7 @@ pub(super) fn steps_in(text: &str, into: &mut Vec<Step>) {
                 Some(("steps", "")) => steps = &block[1..],
                 Some(("if", READY)) => when_ready = true,
                 Some((key, value)) => {
-                    if let Some(why) = condition(key, value) {
+                    if let Some(why) = condition(key, value).or_else(|| job_key(block, key)) {
                         refused = Some(format!("is in a job that {why}"));
                     }
                 }
@@ -110,6 +207,7 @@ pub(super) fn steps_in(text: &str, into: &mut Vec<Step>) {
             if let Some(mut step) = step(item) {
                 step.refused = refused.clone().or(step.refused);
                 step.when_ready = when_ready;
+                file.clone_into(&mut step.file);
                 into.push(step);
             }
         }
@@ -134,6 +232,7 @@ fn step(item: &[&str]) -> Option<Step> {
     let keys_at = indent(item[0]) + 2 + indent(first);
     let mut out = Step {
         name: String::new(),
+        file: String::new(),
         refused: None,
         when_ready: false,
         run: Vec::new(),

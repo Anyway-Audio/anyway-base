@@ -78,7 +78,7 @@ impl Sources {
                 && dir.ends_with(".github/workflows")
                 && (name.ends_with(".yml") || name.ends_with(".yaml"))
             {
-                workflow::steps_in(&text(&path)?, &mut self.steps);
+                workflow::steps_in(&text(&path)?, &name, &mut self.steps);
             }
         }
         Ok(())
@@ -90,9 +90,22 @@ impl Sources {
         self.tests.get(name).map_or(&[], Vec::as_slice)
     }
 
-    /// The steps of this name; an error when there are none that count.
+    /// The steps of this name; an error when there are none that count,
+    /// and when the name is in more than one workflow. Evidence names a
+    /// step without its workflow, and another workflow may run at other
+    /// times or never (`on:` is not read): its step must not stand in for
+    /// the one that is meant.
     fn steps(&self, name: &str) -> Result<Vec<&Step>, String> {
         let all: Vec<&Step> = self.steps.iter().filter(|s| s.name == name).collect();
+        let files: BTreeSet<&str> = all.iter().map(|s| s.file.as_str()).collect();
+        if files.len() > 1 {
+            let files: Vec<&str> = files.into_iter().collect();
+            return Err(format!(
+                "the CI step \"{name}\" is in more than one workflow ({}): give it a name of \
+                 its own in one, as evidence names a step without its workflow",
+                files.join(", ")
+            ));
+        }
         let refused = all.iter().find_map(|s| s.refused.clone());
         let count: Vec<&Step> = all.into_iter().filter(|s| s.refused.is_none()).collect();
         match (count.is_empty(), refused) {

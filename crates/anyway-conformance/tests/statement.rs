@@ -65,6 +65,10 @@ impl Scratch {
         scratch
     }
 
+    fn file(&self, name: &str, text: &str) {
+        fs::write(self.0.join(name), text).unwrap();
+    }
+
     /// A workflow of one job, with `job` among its keys, and one step
     /// named `The step`, of these lines.
     fn workflow(&self, job: &str, step: &str) {
@@ -229,7 +233,11 @@ fn a_job_for_ready_pull_requests_counts_and_the_statement_says_so() {
         "ci-test:slow_one in The step",
     );
     let says = "- **When the evidence runs:** 1 of the CI steps named here is in a job that \
-                runs for a pull request only once it is ready to merge";
+                runs for a pull request only once it is ready to merge: not for a draft, and \
+                not for one of dependabot's. So a change merged from one of dependabot's own \
+                pull requests was not tested by it before the merge, only by a later run. \
+                Outside pull requests the job runs whenever its workflow does; when that is, \
+                is not read here.\n";
     s.workflow("", RUNS);
     let plain = s.job().files().unwrap();
     assert!(!plain["st2059-2.md"].contains("When the evidence runs"));
@@ -240,6 +248,8 @@ fn a_job_for_ready_pull_requests_counts_and_the_statement_says_so() {
         "{}",
         ready["st2059-2.md"]
     );
+    // What `on:` would say is not made up.
+    assert!(!ready["st2059-2.md"].contains("on a schedule"));
     // A step that is no Rust test: the same.
     s.edit(
         "facts/st2059-2.toml",
@@ -291,6 +301,169 @@ fn no_other_job_condition_counts() {
         &format!("    if: {READY}\n    continue-on-error: true\n"),
         RUNS,
     );
+    assert!(s.job().files().is_err());
+}
+
+/// A job counts only with keys that cannot keep it from running: any
+/// other is refused, as nothing here can judge it.
+#[test]
+fn a_job_counts_only_with_keys_that_cannot_stop_it() {
+    let s = Scratch::new("job-keys");
+    s.edit(
+        "facts/st2059-2.toml",
+        "test:the_example_test",
+        "ci-test:slow_one in The step",
+    );
+    let fails = |job: &str| {
+        let job: String = job.lines().map(|l| format!("    {l}\n")).collect();
+        s.workflow(&job, RUNS);
+        s.job().files().err()
+    };
+    for taken in [
+        "name: The job",
+        "\"name\": The job",
+        "permissions:\n  contents: read",
+        "timeout-minutes: 30",
+        "env:\n  A: \"1\"",
+        "container: fedora:45@sha256:ab",
+        "container:\n  image: fedora:45\n  options: --cap-add=SYS_NICE",
+        "defaults:\n  run:\n    shell: bash",
+        "strategy:\n  fail-fast: false\n  matrix:\n    target: [a, b]",
+        "strategy:\n  matrix:\n    target: [a]\n    os: [x, y]",
+        "continue-on-error: false",
+        "if: ${{ !cancelled() }}",
+    ] {
+        assert_eq!(fails(taken), None, "{taken}");
+    }
+    for refused in [
+        // The reviewer's.
+        "needs: never",
+        "needs: [ready]",
+        "uses: ./.github/workflows/other.yml",
+        "strategy:\n  matrix:\n    target: [a]\n    exclude:\n      - target: a",
+        // Others like them.
+        "\"needs\": never",
+        "environment: release",
+        "concurrency: one",
+        "concurrency:\n  group: one\n  cancel-in-progress: true",
+        "outputs:\n  a: b",
+        "services:\n  db:\n    image: x",
+        "secrets: inherit",
+        "with:\n  a: b",
+        "anything-else: 1",
+        "defaults:\n  run:\n    shell: cat {0}",
+        "defaults:\n  run:\n    working-directory: other",
+        "defaults:\n  run:\n    shell: bash\n    working-directory: other",
+        "defaults:\n  other:\n    shell: bash",
+        "defaults: {run: {shell: sh}}",
+        "strategy:\n  matrix:\n    target: []",
+        "strategy:\n  matrix:\n    target: [ ]",
+        "strategy:\n  matrix:\n    target: [a, ]",
+        "strategy:\n  matrix:\n    target: a",
+        "strategy:\n  matrix:\n    target:\n      - a",
+        "strategy:\n  matrix:\n    target: ${{ fromJSON(needs.a.outputs.b) }}",
+        "strategy:\n  matrix:\n    target: [\"${{ inputs.a }}\"]",
+        "strategy:\n  matrix: ${{ fromJSON(needs.a.outputs.b) }}",
+        "strategy:\n  matrix:\n    include:\n      - target: a",
+        "strategy:\n  matrix:\n    include: []",
+        "strategy:\n  matrix:",
+        "strategy:\n  max-parallel: 0\n  matrix:\n    target: [a]",
+        "strategy: {matrix: {target: []}}",
+    ] {
+        let why = fails(refused).unwrap_or_else(|| panic!("taken:\n{refused}"));
+        assert!(
+            why.contains("the CI step \"The step\" is in a job that"),
+            "{why}"
+        );
+    }
+}
+
+/// What a workflow sets for all of its jobs is judged as a job's own.
+#[test]
+fn a_workflow_with_another_shell_for_all_does_not_count() {
+    let s = Scratch::new("top-defaults");
+    s.edit(
+        "facts/st2059-2.toml",
+        "test:the_example_test",
+        "ci-test:slow_one in The step",
+    );
+    let fails = |top: &str| {
+        s.file(
+            ".github/workflows/ci.yml",
+            &format!(
+                "name: CI\non: [push]\n{top}jobs:\n  build:\n    runs-on: x\n    steps:\n      \
+                 - name: The step\n        {RUNS}\n"
+            ),
+        );
+        s.job().files().err()
+    };
+    assert_eq!(fails(""), None);
+    assert_eq!(fails("defaults:\n  run:\n    shell: bash\n"), None);
+    assert_eq!(
+        fails("env:\n  A: \"1\"\npermissions:\n  contents: read\n"),
+        None
+    );
+    for refused in [
+        "defaults:\n  run:\n    shell: cat {0}\n",
+        "defaults:\n  run:\n    working-directory: other\n",
+    ] {
+        assert!(fails(refused).is_some(), "taken:\n{refused}");
+    }
+}
+
+/// A step is named by its name alone, so the name must be in one
+/// workflow only: a second workflow may run at other times, or never.
+#[test]
+fn a_step_name_in_two_workflows_is_refused() {
+    let s = Scratch::new("two-files");
+    s.edit(
+        "facts/st2059-2.toml",
+        "test:the_example_test",
+        "ci-test:slow_one in The step",
+    );
+    let other = |job: &str, step: &str| {
+        format!(
+            "name: Other\non: workflow_dispatch\njobs:\n  never:\n{job}    runs-on: x\n    \
+             steps:\n      - name: {step}\n        {RUNS}\n"
+        )
+    };
+    // The step that is meant does not run the test; its namesake would.
+    s.workflow("", "run: cargo build");
+    s.file(".github/workflows/other.yml", &other("", "The step"));
+    let why = s.job().files().unwrap_err();
+    assert!(
+        why.contains("the CI step \"The step\" is in more than one workflow (ci.yml, other.yml)"),
+        "{why}"
+    );
+    // Refused too where both would do, and where the namesake does not count.
+    s.workflow("", RUNS);
+    assert!(s.job().files().is_err());
+    s.file(
+        ".github/workflows/other.yml",
+        &other("    if: false\n", "The step"),
+    );
+    assert!(s.job().files().is_err());
+    // Another name there, and twice in one workflow: as before.
+    let twice = format!(
+        "{}  again:\n    runs-on: y\n    steps:\n      - name: Another step\n        {RUNS}\n",
+        other("", "Another step")
+    );
+    s.file(".github/workflows/other.yml", &twice);
+    assert_eq!(s.job().files().err(), None);
+    s.edit(
+        "facts/st2059-2.toml",
+        "ci-test:slow_one in The step",
+        "ci-test:slow_one in Another step",
+    );
+    assert_eq!(s.job().files().err(), None);
+    // And for a step that is no Rust test.
+    s.edit(
+        "facts/st2059-2.toml",
+        "ci-test:slow_one in Another step",
+        "ci:The step",
+    );
+    assert_eq!(s.job().files().err(), None);
+    s.file(".github/workflows/other.yml", &other("", "The step"));
     assert!(s.job().files().is_err());
 }
 

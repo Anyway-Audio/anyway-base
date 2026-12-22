@@ -599,9 +599,11 @@ pub(super) fn render_for(product: &ProductFacts, facts: &Facts, when_ready: usiz
             out,
             "- **When the evidence runs:** {when_ready} of the CI steps named here {} in a job \
              that runs for a pull request only once it is ready to merge: not for a draft, and \
-             not for one of dependabot's. Outside pull requests the job runs whenever its \
-             workflow does (by hand, on a schedule); when that is, is not read here.",
-            if when_ready == 1 { "is" } else { "are" }
+             not for one of dependabot's. So a change merged from one of dependabot's own pull \
+             requests was not tested by {} before the merge, only by a later run. Outside pull \
+             requests the job runs whenever its workflow does; when that is, is not read here.",
+            if when_ready == 1 { "is" } else { "are" },
+            if when_ready == 1 { "it" } else { "them" }
         );
     }
     if let Some(missing) = facts.unanswered().filter(|m| !m.is_empty()) {

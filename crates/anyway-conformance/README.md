@@ -60,7 +60,9 @@ cargo run --features statement -- statement \
   ignored; `ci-test:NAME in STEP` an ignored one that a plain `cargo
   test` in the step runs, with no condition on it that could leave it out
   (one is known on a job: not for a draft pull request, and the statement
-  then says so);
+  then says so), in a job with no key that could keep it from running
+  (`needs`, a matrix that can be empty and every key not known are
+  refused), under a name that is in one workflow only;
   `base:CRATE NAME` a test of a crate of this repository; `hardware:` the
   heading of a record in the product's documents. `doc:` shows only a
   statement that asks for a document, and `code:` shows nothing. That a
