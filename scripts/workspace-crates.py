@@ -12,6 +12,10 @@ Usage: scripts/workspace-crates.py COMMAND
                 (semver-features is a comma list, or "-")
   unpublished   the same lines, but only for versions that are not on
                 crates.io yet (asks the sparse index, so needs the network)
+  new-names     the same lines, but only for crates whose name has never
+                been published: crates.io gives a trusted publisher only
+                to a crate that exists, so the owner publishes the first
+                version of each by hand (RELEASING.md, "A new crate")
   direction     fail if a crate here depends on an `anyway-*` crate that is
                 not a member of this workspace (normal, dev or build): the
                 base depends on no product
@@ -103,6 +107,12 @@ def describe(p, root):
 
 def on_crates_io(name, version):
     """Whether name@version is in the sparse index."""
+    return version in (index_versions(name) or ())
+
+
+def index_versions(name):
+    """The versions of `name` in the sparse index; None when the name has
+    never been published."""
     n = name.lower()
     if len(n) == 1:
         path = "1/" + n
@@ -119,11 +129,11 @@ def on_crates_io(name, version):
             lines = answer.read().decode().splitlines()
     except urllib.error.HTTPError as e:
         if e.code == 404:
-            return False
+            return None
         fail("crates.io's index answered %d for %s" % (e.code, name))
     except OSError as e:
         fail("could not reach crates.io's index for %s: %s" % (name, e))
-    return any(json.loads(line)["vers"] == version for line in lines if line.strip())
+    return [json.loads(line)["vers"] for line in lines if line.strip()]
 
 
 def direction_problems(meta):
@@ -173,7 +183,7 @@ def main():
     if command == "self-test":
         self_test()
         return
-    if command not in ("order", "unpublished", "direction"):
+    if command not in ("order", "unpublished", "new-names", "direction"):
         print(__doc__.strip(), file=sys.stderr)
         sys.exit(2)
     meta = metadata()
@@ -199,6 +209,8 @@ def main():
     for name in ordered(crates):
         line = describe(crates[name], meta["workspace_root"])
         if command == "unpublished" and on_crates_io(name, crates[name]["version"]):
+            continue
+        if command == "new-names" and index_versions(name) is not None:
             continue
         lines.append(line)
     print("\n".join(lines))
