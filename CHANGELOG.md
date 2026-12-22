@@ -15,6 +15,8 @@ repository and are in
 - New crate `anyway-conformance` (settling): the conformance switch
   every Anyway product reads its setting with. Written in Anyway
   Stream's pull request 157 and brought here before it merged there.
+  Its registry has the key `ntp` (RFC 5905) and two rows for Anyway
+  Clock's NTP daemon, `ntp.steer-on-newest` and `ntp.filter-refresh`.
 
 ## 0.1.0-beta.8
 

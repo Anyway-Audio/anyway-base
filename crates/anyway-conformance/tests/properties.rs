@@ -118,6 +118,7 @@ fn residual_snapshot(p: Product) -> DepartureSet {
         ]),
         Product::Clock => ids(&[
             "st2110-10.ipv4-only",
+            "ntp.steer-on-newest",
             "aes67.p2p-profile",
             "aes67.gmid-eui64",
         ]),
@@ -221,6 +222,9 @@ fn today_snapshot(p: Product) -> DepartureSet {
             "st2110-10.ipv4-only",
             "st2059-2.sm-tlv-off",
             "ptp.management-filtered",
+            // Of anyway-ntpd, which Clock does not install yet.
+            "ntp.steer-on-newest",
+            "ntp.filter-refresh",
         ]),
         Product::Control => names.extend([
             "st2110-10.ipv4-only",

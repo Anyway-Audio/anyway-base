@@ -3,7 +3,10 @@
 
 //! Registry hygiene (design 6.1, last row) and the counts of design 2.2.
 
-use anyway_conformance::{DEPARTURES, Id, Kind, Products, Standard, Status, id};
+use anyway_conformance::{
+    DEPARTURES, DepartureSet, Id, Kind, Product, Products, Setting, Source, Spec, Standard, Status,
+    id, resolve,
+};
 
 fn count(kind: Kind) -> usize {
     DEPARTURES
@@ -14,14 +17,25 @@ fn count(kind: Kind) -> usize {
 
 #[test]
 fn the_counts_of_the_design() {
-    // 35 departures against the current editions: 24 D, 9 O and 2 X.
-    assert_eq!(count(Kind::D), 24);
+    // 37 departures against the current editions: 26 D, 9 O and 2 X.
+    assert_eq!(count(Kind::D), 26);
     assert_eq!(count(Kind::O), 9);
     assert_eq!(count(Kind::X), 2);
     // 5 older-edition rows and 11 shortfalls (the control network row
     // moved to AES70-2018 after the #157 review).
     assert_eq!(count(Kind::E), 5);
     assert_eq!(count(Kind::G), 11);
+}
+
+/// The RFC's own rule for what the clock is steered on is not one strict
+/// may turn on: it is declared as residual there. The other row is off.
+#[test]
+fn strict_does_not_swing_the_ntp_clock() {
+    let setting = Setting::from_spec(Source::File, &Spec::parse("strict").unwrap());
+    let r = resolve(&setting, Product::Clock, DepartureSet::EMPTY).unwrap();
+    let (steer, refresh) = (id("ntp.steer-on-newest"), id("ntp.filter-refresh"));
+    assert!(r.residual().contains(steer));
+    assert!(!r.active().contains(refresh) && !r.residual().contains(refresh));
 }
 
 #[test]
