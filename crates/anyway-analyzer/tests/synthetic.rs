@@ -1309,18 +1309,18 @@ fn peer_delay_exchanges_give_a_series_for_each_requester() {
     assert_eq!(report.capture.ipv6, 0);
 }
 
-/// The same over IPv6: link-local senders to FF02::6B (IEEE 1588-2019
+/// The same over IPv6: senders (documentation addresses) to FF02::6B (IEEE 1588-2019
 /// Annex D), beside a leader on FF0E::181.
 #[test]
 fn peer_delay_over_ipv6_gives_the_same_series() {
     let leader = Leader {
-        address: "fe80::1".parse().unwrap(),
+        address: "2001:db8::1".parse().unwrap(),
         ..Leader::default()
     };
     let report = peer_delay_exchanges(
         leader,
-        "fe80::20".parse().unwrap(),
-        "fe80::1".parse().unwrap(),
+        "2001:db8::20".parse().unwrap(),
+        "2001:db8::1".parse().unwrap(),
         "ff02::6b".parse().unwrap(),
     );
     assert_eq!(report.capture.ipv6, report.capture.datagrams);
