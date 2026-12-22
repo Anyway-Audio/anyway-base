@@ -209,7 +209,7 @@ jobs:
           FUZZ_TOOLCHAIN: nightly-2026-12-01
         run: |
           failed=0
-          for target in rtp sdp sap ptp rtsp dns_wire dns_message pcm_decode link http_head http_host http_page; do
+          for target in rtp sdp sap ptp rtsp dns_wire dns_message pcm_decode link http_head http_host http_page pairing_line pairing_messages pairing_limits key_change trust_book; do
             scripts/fuzz-quiet.sh "$target" "$SECONDS_EACH" "$RUNNER_TEMP/corpus/$target" || failed=1
           done
           exit "$failed"

@@ -10,7 +10,7 @@ version = "0.0.0"
 edition = "2021"
 license = "AGPL-3.0-or-later"
 publish = false
-description = "Fuzz targets for the parsers of network input in anyway-stream-proto, anyway-dns, anyway-link-core and anyway-http. Not published."
+description = "Fuzz targets for the parsers of network input in anyway-stream-proto, anyway-dns, anyway-link-core, anyway-http and anyway-trust. Not published."
 
 [package.metadata]
 cargo-fuzz = true
@@ -23,6 +23,9 @@ anyway-link-core = { path = "../crates/anyway-link-core" }
 anyway-http = { path = "../crates/anyway-http", features = ["tokio"] }
 # The runtime the page listener's target serves its one connection on.
 tokio = { version = "1.44", default-features = false, features = ["io-util", "rt", "time"] }
+anyway-trust = { path = "../crates/anyway-trust" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 
 [workspace]
 
@@ -97,6 +100,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "pairing_line"
+path = "fuzz_targets/pairing_line.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "http_host"
 path = "fuzz_targets/http_host.rs"
 test = false
@@ -104,8 +114,36 @@ doc = false
 bench = false
 
 [[bin]]
+name = "pairing_messages"
+path = "fuzz_targets/pairing_messages.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "http_page"
 path = "fuzz_targets/http_page.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "pairing_limits"
+path = "fuzz_targets/pairing_limits.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "key_change"
+path = "fuzz_targets/key_change.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "trust_book"
+path = "fuzz_targets/trust_book.rs"
 test = false
 doc = false
 bench = false

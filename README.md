@@ -30,6 +30,7 @@ the product:
 | [`anyway-ptp-servo`](crates/anyway-ptp-servo) | PTP clock servos (a PI and a Kalman filter) behind one trait. The `std` feature adds a simulator, log replay and the `anyway-servo` tool. | nothing (no `alloc`) | settling |
 | [`anyway-conformance`](crates/anyway-conformance) | The conformance switch: the registry of departures from the standards (clause numbers only), the setting's parser and printer, the resolver, the PTP parameter constraints, and clockIdentity from the IEEE 802 local address plan. | nothing (no `alloc`) | settling |
 | [`anyway-clock-discipline`](crates/anyway-clock-discipline) | The system clock kept in step with a reference (a PHC, a PTP follower, NTP, a PPS) through an `anyway-ptp-servo` servo; TAI − UTC and the leap-second table; on Linux, `clock_adjtime`. | `std` for everything, for now | settling |
+| [`anyway-trust`](crates/anyway-trust) | Who a device trusts: its identity key, pairing by six digits and by a pasted line, the store of approved peers, removal, and changing a key without pairing again. | `alloc` | settling |
 | [`anyway-link-core`](crates/anyway-link-core) | Audio links between two sites over a private network or a VPN: which addresses may be used, the handshake and its messages, requests for lost packets, the held delay, and stopping a stream the line cannot carry. | `alloc` | settling |
 | [`anyway-http`](crates/anyway-http) | HTTP/1.1 for a device on a LAN, serving only: a request head read under bounds, the `Host` and `Origin` guard (cross-site writes, DNS rebinding), IP prefixes and per-peer connection limits. The `tokio` feature adds the readers with deadlines, a peer filter, and a page listener (files with ETags, the WebSocket upgrade handed to the program). | `alloc` | settling |
 
@@ -132,6 +133,12 @@ file left out. A pull request or issue number in one of those commit
 messages (`#152`) is Anyway Stream's, not this repository's. The crates
 had earlier names in that history: `aes67-proto`, then `paradiso-proto`
 and `paradiso-dns`.
+
+`anyway-trust` came the same way from Anyway Control's repository, before its
+first release, with its fuzz targets: its commits before the one titled
+"anyway-trust: from Anyway Control" were made there, every other file left
+out, and a number like `#88` in them is Anyway Control's. Their messages also
+tell of changes to Anyway Control made with them.
 
 ## Licence
 

@@ -21,6 +21,19 @@ repository and are in
   trip that was long for a moment. The rule is that too little of the delay
   was left for ten seconds, and the round trip was judged only as it was at
   the end of them.
+- **New crate `anyway-trust`** (settling), from Anyway Control before its
+  first release: a device's identity key, pairing by six digits and by a
+  pasted line, the store of approved peers, removal, and changing a key
+  without pairing again; `no_std` with `alloc`, no I/O. The design is
+  `docs/design/pairing.md`. Against the crate as it was in Anyway Control,
+  the roles, the mode and the device lock are gone from it: `PeerBook<T,
+  S>` takes them as the host's own types (`Use::Control(T)`, `settings:
+  S`), and the file has them under `settings`. The store does not rely on
+  those types being strict: what they would not write back as it was is not
+  known, and what would not read back is refused (`BookError::HostPart`;
+  `to_json` gives a `Result`). A chain of key changes that comes to a key
+  twice is refused; it damaged the store. A new name: the owner
+  publishes its first version by hand (RELEASING.md, "A new crate").
 - `anyway-clock-discipline`: `SysStatus::estimated_error_ns` is how far
   off the clock is estimated to be, to be said beside "locked" (none
   with the PI servo, which has no model of its error); with
