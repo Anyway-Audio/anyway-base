@@ -26,7 +26,7 @@
 //! With the `std` feature (on by default) the crate also has the simulator
 //! ([`sim`]), the figures of merit ([`metrics`]), the replay of recorded
 //! ptp4l, ts2phc, phc2sys and `anyway phc sys` logs ([`replay`]) and a
-//! system clock modelled from the bench's logs ([`bench`]); `RESULTS.md` holds the
+//! system clock modelled from the bench's logs ([`mod@bench`]); `RESULTS.md` holds the
 //! numbers, and the `anyway-servo` tool runs both.
 //!
 //! # Sign conventions

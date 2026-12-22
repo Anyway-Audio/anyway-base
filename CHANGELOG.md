@@ -14,6 +14,13 @@ repository and are in
 
 To be released as `0.1.0-beta.8`, the first release from this repository.
 
+- `anyway-ptp-servo`: an adaptive servo (`adaptive`), a model of a bench
+  system clock (`bench`), replay of Anyway's own `phc sys` logs, and the
+  matching `anyway-servo` commands. Written in Anyway Stream's pull
+  request 155 and brought here before it merged there. **Breaking**
+  (`anyway-ptp-servo`, settling): `ServoKind` gains `Adaptive` and
+  `replay::Program` gains `Anyway`; neither enum is `#[non_exhaustive]`,
+  so a `match` over either with no `_` arm must add the variant.
 - The three crates are released from this repository
   (https://github.com/Anyway-Audio/anyway-base), with one version for all
   of them. Their names, their APIs and their features are as they were.
