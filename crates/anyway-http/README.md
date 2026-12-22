@@ -56,7 +56,8 @@ The `tokio` feature adds the I/O, on tokio:
   asked: the peer filter, the seats, the reader's bounds and deadlines,
   and the guard with the connection's own address. A `Service` is given
   a `guard::Request`, which only the guard makes, so a host that forgets
-  a check does not compile.
+  a check does not compile. It runs off the runtime's own threads, so it
+  may block. What was turned away is counted (`Server::counters`).
 - `io`: `read_unchecked`, requests read one after another from a stream,
   each head and each body under a deadline, with `100 Continue`. What it
   returns is an `UncheckedRequest`: for a program that must put the
@@ -139,7 +140,9 @@ for on what is behind a path.
 | Page connections being answered, one address | 8 | 503 with `Retry-After: 1` |
 | Upgrades in the program's hands, one address | 2 | 503 with `Retry-After: 1` |
 | A place kept by the program after an upgrade | 10 s | the pool takes it back |
-| Seats (`seats::SeatLimits::default`) | 64 an address, 256 an IPv6 /64, 512 in all | 503 (`api::serve`) |
+| Seats (`seats::SeatLimits::default`) | 64 an address, 256 an IPv6 /64, 512 in all | an address past its share: 503; else a connection that waits is closed for the newcomer (below), or 503 (`api`) |
+| Connections closed for newcomers (`api`) | after 1 s without a request, 8 a second, only of an address that holds 2 more than the newcomer's | 503 |
+| Answers of a service worked out at once (`api`) | 16, on the runtime's blocking threads | the next waits |
 | TLS handshakes of an API listener | 64 at once, 16 an address, 5 s each | the oldest of the address with the most is closed; none holds a seat |
 | TLS handshake of a page listener | within the 5 s of its head | counts as a connection with no head |
 | Access token | what the request head holds (8 KiB) | 431 |

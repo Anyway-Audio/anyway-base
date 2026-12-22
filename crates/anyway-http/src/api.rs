@@ -9,9 +9,10 @@
 //!
 //! 1. **The peer filter** ([`PeerFilter`]): a peer it does not admit is
 //!    closed unanswered.
-//! 2. **The seats** ([`Seats`]): past its address's share, its IPv6
-//!    /64's, or the listener's total, the connection is told 503 and
-//!    closed.
+//! 2. **The seats** ([`SeatLimits`]): past its address's share the
+//!    connection is told 503 and closed. With its IPv6 /64's or the
+//!    listener's all taken, the connection that has waited longest for a
+//!    request gives its seat up, if the rule below allows; else 503.
 //!    On an HTTPS listener ([`Server::tls`]) a connection has no seat until
 //!    its TLS handshake is done. Until then it holds one of
 //!    [`MAX_HANDSHAKES`] places, at most [`MAX_HANDSHAKES_PER_ADDRESS`] of
@@ -33,6 +34,32 @@
 //! another way; this is the way that forgets none of them. [`Server`] is
 //! the same with more to say: TLS, and access tokens.
 //!
+//! **Who gives a seat up.** A kept-alive connection that says nothing
+//! would keep a newcomer out until it times out. So one is closed for the
+//! newcomer: of the address that holds the most seats, the connection that
+//! has waited longest for a request. But only
+//!
+//! - when that address holds at least two more than the newcomer's: an
+//!   address's only connection is never taken, or strangers with many
+//!   addresses could throw everybody out;
+//! - when it has waited [`IDLE_PROTECTED`], so that a client that has just
+//!   connected has time to ask;
+//! - [`EVICTIONS_PER_SECOND`] times in a second at most;
+//! - and never while its request is being answered, nor once it is a
+//!   WebSocket.
+//!
+//! What stays possible: as many addresses as there are seats, one
+//! connection each, keep newcomers out for as long as they come back
+//! ([`crate::io::IDLE_TIMEOUT`]).
+//!
+//! **Where the service runs.** [`Service::answer`] and [`Service::upgrade`]
+//! are called on the runtime's blocking threads, at most
+//! [`MAX_HANDLERS`] at once, so they may wait for a lock or write a file.
+//! One that panics is a 500, and its connection ends. When the client goes,
+//! or the server is dropped, a call that has begun runs to its end.
+//!
+//! **What was turned away** is counted: [`Server::counters`].
+//!
 //! **Who a connection is for** is worked out, not asked, and for each
 //! connection: one that came in on a loopback address (a listener bound
 //! to loopback, or a wildcard listener reached on 127.0.0.1), and every
@@ -45,12 +72,16 @@ use std::future::Future;
 use std::net::SocketAddr;
 use std::pin::Pin;
 use std::prelude::rust_2024::*;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+#[cfg(feature = "tls")]
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::task::Poll;
 use std::time::Duration;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
+use tokio::sync::Semaphore;
 
 use crate::authority::Reach;
 use crate::conn::Conn;
@@ -59,8 +90,9 @@ use crate::head::{Response, encode, reason};
 use crate::hosts::HostList;
 use crate::io::{Pieces, ReadError, read_unchecked, write_all};
 use crate::peers::PeerFilter;
+use crate::places::{Eviction, Places, Seat};
 use crate::prefix::canonical;
-use crate::seats::{SeatLimits, Seats};
+use crate::seats::SeatLimits;
 #[cfg(feature = "tls")]
 use crate::tls::{HANDSHAKE_TIMEOUT, Tls};
 
@@ -73,6 +105,17 @@ pub const MAX_REFUSALS: usize = 32;
 /// The most of a refused connection's request that is read and dropped
 /// so that its 503 arrives.
 pub const REFUSAL_DRAIN_BYTES: usize = 16 * 1024;
+
+/// How long a connection must have waited for a request before it may be
+/// closed for a newcomer: time for a client that has just connected, or has
+/// just had an answer, to ask ([`Server::evictions`]).
+pub const IDLE_PROTECTED: Duration = Duration::from_secs(1);
+/// The most connections closed for newcomers in one second
+/// ([`Server::evictions`]).
+pub const EVICTIONS_PER_SECOND: u32 = 8;
+/// How many answers of the service are worked out at once
+/// ([`Server::handlers`]).
+pub const MAX_HANDLERS: usize = 16;
 
 /// The most TLS handshakes of one listener at once.
 #[cfg(feature = "tls")]
@@ -109,7 +152,8 @@ pub type Upgrade = Box<
 
 /// What answers the requests of a listener.
 pub trait Service: Send + Sync + 'static {
-    /// The answer to a request that passed every check.
+    /// The answer to a request that passed every check. May block (see
+    /// the module).
     fn answer(&self, request: &Request, peer: SocketAddr) -> Response;
 
     /// A WebSocket upgrade that passed every check (the `Origin` rule of
@@ -123,7 +167,8 @@ pub trait Service: Send + Sync + 'static {
 
     /// The answer for a request refused before the service was asked
     /// (by the reader or the guard). The default is the reason as plain
-    /// text; an API with error bodies of its own writes them here.
+    /// text; an API with error bodies of its own writes them here. Called
+    /// on the connection's task: it must not block.
     fn refusal(&self, status: u16, why: &str) -> Response {
         let _ = why;
         Response::error(status)
@@ -139,20 +184,62 @@ where
     }
 }
 
-/// A seat taken, given back when it is dropped.
-struct Seat {
-    seats: Arc<Mutex<Seats>>,
-    ip: std::net::IpAddr,
+/// What a server has turned away since it was made: a handle, cheap to
+/// clone, to read while the server runs ([`Server::counters`]).
+#[derive(Clone, Debug, Default)]
+pub struct Counters(Arc<Counting>);
+
+#[derive(Debug, Default)]
+struct Counting {
+    peers: AtomicU64,
+    seats: AtomicU64,
+    requests: AtomicU64,
+    evicted: AtomicU64,
+    handshakes: AtomicU64,
 }
 
-impl Drop for Seat {
-    fn drop(&mut self) {
-        lock(&self.seats).leave(self.ip);
+/// What [`Counters`] read at one time.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Counts {
+    /// Connections closed unanswered, as the peer filter does not admit
+    /// their address.
+    pub peers: u64,
+    /// Connections that got no seat (503, or closed unanswered).
+    pub seats: u64,
+    /// Requests refused before the service was asked: by the reader, the
+    /// guard, or for want of a token that allows them.
+    pub requests: u64,
+    /// Connections waiting for a request that were closed for a newcomer.
+    pub evicted: u64,
+    /// TLS handshakes that failed, took too long, or gave their place to
+    /// a newcomer's.
+    pub handshakes: u64,
+}
+
+impl Counts {
+    /// All that was refused: everything but `evicted`.
+    pub fn refused(&self) -> u64 {
+        self.peers + self.seats + self.requests + self.handshakes
     }
 }
 
-fn lock(seats: &Mutex<Seats>) -> std::sync::MutexGuard<'_, Seats> {
-    seats.lock().unwrap_or_else(|e| e.into_inner())
+impl Counters {
+    /// The counts now.
+    pub fn read(&self) -> Counts {
+        let of = |n: &AtomicU64| n.load(Ordering::Relaxed);
+        Counts {
+            peers: of(&self.0.peers),
+            seats: of(&self.0.seats),
+            requests: of(&self.0.requests),
+            evicted: of(&self.0.evicted),
+            handshakes: of(&self.0.handshakes),
+        }
+    }
+}
+
+fn count(n: &AtomicU64) {
+    n.fetch_add(1, Ordering::Relaxed);
 }
 
 /// The connections whose TLS handshake is not done, oldest first.
@@ -208,8 +295,12 @@ struct Ctx<S> {
     hsts: Option<String>,
     #[cfg(feature = "auth")]
     authorizer: Option<crate::auth::Authorizer>,
-    seats: Arc<Mutex<Seats>>,
+    places: Places,
+    eviction: Eviction,
+    /// How many of the service's answers are worked out at once.
+    handlers: Arc<Semaphore>,
     refusing: Arc<AtomicUsize>,
+    counters: Counters,
 }
 
 impl<S> Clone for Ctx<S> {
@@ -221,8 +312,11 @@ impl<S> Clone for Ctx<S> {
             hsts: self.hsts.clone(),
             #[cfg(feature = "auth")]
             authorizer: self.authorizer.clone(),
-            seats: self.seats.clone(),
+            places: self.places.clone(),
+            eviction: self.eviction,
+            handlers: self.handlers.clone(),
             refusing: self.refusing.clone(),
+            counters: self.counters.clone(),
         }
     }
 }
@@ -238,12 +332,44 @@ impl<S: Service> Server<S> {
                 hsts: None,
                 #[cfg(feature = "auth")]
                 authorizer: None,
-                seats: Arc::new(Mutex::new(Seats::new())),
+                places: Places::default(),
+                eviction: Eviction {
+                    after: IDLE_PROTECTED,
+                    per_second: EVICTIONS_PER_SECOND,
+                },
+                handlers: Arc::new(Semaphore::new(MAX_HANDLERS)),
                 refusing: Arc::new(AtomicUsize::new(0)),
+                counters: Counters::default(),
             },
             #[cfg(feature = "tls")]
             tls: None,
         }
+    }
+
+    /// How many answers of the service are worked out at once, at least 1
+    /// (default [`MAX_HANDLERS`]). Each has a thread of the runtime's
+    /// blocking pool, with its stack, while it runs.
+    pub fn handlers(mut self, most: usize) -> Server<S> {
+        // More than this a semaphore does not take, nor a machine.
+        let most = most.clamp(1, Semaphore::MAX_PERMITS);
+        self.ctx.handlers = Arc::new(Semaphore::new(most));
+        self
+    }
+
+    /// When a connection that waits for a request may be closed for a
+    /// newcomer: once it has waited `after` (default [`IDLE_PROTECTED`]),
+    /// and at most `per_second` in one second (default
+    /// [`EVICTIONS_PER_SECOND`]). With 0 none is: with every seat taken a
+    /// newcomer is told 503.
+    pub fn evictions(mut self, after: Duration, per_second: u32) -> Server<S> {
+        self.ctx.eviction = Eviction { after, per_second };
+        self
+    }
+
+    /// What this server turns away, counted: keep it, and read it while
+    /// the server runs.
+    pub fn counters(&self) -> Counters {
+        self.ctx.counters.clone()
     }
 
     /// HTTPS, and no plain HTTP.
@@ -287,6 +413,7 @@ impl<S: Service> Server<S> {
             let ip = canonical(peer.ip());
             if !ctx.options.peers.admits(ip) {
                 // Closed unanswered.
+                count(&ctx.counters.0.peers);
                 continue;
             }
             #[cfg(feature = "tls")]
@@ -298,6 +425,7 @@ impl<S: Service> Server<S> {
                 let of: Vec<_> = held.places.iter().map(|p| p.1).collect();
                 if let Some(i) = makes_room(&of, ip) {
                     held.places.remove(i).2.abort();
+                    count(&ctx.counters.0.handshakes);
                 }
                 let id = held.next;
                 held.next += 1;
@@ -308,8 +436,9 @@ impl<S: Service> Server<S> {
                         .unwrap_or_else(|e| e.into_inner())
                         .places
                         .retain(|p| p.0 != id);
-                    if let Ok(Ok(stream)) = shaken {
-                        seated(stream, peer, ctx).await;
+                    match shaken {
+                        Ok(Ok(stream)) => seated(stream, peer, ctx).await,
+                        _ => count(&ctx.counters.0.handshakes),
                     }
                 });
                 held.places.push((id, ip, task));
@@ -340,7 +469,7 @@ async fn seated<S: Service>(stream: Conn, peer: SocketAddr, ctx: Ctx<S>) {
 /// none. Given back however the connection ends, a panic of the service
 /// included.
 enum Place {
-    Seat(#[allow(dead_code, reason = "held for its Drop")] Seat),
+    Seat(Seat),
     Refusal(#[allow(dead_code, reason = "held for its Drop")] Refusing),
 }
 
@@ -357,10 +486,13 @@ impl Place {
     /// `None`: nothing left, not even for a refusal; to be closed
     /// unanswered.
     fn take<S>(ctx: &Ctx<S>, ip: std::net::IpAddr) -> Option<Place> {
-        if lock(&ctx.seats).take(ip, &ctx.options.seats) {
-            let seats = ctx.seats.clone();
-            return Some(Place::Seat(Seat { seats, ip }));
+        if let Some((seat, evicted)) = ctx.places.take(ip, &ctx.options.seats, &ctx.eviction) {
+            if evicted {
+                count(&ctx.counters.0.evicted);
+            }
+            return Some(Place::Seat(seat));
         }
+        count(&ctx.counters.0.seats);
         let before = ctx.refusing.fetch_add(1, Ordering::Relaxed);
         let refusing = Refusing(ctx.refusing.clone());
         (before < MAX_REFUSALS).then_some(Place::Refusal(refusing))
@@ -368,7 +500,7 @@ impl Place {
 
     async fn serve<S: Service>(self, stream: Conn, peer: SocketAddr, ctx: &Ctx<S>) {
         match &self {
-            Place::Seat(_) => connection(stream, peer, ctx).await,
+            Place::Seat(seat) => connection(stream, peer, seat, ctx).await,
             Place::Refusal(_) => turned_away(stream, ctx).await,
         }
     }
@@ -410,12 +542,37 @@ impl<S: Service> Ctx<S> {
         }
         write_all(stream, &encode(&answer, close)).await
     }
+
+    /// Writes the answer to a request the service was not asked about.
+    async fn refuse(&self, stream: &mut Pieces<Conn>, answer: Response) {
+        count(&self.counters.0.requests);
+        self.send(stream, answer, true).await;
+    }
+
+    /// Asks the service, off the runtime's own threads: `None` when it
+    /// panicked.
+    async fn ask<T: Send + 'static>(
+        &self,
+        ask: impl FnOnce(&S) -> T + Send + 'static,
+    ) -> Option<T> {
+        // Never closed.
+        let turn = self.handlers.clone().acquire_owned().await.ok()?;
+        let service = self.service.clone();
+        let work = tokio::task::spawn_blocking(move || {
+            let done = ask(&service);
+            // Held until the work is done, also when nobody waits for it
+            // any more.
+            drop(turn);
+            done
+        });
+        work.await.ok()
+    }
 }
 
-async fn connection<S: Service>(stream: Conn, peer: SocketAddr, ctx: &Ctx<S>) {
+async fn connection<S: Service>(stream: Conn, peer: SocketAddr, seat: &Seat, ctx: &Ctx<S>) {
     let local = stream.local_addr().ok().map(|a| canonical(a.ip()));
     let mut stream = Pieces::new(stream);
-    let Some((request, carry)) = requests(&mut stream, peer, local, ctx).await else {
+    let Some((request, carry)) = requests(&mut stream, peer, local, seat, ctx).await else {
         // A TLS connection says that it ends, so that its client can tell
         // the end of an answer from one cut short.
         #[cfg(feature = "tls")]
@@ -424,16 +581,20 @@ async fn connection<S: Service>(stream: Conn, peer: SocketAddr, ctx: &Ctx<S>) {
         }
         return;
     };
-    match ctx.service.upgrade(&request, peer) {
-        Some(upgrade) => upgrade(request, stream, carry).await,
-        None => {
-            let answer = ctx.service.refusal(404, reason(404));
-            ctx.send(&mut stream, answer, true).await;
-            #[cfg(feature = "tls")]
-            if stream.get_ref().is_tls() {
-                let _ = tokio::time::timeout(GOODBYE_TIMEOUT, stream.shutdown()).await;
-            }
-        }
+    let asked = ctx.ask(move |service| {
+        let upgrade = service.upgrade(&request, peer);
+        (request, upgrade)
+    });
+    let status = match asked.await {
+        Some((request, Some(upgrade))) => return upgrade(request, stream, carry).await,
+        Some((_, None)) => 404,
+        None => 500,
+    };
+    let answer = ctx.service.refusal(status, reason(status));
+    ctx.send(&mut stream, answer, true).await;
+    #[cfg(feature = "tls")]
+    if stream.get_ref().is_tls() {
+        let _ = tokio::time::timeout(GOODBYE_TIMEOUT, stream.shutdown()).await;
     }
 }
 
@@ -443,16 +604,34 @@ async fn requests<S: Service>(
     stream: &mut Pieces<Conn>,
     peer: SocketAddr,
     local: Option<std::net::IpAddr>,
+    seat: &Seat,
     ctx: &Ctx<S>,
 ) -> Option<(Request, Vec<u8>)> {
     let mut carry = Vec::new();
     loop {
-        let unchecked = match read_unchecked(stream, &mut carry).await {
+        // Waiting for a request: the seat may go to another, and then the
+        // connection closes.
+        seat.idle();
+        let read = {
+            let mut read = std::pin::pin!(read_unchecked(stream, &mut carry));
+            let mut wanted = std::pin::pin!(seat.wanted());
+            // The request first: one that is there is answered.
+            std::future::poll_fn(|cx| {
+                if let Poll::Ready(read) = read.as_mut().poll(cx) {
+                    return Poll::Ready(read);
+                }
+                let gone = wanted.as_mut().poll(cx);
+                gone.map(|()| Err(ReadError::Closed))
+            })
+            .await
+        };
+        seat.busy();
+        let unchecked = match read {
             Ok(r) => r,
             Err(ReadError::Closed) => return None,
             Err(ReadError::Refused(status)) => {
                 let answer = ctx.service.refusal(status, reason(status));
-                ctx.send(stream, answer, true).await;
+                ctx.refuse(stream, answer).await;
                 return None;
             }
         };
@@ -467,7 +646,7 @@ async fn requests<S: Service>(
             Ok(request) => request,
             Err(refused) => {
                 let answer = ctx.service.refusal(refused.code, refused.reason);
-                ctx.send(stream, answer, true).await;
+                ctx.refuse(stream, answer).await;
                 return None;
             }
         };
@@ -479,7 +658,7 @@ async fn requests<S: Service>(
                 Err(denied) => {
                     let mut answer = ctx.service.refusal(denied.status, denied.reason);
                     answer.headers.extend(denied.headers);
-                    ctx.send(stream, answer, true).await;
+                    ctx.refuse(stream, answer).await;
                     return None;
                 }
             },
@@ -487,7 +666,13 @@ async fn requests<S: Service>(
         if request.websocket_key().is_some() {
             return Some((request, carry));
         }
-        let answer = ctx.service.answer(&request, peer);
+        let asked = ctx.ask(move |service| service.answer(&request, peer));
+        let Some(answer) = asked.await else {
+            // It panicked: said, and the connection closed.
+            let answer = ctx.service.refusal(500, reason(500));
+            ctx.send(stream, answer, true).await;
+            return None;
+        };
         if !ctx.send(stream, answer, close).await || close {
             return None;
         }
