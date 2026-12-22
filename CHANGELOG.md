@@ -12,6 +12,39 @@ repository and are in
 
 ## Unreleased
 
+### `anyway-dns`
+
+- `anyway-dns`: a reply to a legacy query (a resolver not on port 5353)
+  writes the name inside SRV and NSEC data in full; it was compressed,
+  which RFC 6762 §18.14 forbids there. No change to the API. Multicast
+  is as it was.
+- `anyway-dns`: `Responder::register` refuses an instance name holding
+  an ASCII control character (`ResponderError::BadInstance`; RFC 6763
+  §4.1.1). `Txt::push` refuses a key that is empty, holds `=`, or is not
+  printable US-ASCII (`Error::Unwritable`; RFC 6763 §6.4); both took
+  them before.
+- `anyway-dns` (`std` feature): the socket driver is built on `socket2`
+  0.6 (was 0.5) and, on Windows, `windows-sys` 0.101 (was 0.61).
+  Neither is part of the crate's API. A program that also uses `socket2`
+  0.5 or `windows-sys` 0.61 itself builds both versions until it moves.
+
+### `anyway-stream-proto`
+
+- `anyway-stream-proto`: a description's `s=` line is never empty (no
+  name is written `s=-`; RFC 8866 clause 5.3), and a NUL, CR or LF in a
+  session's name is written as a space, so a name cannot add lines to a
+  description.
+- `anyway-stream-proto`: a description with no `a=ptime` is read as
+  AES67-2023 7.2.1's required packet, 48 frames at 44.1 kHz too (and 96
+  at 88.2 kHz); it was a millisecond's 44 (and 88).
+
+### `anyway-ptp-servo`
+
+- `anyway-ptp-servo`: `sim` gains what the NTP poll tests need (from
+  the same pull request); additions only.
+
+### `anyway-conformance` (new)
+
 - New crate `anyway-conformance` (settling): the conformance switch
   every Anyway product reads its setting with. Written in Anyway
   Stream's pull request 157 and brought here before it merged there.
@@ -35,6 +68,9 @@ repository and are in
   every statement of the standard's form (`statement::forms`) answered,
   on evidence that is there to look at. Off by default, so the
   library stays `no_std` with no dependencies.
+
+### `anyway-clock-discipline` (new)
+
 - New crate `anyway-clock-discipline` (settling): the system-clock
   discipline of Anyway Stream's `anyway phc sys` and of Anyway Clock's
   NTP daemon. Written in Anyway Stream's pull request 156 and brought
@@ -49,28 +85,6 @@ repository and are in
   on TAI; `SysConfig`, `SysStatus`, `SysState`, `sys::Method`,
   `OffsetSource`, `Action` and `Tuning` are `#[non_exhaustive]`; no type
   of `libc` is in the API. `publish = false` until its first publish.
-- `anyway-ptp-servo`: `sim` gains what the NTP poll tests need (from
-  the same pull request); additions only.
-- `anyway-dns`: a reply to a legacy query (a resolver not on port 5353)
-  writes the name inside SRV and NSEC data in full; it was compressed,
-  which RFC 6762 §18.14 forbids there. No change to the API. Multicast
-  is as it was.
-- `anyway-dns`: `Responder::register` refuses an instance name holding
-  an ASCII control character (`ResponderError::BadInstance`; RFC 6763
-  §4.1.1). `Txt::push` refuses a key that is empty, holds `=`, or is not
-  printable US-ASCII (`Error::Unwritable`; RFC 6763 §6.4); both took
-  them before.
-- `anyway-stream-proto`: a description's `s=` line is never empty (no
-  name is written `s=-`; RFC 8866 clause 5.3), and a NUL, CR or LF in a
-  session's name is written as a space, so a name cannot add lines to a
-  description.
-- `anyway-stream-proto`: a description with no `a=ptime` is read as
-  AES67-2023 7.2.1's required packet, 48 frames at 44.1 kHz too (and 96
-  at 88.2 kHz); it was a millisecond's 44 (and 88).
-- `anyway-dns` (`std` feature): the socket driver is built on `socket2`
-  0.6 (was 0.5) and, on Windows, `windows-sys` 0.101 (was 0.61).
-  Neither is part of the crate's API. A program that also uses `socket2`
-  0.5 or `windows-sys` 0.61 itself builds both versions until it moves.
 
 ## 0.1.0-beta.8
 
