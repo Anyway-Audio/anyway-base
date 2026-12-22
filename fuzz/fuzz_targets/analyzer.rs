@@ -116,8 +116,8 @@ fn live(mode: u8, mut rest: &[u8]) {
             leg: flags & 3,
             sequence: u16::from_be_bytes([*q1, *q0]),
             timestamp: u32::from_be_bytes([*t3, *t2, *t1, *t0]),
-            // A few sources, or (mode's bit 2) very many.
-            ssrc: match mode & 4 {
+            // A few sources, or (mode's bit 3) very many.
+            ssrc: match mode & 8 {
                 0 => u32::from(*ssrc % 3),
                 _ => u32::from_be_bytes([*ssrc, *q1, *q0, *t0]),
             },
@@ -146,8 +146,14 @@ fn live(mode: u8, mut rest: &[u8]) {
     // discarded at most 25 ms after, whatever the records' times do.
     let closed = report.totals.windows + report.totals.windows_discarded;
     let ended = (now_ns / 100_000_000) as u64;
-    assert!(closed + 1 >= ended && closed <= ended, "{closed} of {ended}");
-    assert_eq!(report.last_closed.as_ref().map(|c| c.number), (closed > 0).then_some(closed));
+    assert!(
+        closed + 1 >= ended && closed <= ended,
+        "{closed} of {ended}"
+    );
+    assert_eq!(
+        report.last_closed.as_ref().map(|c| c.number),
+        (closed > 0).then_some(closed)
+    );
     assert_eq!(report.legs.len(), 2);
     for window in report.last_window.iter().chain([&report.current]) {
         assert!(window.streams.len() <= 8, "{}", window.streams.len());
