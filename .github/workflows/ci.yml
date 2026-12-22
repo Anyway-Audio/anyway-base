@@ -79,6 +79,10 @@ jobs:
       # Its readers, peer filter and page listener are behind a feature.
       - name: anyway-http with tokio
         run: cargo test -p anyway-http --all-features
+      # As a dependant builds it: the tests turn on more of tokio than
+      # the crate asks for, and would hide a feature it forgot.
+      - name: anyway-http with tokio, as a dependant builds it
+        run: cargo build -p anyway-http --features tokio
       # The exhaustive check of the float to L24 conversion
       # (anyway-stream-proto's pcm), in release: about 11 s.
       - name: PCM, every 32-bit float pattern
