@@ -33,9 +33,21 @@ fuzz_target!(|data: &[u8]| {
         if matches!(&stream.ref_clock, RefClock::Other(t) if text::shown(t).to_string() != *t) {
             continue;
         }
-        // What this crate writes, it reads back as the same stream.
+        // What this crate writes, it reads back as the same stream; but
+        // for a session name no `s=` line can hold as it came (none, or
+        // one with a NUL or a CR in it), which is written as one it can,
+        // and from then on is written the same.
         let written = stream.to_sdp();
         let again = Sdp::parse(&written).expect("a written description parses");
-        assert_eq!(again.streams(), vec![stream], "written:\n{written}");
+        let again = again.streams();
+        if stream.name.is_empty() || stream.name.contains(['\0', '\r']) {
+            assert_eq!(again.len(), 1);
+            assert_eq!(again[0].to_sdp(), written);
+            let mut named = stream;
+            named.name.clone_from(&again[0].name);
+            assert_eq!(again, vec![named]);
+        } else {
+            assert_eq!(again, vec![stream]);
+        }
     }
 });

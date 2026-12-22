@@ -288,9 +288,21 @@ fn read_groups(sdp: &Sdp) {
     for d in sdp.duplicates().into_iter().flatten() {
         assert!(d.streams().len() >= 2 && d.streams().len() <= sdp::MAX_MEDIA);
         assert_eq!(d.mids().len(), d.streams().len());
-        // What was read is written, and reads back the same.
+        // What was read is written, and reads back the same; but for a
+        // session name no `s=` line can hold as it is (none, or one
+        // with a NUL or CR in it), which is written as one it can and
+        // from then on stays as written.
         let text = d.to_sdp();
-        assert_eq!(Sdp::parse(&text).unwrap().duplicates(), [Ok(d)], "{text}");
+        let name = &d.streams()[0].name;
+        let back = Sdp::parse(&text).unwrap().duplicates();
+        if name.is_empty() || name.contains(['\0', '\r']) {
+            let [Ok(back)] = &back[..] else {
+                panic!("{text}")
+            };
+            assert_eq!(back.to_sdp(), text);
+        } else {
+            assert_eq!(back, [Ok(d)], "{text}");
+        }
     }
     for media in &sdp.media {
         let _ = media.mid();
@@ -491,7 +503,9 @@ fn sdp_values_at_and_past_their_limits() {
     assert_eq!(rate("L24/48000/256"), Some((48_000, 256, 48)));
     assert_eq!(rate("L24/48000/257"), None);
     assert_eq!(rate("L24/48000/65535"), None);
-    assert_eq!(rate("L24/352800/2"), Some((352_800, 2, 352)));
+    // (No ptime: AES67's required packet, 48 frames times the rate's
+    // multiple of 44.1 or 48 kHz.)
+    assert_eq!(rate("L24/352800/2"), Some((352_800, 2, 384)));
     assert_eq!(rate("L24/384000/32"), Some((384_000, 32, 384)));
     assert_eq!(rate("L24/384000/33"), None);
     assert_eq!(rate("L24/48000/65536"), None);
