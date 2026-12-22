@@ -40,14 +40,15 @@ env:
   # ran in Anyway Stream's CI.
   CI_LONG_SKIPS: ${{ github.event_name == 'pull_request' && '--skip worst_case_memory_at_large_configurations' || '' }}
 
-# Runners: GitHub's machines, which are free for a public repository, except
-# macOS: GitHub has too few Apple silicon ones (2026-12-22), so that job runs
-# on WarpBuild, which is paid by the minute, and only on a pull request that is
-# ready to merge (not a draft), or by hand. It never builds or signs a release.
+# Runners: a pull request that is ready to merge (not a draft) is tested on
+# WarpBuild's machines, which are faster and paid by the minute. Drafts, main,
+# forks and Dependabot use GitHub's, which are free for a public repository.
+# macOS runs only on a ready pull request, or by hand: GitHub has too few Apple
+# silicon machines (2026-12-22). WarpBuild never builds or signs a release.
 jobs:
   linux:
     name: Linux
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event_name == 'pull_request' && !github.event.pull_request.draft && !github.event.pull_request.head.repo.fork && github.actor != 'dependabot[bot]') && 'warp-ubuntu-2604-x64-4x' || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -132,7 +133,7 @@ jobs:
 
   windows:
     name: Windows
-    runs-on: windows-latest
+    runs-on: ${{ (github.event_name == 'pull_request' && !github.event.pull_request.draft && !github.event.pull_request.head.repo.fork && github.actor != 'dependabot[bot]') && 'warp-windows-latest-x64-4x' || 'windows-latest' }}
     timeout-minutes: 45
     # Every step in bash, which GitHub runs as `bash --noprofile --norc -e
     # -o pipefail`, so a command that fails fails its step.
@@ -169,7 +170,7 @@ jobs:
   # network.
   fuzz:
     name: Fuzz targets (${{ github.event_name == 'pull_request' && '10' || '60' }} s each)
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event_name == 'pull_request' && !github.event.pull_request.draft && !github.event.pull_request.head.repo.fork && github.actor != 'dependabot[bot]') && 'warp-ubuntu-2604-x64-4x' || 'ubuntu-latest' }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -207,7 +208,7 @@ jobs:
   sign-off:
     name: Commits are signed off
     if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event_name == 'pull_request' && !github.event.pull_request.draft && !github.event.pull_request.head.repo.fork && github.actor != 'dependabot[bot]') && 'warp-ubuntu-2604-x64-2x' || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -250,7 +251,7 @@ jobs:
   cla:
     name: CLA signatures
     if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event_name == 'pull_request' && !github.event.pull_request.draft && !github.event.pull_request.head.repo.fork && github.actor != 'dependabot[bot]') && 'warp-ubuntu-2604-x64-4x' || 'ubuntu-latest' }}
     permissions:
       contents: read
       pull-requests: read
@@ -287,7 +288,7 @@ jobs:
   # other checks of the tree that need no build.
   privacy:
     name: Privacy scan and licence notices
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event_name == 'pull_request' && !github.event.pull_request.draft && !github.event.pull_request.head.repo.fork && github.actor != 'dependabot[bot]') && 'warp-ubuntu-2604-x64-4x' || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -328,7 +329,7 @@ jobs:
   # is.
   msrv:
     name: MSRV
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event_name == 'pull_request' && !github.event.pull_request.draft && !github.event.pull_request.head.repo.fork && github.actor != 'dependabot[bot]') && 'warp-ubuntu-2604-x64-4x' || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -359,7 +360,7 @@ jobs:
   # can turn it red with no change here.
   deny:
     name: Dependency audit (cargo-deny)
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event_name == 'pull_request' && !github.event.pull_request.draft && !github.event.pull_request.head.repo.fork && github.actor != 'dependabot[bot]') && 'warp-ubuntu-2604-x64-4x' || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -386,7 +387,7 @@ jobs:
   # name, so a crate that becomes frozen leaves the ruleset as it is.
   semver:
     name: Semver
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event_name == 'pull_request' && !github.event.pull_request.draft && !github.event.pull_request.head.repo.fork && github.actor != 'dependabot[bot]') && 'warp-ubuntu-2604-x64-4x' || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -414,7 +415,7 @@ jobs:
     # by an ordinary requirement (not by path, not with `=`), which each
     # does once its switch to Anyway Base has merged.
     if: github.event_name != 'pull_request' && vars.DOWNSTREAM_CHECK == 'on'
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event_name == 'pull_request' && !github.event.pull_request.draft && !github.event.pull_request.head.repo.fork && github.actor != 'dependabot[bot]') && 'warp-ubuntu-2604-x64-4x' || 'ubuntu-latest' }}
     # Pinned by digest (the tag is for people; the digest is what is pulled).
     container: fedora:45@sha256:a7d72ba2745b100a3351087472e5ee7b2450af7cf331e7673007e3817612839c
     strategy:
