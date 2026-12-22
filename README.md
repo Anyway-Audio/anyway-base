@@ -29,6 +29,8 @@ the product:
 | [`anyway-stream-proto`](crates/anyway-stream-proto) | AES67 wire formats: RTP, linear PCM, SDP, SAP, RTSP answers and PTPv2 messages, with PTP clock quality and management messages. | `alloc` | frozen |
 | [`anyway-analyzer`](crates/anyway-analyzer) | Measures AES67 and ST 2110-30/-31 audio streams and PTP from packets, and gives each verdict its clause: the library behind `anyway analyze` and Anyway Route's stream screens. The `pcap` feature (on by default) adds a reader of capture files, from bytes. | `alloc` | settling |
 | [`anyway-ptp-servo`](crates/anyway-ptp-servo) | PTP clock servos (a PI and a Kalman filter) behind one trait. The `std` feature adds a simulator, log replay and the `anyway-servo` tool. | nothing (no `alloc`) | settling |
+| [`anyway-conformance`](crates/anyway-conformance) | The conformance switch: the registry of departures from the standards (clause numbers only), the setting's parser and printer, the resolver, the PTP parameter constraints, and clockIdentity from the IEEE 802 local address plan. | nothing (no `alloc`) | settling |
+| [`anyway-clock-discipline`](crates/anyway-clock-discipline) | The system clock kept in step with a reference (a PHC, a PTP follower, NTP, a PPS) through an `anyway-ptp-servo` servo; TAI − UTC and the leap-second table; on Linux, `clock_adjtime`. | `std` for everything, for now | settling |
 
 The names on crates.io are the names they have always had. Only the
 `repository` link changed: up to `0.1.0-beta.7` these three were released

@@ -38,10 +38,13 @@ env:
   # ran in Anyway Stream's CI.
   CI_LONG_SKIPS: ${{ github.event_name == 'pull_request' && '--skip worst_case_memory_at_large_configurations' || '' }}
 
+# Runners: WarpBuild's machines, for tests only. GitHub's free plan runs few
+# jobs at once and has no Apple silicon capacity to spare (2026-12-22). Jobs
+# that hold a secret or may write, and every release, stay on GitHub's.
 jobs:
   linux:
     name: Linux
-    runs-on: ubuntu-latest
+    runs-on: warp-ubuntu-2604-x64-4x
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -66,6 +69,9 @@ jobs:
           cargo clippy --workspace --all-targets --all-features -- -D warnings
       - name: Tests
         run: cargo test --workspace -- $CI_LONG_SKIPS
+      # The feature is off in the workspace's run: it needs `std`.
+      - name: Conformance statement generator
+        run: cargo test -p anyway-conformance --features statement
       # The exhaustive check of the float to L24 conversion
       # (anyway-stream-proto's pcm), in release: about 11 s.
       - name: PCM, every 32-bit float pattern
@@ -112,7 +118,12 @@ jobs:
 
   macos:
     name: macOS
-    runs-on: macos-latest
+    # WarpBuild: GitHub's own Apple silicon machines have no capacity to spare
+    # (2026-12-22: jobs waited 40 minutes and were dropped). For tests only:
+    # nothing is signed, published or released there. If it has none either,
+    # `macos-26-intel` passed here in 4m39s.
+    runs-on: warp-macos-26-arm64-6x
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -126,6 +137,9 @@ jobs:
         run: cargo clippy --workspace --all-targets --all-features -- -D warnings
       - name: Tests
         run: cargo test --workspace -- $CI_LONG_SKIPS
+      # The feature is off in the workspace's run: it needs `std`.
+      - name: Conformance statement generator
+        run: cargo test -p anyway-conformance --features statement
       # XNU's IP_PKTINFO, joins and IP_MULTICAST_IF by address, on lo0 only.
       - name: mDNS drivers on loopback
         if: ${{ !cancelled() }}
@@ -135,7 +149,7 @@ jobs:
 
   windows:
     name: Windows
-    runs-on: windows-latest
+    runs-on: warp-windows-latest-x64-4x
     timeout-minutes: 45
     # Every step in bash, which GitHub runs as `bash --noprofile --norc -e
     # -o pipefail`, so a command that fails fails its step.
@@ -155,6 +169,9 @@ jobs:
         run: cargo clippy --workspace --all-targets --all-features -- -D warnings
       - name: Tests
         run: cargo test --workspace -- $CI_LONG_SKIPS
+      # The feature is off in the workspace's run: it needs `std`.
+      - name: Conformance statement generator
+        run: cargo test -p anyway-conformance --features statement
       - name: mDNS drivers on loopback
         if: ${{ !cancelled() }}
         env:
@@ -169,7 +186,7 @@ jobs:
   # network.
   fuzz:
     name: Fuzz targets (${{ github.event_name == 'pull_request' && '10' || '60' }} s each)
-    runs-on: ubuntu-latest
+    runs-on: warp-ubuntu-2604-x64-4x
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -212,7 +229,7 @@ jobs:
   sign-off:
     name: Commits are signed off
     if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
+    runs-on: warp-ubuntu-2604-x64-2x
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -255,7 +272,7 @@ jobs:
   cla:
     name: CLA signatures
     if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
+    runs-on: warp-ubuntu-2604-x64-4x
     permissions:
       contents: read
       pull-requests: read
@@ -292,7 +309,7 @@ jobs:
   # other checks of the tree that need no build.
   privacy:
     name: Privacy scan and licence notices
-    runs-on: ubuntu-latest
+    runs-on: warp-ubuntu-2604-x64-4x
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -331,7 +348,7 @@ jobs:
   # is.
   msrv:
     name: MSRV
-    runs-on: ubuntu-latest
+    runs-on: warp-ubuntu-2604-x64-4x
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -362,7 +379,7 @@ jobs:
   # can turn it red with no change here.
   deny:
     name: Dependency audit (cargo-deny)
-    runs-on: ubuntu-latest
+    runs-on: warp-ubuntu-2604-x64-4x
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -389,7 +406,7 @@ jobs:
   # name, so a crate that becomes frozen leaves the ruleset as it is.
   semver:
     name: Semver
-    runs-on: ubuntu-latest
+    runs-on: warp-ubuntu-2604-x64-4x
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -417,7 +434,7 @@ jobs:
     # by an ordinary requirement (not by path, not with `=`), which each
     # does once its switch to Anyway Base has merged.
     if: github.event_name != 'pull_request' && vars.DOWNSTREAM_CHECK == 'on'
-    runs-on: ubuntu-latest
+    runs-on: warp-ubuntu-2604-x64-4x
     # Pinned by digest (the tag is for people; the digest is what is pulled).
     container: fedora:45@sha256:a7d72ba2745b100a3351087472e5ee7b2450af7cf331e7673007e3817612839c
     strategy:

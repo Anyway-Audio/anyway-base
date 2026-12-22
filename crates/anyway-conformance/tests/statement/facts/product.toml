@@ -1,0 +1,4 @@
+product = "clock"
+name = "Example Clock"
+version = "0.0.0 (an example for the tests)"
+setting = "--conformance"
