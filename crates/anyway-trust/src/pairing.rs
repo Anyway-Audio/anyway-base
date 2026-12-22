@@ -28,6 +28,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt;
 use core::str::FromStr;
+use p256::elliptic_curve::Generate;
 use subtle::{Choice, ConstantTimeEq};
 
 /// How long the digits are good for, on both sides.
@@ -603,8 +604,7 @@ impl Approver {
                 _ => return Err(PairingError::Busy),
             }
         }
-        let mut challenge = [0; 32];
-        rng.fill_bytes(&mut challenge);
+        let challenge = <[u8; 32]>::generate_from_rng(rng);
         let id = RequestId(self.next);
         self.next = self.next.wrapping_add(1);
         self.pending.push(Pending {
@@ -784,8 +784,7 @@ impl Requester {
                 return Err(PairingError::BadLine);
             }
         }
-        let mut nonce = [0; 32];
-        rng.fill_bytes(&mut nonce);
+        let nonce = <[u8; 32]>::generate_from_rng(rng);
         let mut hello = Hello {
             purpose,
             name: String::from(name),

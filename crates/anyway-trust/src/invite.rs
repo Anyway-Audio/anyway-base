@@ -14,6 +14,7 @@ use alloc::vec::Vec;
 use base64ct::{Base64UrlUnpadded, Encoding};
 use core::fmt;
 use core::net::IpAddr;
+use p256::elliptic_curve::Generate;
 use zeroize::Zeroizing;
 
 /// What every line starts with.
@@ -107,8 +108,7 @@ impl Invite {
         addresses: Vec<Address>,
         rng: &mut (impl CryptoRng + ?Sized),
     ) -> Option<Invite> {
-        let mut secret = Zeroizing::new([0; 16]);
-        rng.fill_bytes(&mut *secret);
+        let secret = Zeroizing::new(<[u8; 16]>::generate_from_rng(rng));
         let invite = Invite {
             purpose,
             device,
