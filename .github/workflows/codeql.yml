@@ -1,15 +1,19 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (C) 2026 Chase Fiore
 
-# CodeQL code scanning: on pushes to main, on pull requests into main,
-# and once a week. Results go to the repository's Security tab.
+# CodeQL code scanning: on a pull request into main that is ready to merge (not
+# a draft, and not Dependabot's own: its updates are taken into a batch), and
+# once a week on main. Not on a push to main, and not for a draft: a change is
+# scanned once, when it is finished. Results go to the repository's Security
+# tab. On GitHub's machines, which are free for a public repository: the job
+# writes security events, and no token of that kind goes to another machine.
 name: "CodeQL"
 
 on:
-  push:
-    branches: ["main"]
   pull_request:
     branches: ["main"]
+    # ready_for_review: marking a draft ready is what starts the scan.
+    types: [opened, synchronize, reopened, ready_for_review]
   schedule:
     - cron: '42 8 * * 5'
 
@@ -19,6 +23,7 @@ permissions:
 jobs:
   analyze:
     name: Analyze (${{ matrix.language }})
+    if: ${{ github.event_name != 'pull_request' || (!github.event.pull_request.draft && github.event.pull_request.user.login != 'dependabot[bot]') }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:

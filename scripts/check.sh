@@ -45,6 +45,10 @@ cargo clippy --workspace --all-targets --all-features -- -D warnings
 step "Tests"
 cargo test --workspace -- "${skips[@]}"
 cargo test -p anyway-conformance --features statement
+cargo test -p anyway-http --all-features
+# As a dependant builds it: the `tokio` feature alone, and none of what
+# the tests turn on in tokio.
+cargo build -p anyway-http --features tokio
 cargo test -p anyway-stream-proto --release --lib -- --ignored --exact pcm::tests::f32_every_pattern
 
 step "mDNS drivers on loopback"

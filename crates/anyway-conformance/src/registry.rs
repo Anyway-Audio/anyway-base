@@ -424,11 +424,11 @@ const fn default_on(mut row: Departure, products: Products) -> Departure {
 /// How many rows the registry has.
 pub const DEPARTURE_COUNT: usize = DEPARTURES.len();
 
-/// The registry. Design 2.2: 24 D, 9 O and 2 X rows against the current
-/// editions (the 35 departures), 5 E rows, 11 G rows, and the S rows that
+/// The registry. Design 2.2: 25 D, 9 O and 2 X rows against the current
+/// editions (the 36 departures), 5 E rows, 11 G rows, and the S rows that
 /// have IDs.
 pub const DEPARTURES: &[Departure] = &[
-    // --- On by default (D): 24 ---
+    // --- On by default (D): 25 ---
     d(
         "aes67.priority1",
         "S1, K2",
@@ -611,6 +611,17 @@ pub const DEPARTURES: &[Departure] = &[
         "stops within 60 s",
         "Not built",
         None,
+    ),
+    d(
+        "aes67.late-burst",
+        "S29",
+        Kind::D,
+        STREAM.with(ROUTE),
+        &[row(St::Aes67, AES67, "7.5", "7.5-5", Shall)],
+        "a sender woken late sends every packet that is due, up to 100 ms late",
+        "a packet later than 17 packet times, or 17 ms if less, is skipped",
+        "A receiver whose buffer is deep enough loses nothing; a skip is a gap for every one",
+        Some("--conformance"),
     ),
     d(
         "st2110-10.tsmode",

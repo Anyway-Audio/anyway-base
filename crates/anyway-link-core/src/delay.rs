@@ -210,7 +210,9 @@ pub struct Held {
     from_ns: i64,
     to_ns: i64,
     since_ns: i64,
-    /// The latest a packet came in this second, and in the seconds before.
+    /// The latest a packet came in this second; and, for the seconds before,
+    /// that and two round trips as they were then: what the delay had to be
+    /// with no cover.
     second_ns: i64,
     latest: i64,
     seconds: [i64; SHORT_FOR],
@@ -305,9 +307,9 @@ impl Held {
             self.second_ns = now_ns;
             let latest = core::mem::replace(&mut self.latest, i64::MIN);
             self.seconds.rotate_left(1);
-            self.seconds[SHORT_FOR - 1] = latest;
+            self.seconds[SHORT_FOR - 1] = latest.saturating_add(2 * round_trip_ns);
             self.filled = (self.filled + 1).min(SHORT_FOR);
-            change = change.or(self.grow(now_ns, round_trip_ns));
+            change = change.or(self.grow(now_ns));
         }
         change
     }
@@ -362,15 +364,16 @@ impl Held {
         }
     }
 
-    fn grow(&mut self, now_ns: i64, round_trip_ns: i64) -> Option<Change> {
+    fn grow(&mut self, now_ns: i64) -> Option<Change> {
         let cover = self.cover()?;
         if !self.may_bend || self.filled < SHORT_FOR {
             return None;
         }
-        // The least late of the ten seconds: short through all of them.
+        // The least needed in any of the ten seconds: short through all of
+        // them, and not for a round trip that was long for a moment.
         let least = self.seconds.iter().copied().min()?;
         let most = self.seconds.iter().copied().max()?;
-        let to = choose(most, round_trip_ns, cover, self.ceiling_ns);
+        let to = choose(most, 0, cover, self.ceiling_ns);
         if self.is_growing(now_ns) {
             let now = self.at(now_ns);
             if to <= now {
@@ -379,7 +382,7 @@ impl Held {
             }
             return None;
         }
-        if self.to_ns - least - 2 * round_trip_ns >= cover / 2 || to <= self.to_ns {
+        if self.to_ns - least >= cover / 2 || to <= self.to_ns {
             return None;
         }
         self.raise(now_ns, self.to_ns, to);
@@ -477,6 +480,21 @@ mod tests {
         assert_eq!(held.at(begun + 100 * SECOND), 290 * MS);
         assert_eq!(held.at(begun + 180 * SECOND), 330 * MS);
         assert_eq!(held.at(begun + 1000 * SECOND), 330 * MS);
+    }
+
+    #[test]
+    fn a_round_trip_long_for_a_moment_does_not_make_it_grow() {
+        let mut held = normal();
+        feed(&mut held, 0, 20_000, 10);
+        // Two seconds of a round trip of 150 ms, the packets here on time.
+        for n in 20_000..22_000 {
+            assert_eq!(held.packet(n * MS, 10 * MS, 150 * MS), None);
+        }
+        assert!(feed(&mut held, 22_000, 60_000, 10).is_empty());
+        assert_eq!(held.at(60 * SECOND), 240 * MS);
+        // One that stays does.
+        let grew = (60_000..80_000).find_map(|n| held.packet(n * MS, 10 * MS, 100 * MS));
+        assert_eq!(grew, Some(Change::Growing(360 * MS)));
     }
 
     #[test]
