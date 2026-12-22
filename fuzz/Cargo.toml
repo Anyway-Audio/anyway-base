@@ -20,7 +20,9 @@ libfuzzer-sys = "0.4"
 anyway-stream-proto = { path = "../crates/anyway-stream-proto" }
 anyway-dns = { path = "../crates/anyway-dns" }
 anyway-link-core = { path = "../crates/anyway-link-core" }
-anyway-http = { path = "../crates/anyway-http", features = ["tokio"] }
+anyway-http = { path = "../crates/anyway-http", features = ["auth"] }
+# Writes the parts of a token around the fuzzer's JSON.
+base64ct = { version = "1.8.0", default-features = false, features = ["alloc"] }
 # The runtime the page listener's target serves its one connection on.
 tokio = { version = "1.44", default-features = false, features = ["io-util", "rt", "time"] }
 
@@ -106,6 +108,13 @@ bench = false
 [[bin]]
 name = "http_page"
 path = "fuzz_targets/http_page.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "http_token"
+path = "fuzz_targets/http_token.rs"
 test = false
 doc = false
 bench = false

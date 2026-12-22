@@ -1,0 +1,558 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Chase Fiore
+
+//! The issuers a device trusts and their keys: fetched, kept, renewed.
+
+use std::fmt;
+use std::prelude::rust_2024::*;
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
+use std::time::Duration;
+
+use rustls::ClientConfig;
+use rustls::pki_types::ServerName;
+use serde_json::Value;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
+use tokio::time::Instant;
+
+use super::Reason;
+use super::token::{KeySet, MAX_KEY_SET_BYTES, Malformed, Unverified};
+use crate::authority::authority_or;
+use crate::tls::TlsError;
+
+/// How long one fetch may take, from the look-up of the name to the last
+/// byte.
+pub const FETCH_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long keys are used before they are fetched again; up to a minute
+/// more, so that a plant's devices do not all ask at once.
+const RENEW: Duration = Duration::from_secs(3600);
+/// After a fetch, how long before a token signed by an unknown key brings
+/// about another: what a stranger can make this device ask is one fetch in
+/// this time.
+const AGAIN: Duration = Duration::from_secs(10);
+/// What a refused client is told to wait.
+pub const RETRY_AFTER: Duration = Duration::from_secs(10);
+/// The waits after failures: from this, doubled each time, to this.
+const BACK_OFF: (Duration, Duration) = (Duration::from_secs(5), Duration::from_secs(300));
+/// The most issuers.
+pub const MAX_SERVERS: usize = 8;
+/// The longest head of an answer.
+const MAX_HEAD: usize = 16 * 1024;
+
+/// An authorization server that is trusted: its issuer, an `https` URL as
+/// its tokens name it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AuthServer {
+    issuer: String,
+    metadata: Url,
+}
+
+/// Not an `https` URL with a host and, if anything, a port and a path.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BadServer;
+
+impl fmt::Display for BadServer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("an authorization server is an https URL: https://host[:port][/path]")
+    }
+}
+
+impl std::error::Error for BadServer {}
+
+impl AuthServer {
+    /// The server whose tokens say `issuer`. Its description is where RFC
+    /// 8414 (section 3) puts it.
+    ///
+    /// Whoever is named here can let anybody in. IS-10's servers can be
+    /// found by DNS-SD (`_nmos-auth._tcp`), which anybody on the network
+    /// can answer: a program that looks there should take only issuers its
+    /// operator named, or say plainly that it trusts every server the
+    /// plant's authority has given a certificate.
+    pub fn new(issuer: &str) -> Result<AuthServer, BadServer> {
+        let mut url = Url::parse(issuer).ok_or(BadServer)?;
+        if url.path.contains('?') {
+            return Err(BadServer);
+        }
+        let selector = url.path.trim_end_matches('/');
+        url.path = format!("/.well-known/oauth-authorization-server{selector}");
+        Ok(AuthServer {
+            issuer: issuer.to_string(),
+            metadata: url,
+        })
+    }
+
+    /// The same, its description fetched from another host and port, as
+    /// DNS-SD gives them. The certificate must then be for that host.
+    pub fn found_at(mut self, host: &str, port: u16) -> Result<AuthServer, BadServer> {
+        let at = Url::parse(&format!("https://{host}:{port}")).ok_or(BadServer)?;
+        self.metadata.host = at.host;
+        self.metadata.port = at.port;
+        Ok(self)
+    }
+}
+
+/// An `https` URL.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Url {
+    /// As in `Host`, without the port.
+    host: String,
+    port: u16,
+    /// With its query, if any.
+    path: String,
+}
+
+impl Url {
+    fn parse(text: &str) -> Option<Url> {
+        let rest = text.strip_prefix("https://")?;
+        let (host, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
+        let host = authority_or(host, 443)?;
+        if !path.bytes().all(|b| b.is_ascii_graphic() && b != b'#') {
+            return None;
+        }
+        Some(Url {
+            host: host.text,
+            port: host.port,
+            path: if path.is_empty() { "/" } else { path }.to_string(),
+        })
+    }
+}
+
+/// Why keys were not fetched.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum FetchError {
+    /// No answer in time, or no connection.
+    Unreachable,
+    /// Its certificate is not one the given authorities signed for that
+    /// name, or there is no TLS.
+    Certificate,
+    /// An answer other than 200, too long, or damaged.
+    Answer,
+    /// The description is of another issuer, or names no `https` keys.
+    Description,
+    /// The keys are not a JWK set.
+    KeySet,
+}
+
+impl fmt::Display for FetchError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            FetchError::Unreachable => "the authorization server does not answer",
+            FetchError::Certificate => "the authorization server's certificate is not trusted",
+            FetchError::Answer => "the authorization server's answer is not usable",
+            FetchError::Description => "the description is not of this issuer",
+            FetchError::KeySet => "the keys are not a JWK set",
+        })
+    }
+}
+
+impl std::error::Error for FetchError {}
+
+/// The trusted issuers and their keys. A handle, cheap to clone.
+///
+/// A program runs [`Keys::run`] beside its server, which fetches the keys
+/// at the start and then each hour. A token signed by a key not held makes
+/// the check fetch once more itself, at most every ten seconds. While an
+/// issuer is away its keys are kept; an answer from it replaces them all,
+/// so a key it no longer shows is a key no longer taken.
+#[derive(Clone)]
+pub struct Keys(Arc<Shared>);
+
+struct Shared {
+    client: Arc<ClientConfig>,
+    servers: RwLock<Vec<Arc<Issuer>>>,
+}
+
+struct Issuer {
+    server: AuthServer,
+    state: Mutex<State>,
+    /// One fetch at a time; the others wait for what it brings.
+    fetching: tokio::sync::Mutex<()>,
+}
+
+#[derive(Default)]
+struct State {
+    keys: Option<Arc<KeySet>>,
+    /// When the last fetch ended, and whether it brought keys.
+    last: Option<(Instant, bool)>,
+}
+
+impl fmt::Debug for Keys {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut map = f.debug_map();
+        for i in self.servers() {
+            let held = i.state().keys.as_ref().map(|k| k.len());
+            map.entry(&i.server.issuer, &held);
+        }
+        map.finish()
+    }
+}
+
+/// Whether two issuers are one: IS-10 writes the same one with a slash at
+/// its end and without.
+fn same(a: &str, b: &str) -> bool {
+    a.strip_suffix('/').unwrap_or(a) == b.strip_suffix('/').unwrap_or(b)
+}
+
+impl Issuer {
+    fn state(&self) -> std::sync::MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn set(&self, keys: KeySet) {
+        let mut state = self.state();
+        state.keys = Some(Arc::new(keys));
+        state.last = Some((Instant::now(), true));
+    }
+
+    async fn fetch(&self, client: &Arc<ClientConfig>) -> Result<usize, FetchError> {
+        let got = tokio::time::timeout(FETCH_TIMEOUT, async {
+            let text = get(client, &self.server.metadata).await?;
+            let about: Value =
+                serde_json::from_slice(&text).map_err(|_| FetchError::Description)?;
+            let part = |name: &str| about.get(name).and_then(Value::as_str);
+            if !part("issuer").is_some_and(|i| same(i, &self.server.issuer)) {
+                return Err(FetchError::Description);
+            }
+            let at = part("jwks_uri").and_then(Url::parse);
+            let text = get(client, &at.ok_or(FetchError::Description)?).await?;
+            KeySet::parse(&text).map_err(|_| FetchError::KeySet)
+        })
+        .await
+        .unwrap_or(Err(FetchError::Unreachable));
+        match got {
+            Ok(keys) => {
+                let held = keys.len();
+                self.set(keys);
+                Ok(held)
+            }
+            Err(e) => {
+                self.state().last = Some((Instant::now(), false));
+                Err(e)
+            }
+        }
+    }
+}
+
+impl Keys {
+    /// Trusting these servers (at most [`MAX_SERVERS`]; more are dropped),
+    /// and for their certificates only the authorities in `roots` (PEM):
+    /// the plant's, not the system's list.
+    pub fn new(servers: Vec<AuthServer>, roots: &[u8]) -> Result<Keys, TlsError> {
+        let keys = Keys(Arc::new(Shared {
+            client: crate::tls::client(roots)?,
+            servers: RwLock::default(),
+        }));
+        keys.set_servers(servers);
+        Ok(keys)
+    }
+
+    /// Puts these servers in the place of the ones trusted. One that stays
+    /// keeps its keys; a token of one that goes is refused from now on.
+    pub fn set_servers(&self, servers: Vec<AuthServer>) {
+        let mut held = self
+            .0
+            .servers
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        let new = servers.into_iter().take(MAX_SERVERS).map(|server| {
+            let old = held.iter().find(|i| i.server == server);
+            old.cloned().unwrap_or_else(|| {
+                Arc::new(Issuer {
+                    server,
+                    state: Mutex::default(),
+                    fetching: tokio::sync::Mutex::new(()),
+                })
+            })
+        });
+        *held = new.collect();
+    }
+
+    /// Gives the keys of a trusted issuer (a JWK set) that came another
+    /// way, from a file say; false when the issuer is not trusted.
+    pub fn insert(&self, issuer: &str, key_set: &[u8]) -> Result<bool, Malformed> {
+        let keys = KeySet::parse(key_set)?;
+        let issuer = self.issuer(issuer);
+        if let Some(issuer) = &issuer {
+            issuer.set(keys);
+        }
+        Ok(issuer.is_some())
+    }
+
+    /// Fetches the keys of every issuer now, and again each hour (after a
+    /// failure sooner, with waits that grow and vary), until the future is
+    /// dropped. `report` is told how each fetch went: the number of keys,
+    /// or why there are none new.
+    pub async fn run(self, mut report: impl FnMut(&str, Result<usize, FetchError>)) {
+        let mut failures = 0;
+        loop {
+            let mut failed = false;
+            for issuer in self.servers() {
+                let _one = issuer.fetching.lock().await;
+                let result = issuer.fetch(&self.0.client).await;
+                failed |= result.is_err();
+                report(&issuer.server.issuer, result);
+            }
+            failures = if failed { failures + 1 } else { 0 };
+            tokio::time::sleep(pause(failures, random())).await;
+        }
+    }
+
+    fn servers(&self) -> Vec<Arc<Issuer>> {
+        let held = self.0.servers.read();
+        held.unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    fn issuer(&self, name: &str) -> Option<Arc<Issuer>> {
+        let mut all = self.servers().into_iter();
+        all.find(|i| same(&i.server.issuer, name))
+    }
+
+    pub(super) fn trusts(&self, issuer: &str) -> bool {
+        self.issuer(issuer).is_some()
+    }
+
+    /// Whether one of its issuer's keys signed `token`, fetching them once
+    /// more if none held did.
+    pub(super) async fn check(&self, token: &Unverified) -> Result<(), Reason> {
+        let issuer = self.issuer(&token.claimed().issuer).ok_or(Reason::Issuer)?;
+        let signed = || {
+            let keys = issuer.state().keys.clone();
+            keys.is_some_and(|k| token.verify(&k).is_some())
+        };
+        if signed() {
+            return Ok(());
+        }
+        {
+            let _one = issuer.fetching.lock().await;
+            let last = issuer.state().last;
+            if last.is_none_or(|(at, _)| at.elapsed() >= AGAIN) {
+                let _ = issuer.fetch(&self.0.client).await;
+            }
+        }
+        if signed() {
+            return Ok(());
+        }
+        // The issuer's own answer says that the key is not its: or nobody
+        // knows.
+        match issuer.state().last {
+            Some((_, true)) => Err(Reason::Signature),
+            _ => Err(Reason::NoKeys),
+        }
+    }
+}
+
+/// The wait before the next round of fetches, after so many failed ones;
+/// `random` from 0 to 1.
+fn pause(failures: u32, random: f64) -> Duration {
+    if failures == 0 {
+        return RENEW + Duration::from_secs(60).mul_f64(random);
+    }
+    let (first, most) = BACK_OFF;
+    let wait = first.saturating_mul(1 << (failures - 1).min(16)).min(most);
+    // Half of it certain, half of it by chance.
+    wait.mul_f64(0.5 + random / 2.0)
+}
+
+/// From 0 to 1; 0 if the system has no random numbers.
+fn random() -> f64 {
+    use ring::rand::SecureRandom;
+    let mut bytes = [0; 4];
+    let _ = ring::rand::SystemRandom::new().fill(&mut bytes);
+    f64::from(u32::from_le_bytes(bytes)) / f64::from(u32::MAX)
+}
+
+/// The body of a 200 answer to a `GET`. No redirect is followed.
+async fn get(client: &Arc<ClientConfig>, url: &Url) -> Result<Vec<u8>, FetchError> {
+    let name = url.host.trim_start_matches('[').trim_end_matches(']');
+    let server = ServerName::try_from(name.to_string()).map_err(|_| FetchError::Description)?;
+    let stream = TcpStream::connect((name, url.port))
+        .await
+        .map_err(|_| FetchError::Unreachable)?;
+    let mut stream = tokio_rustls::TlsConnector::from(Arc::clone(client))
+        .connect(server, stream)
+        .await
+        .map_err(|_| FetchError::Certificate)?;
+    let Url { host, port, path } = url;
+    let request = format!(
+        "GET {path} HTTP/1.1\r\nHost: {host}:{port}\r\nAccept: application/json\r\nConnection: close\r\n\r\n"
+    );
+    let failed = |_| FetchError::Unreachable;
+    stream.write_all(request.as_bytes()).await.map_err(failed)?;
+    stream.flush().await.map_err(failed)?;
+    let mut answer = Vec::new();
+    let mut chunk = [0; 4096];
+    loop {
+        if let Some(body) = body(&answer, false)? {
+            return Ok(body);
+        }
+        if answer.len() > MAX_HEAD + 2 * MAX_KEY_SET_BYTES {
+            return Err(FetchError::Answer);
+        }
+        // An end that TLS did not announce is an error here, not an end.
+        match stream
+            .read(&mut chunk)
+            .await
+            .map_err(|_| FetchError::Answer)?
+        {
+            0 => return body(&answer, true)?.ok_or(FetchError::Answer),
+            n => answer.extend_from_slice(&chunk[..n]),
+        }
+    }
+}
+
+/// The body of a whole answer; `None` while more must come (`ended`: no
+/// more will).
+fn body(answer: &[u8], ended: bool) -> Result<Option<Vec<u8>>, FetchError> {
+    let mut fields = [httparse::EMPTY_HEADER; 64];
+    let mut head = httparse::Response::new(&mut fields);
+    let from = match head.parse(answer) {
+        Ok(httparse::Status::Complete(n)) => n,
+        Ok(httparse::Status::Partial) if answer.len() <= MAX_HEAD => return Ok(None),
+        _ => return Err(FetchError::Answer),
+    };
+    if head.code != Some(200) {
+        return Err(FetchError::Answer);
+    }
+    let field = |name: &str| {
+        let mut all = head
+            .headers
+            .iter()
+            .filter(|h| h.name.eq_ignore_ascii_case(name));
+        match (all.next(), all.next()) {
+            (None, _) => Ok(None),
+            (Some(h), None) => std::str::from_utf8(h.value)
+                .map(|v| Some(v.trim()))
+                .map_err(|_| FetchError::Answer),
+            _ => Err(FetchError::Answer),
+        }
+    };
+    let rest = &answer[from..];
+    let whole = match (field("transfer-encoding")?, field("content-length")?) {
+        (Some(coding), None) if coding.eq_ignore_ascii_case("chunked") => unchunk(rest)?,
+        (Some(_), _) => return Err(FetchError::Answer),
+        (None, Some(length)) => {
+            let length: usize = length.parse().map_err(|_| FetchError::Answer)?;
+            if length > MAX_KEY_SET_BYTES {
+                return Err(FetchError::Answer);
+            }
+            rest.get(..length).map(<[u8]>::to_vec)
+        }
+        (None, None) => ended.then(|| rest.to_vec()),
+    };
+    match whole {
+        Some(body) if body.len() > MAX_KEY_SET_BYTES => Err(FetchError::Answer),
+        whole => Ok(whole),
+    }
+}
+
+/// A chunked body (RFC 9112 section 7.1) put together, its trailers left
+/// out; `None` while more must come.
+fn unchunk(mut rest: &[u8]) -> Result<Option<Vec<u8>>, FetchError> {
+    let mut body = Vec::new();
+    loop {
+        let (from, size) = match httparse::parse_chunk_size(rest) {
+            Ok(httparse::Status::Complete(found)) => found,
+            Ok(httparse::Status::Partial) => return Ok(None),
+            Err(_) => return Err(FetchError::Answer),
+        };
+        if size == 0 {
+            return Ok(Some(body));
+        }
+        let size = usize::try_from(size).map_err(|_| FetchError::Answer)?;
+        if size > MAX_KEY_SET_BYTES - body.len() {
+            return Err(FetchError::Answer);
+        }
+        let Some(chunk) = rest.get(from..from + size + 2) else {
+            return Ok(None);
+        };
+        let Some(data) = chunk.strip_suffix(b"\r\n") else {
+            return Err(FetchError::Answer);
+        };
+        body.extend_from_slice(data);
+        rest = &rest[from + size + 2..];
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_issuer_is_an_https_url() {
+        let at = |issuer: &str| AuthServer::new(issuer).map(|s| s.metadata);
+        let url = |host: &str, port, path: &str| {
+            Ok(Url {
+                host: host.into(),
+                port,
+                path: path.into(),
+            })
+        };
+        let known = "/.well-known/oauth-authorization-server";
+        assert_eq!(at("https://auth.example"), url("auth.example", 443, known));
+        assert_eq!(
+            at("https://auth.example:8443/x-nmos/auth/v1.0/"),
+            url("auth.example", 8443, &format!("{known}/x-nmos/auth/v1.0"))
+        );
+        for bad in [
+            "http://auth.example",
+            "auth.example",
+            "https://",
+            "https://a@auth.example",
+            "https://auth.example/a?b",
+            "https://auth.example/a#b",
+            "https://auth.example/a b",
+            "https://auth.example:0",
+        ] {
+            assert_eq!(at(bad), Err(BadServer), "{bad}");
+        }
+        let found = AuthServer::new("https://auth.example").unwrap();
+        let found = found.found_at("as-1.local", 5010).unwrap();
+        assert_eq!(Ok(found.metadata), url("as-1.local", 5010, known));
+    }
+
+    #[test]
+    fn answers_are_put_together() {
+        let read = |text: &str, ended| body(text.as_bytes(), ended);
+        let ok = |s: &str| Ok(Some(s.as_bytes().to_vec()));
+        let head = "HTTP/1.1 200 OK\r\n";
+        let length = format!("{head}Content-Length: 2\r\n\r\n");
+        assert_eq!(read(&format!("{length}{{}}"), false), ok("{}"));
+        assert_eq!(read(&format!("{length}{{"), false), Ok(None));
+        assert_eq!(read(&format!("{length}{{"), true), Ok(None));
+        assert_eq!(read(&format!("{head}\r\n{{}}"), false), Ok(None));
+        assert_eq!(read(&format!("{head}\r\n{{}}"), true), ok("{}"));
+        let chunked = format!("{head}Transfer-Encoding: chunked\r\n\r\n");
+        assert_eq!(
+            read(&format!("{chunked}1\r\n{{\r\n1\r\n}}\r\n0\r\n\r\n"), false),
+            ok("{}")
+        );
+        assert_eq!(read(&format!("{chunked}5\r\n{{"), false), Ok(None));
+        let bad = Err(FetchError::Answer);
+        assert_eq!(read(&format!("{chunked}1\r\n{{}}\r\n"), false), bad);
+        assert_eq!(read(&format!("{chunked}ffffffffffffffff\r\n"), false), bad);
+        assert_eq!(read(&format!("{chunked}10001\r\n"), false), bad);
+        for refused in [
+            "HTTP/1.1 302 Found\r\nLocation: https://a.example\r\n\r\n",
+            "HTTP/1.1 200 OK\r\nContent-Length: 65537\r\n\r\n",
+            "HTTP/1.1 200 OK\r\nContent-Length: -1\r\n\r\n",
+            "HTTP/1.1 200 OK\r\nContent-Length: 1\r\nContent-Length: 2\r\n\r\n",
+            "HTTP/1.1 200 OK\r\nContent-Length: 1\r\nTransfer-Encoding: chunked\r\n\r\n",
+            "HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip, chunked\r\n\r\n",
+            "nonsense\r\n\r\n",
+        ] {
+            assert_eq!(read(refused, false), bad, "{refused}");
+        }
+    }
+
+    #[test]
+    fn the_waits() {
+        let s = Duration::from_secs;
+        assert_eq!((pause(0, 0.0), pause(0, 1.0)), (s(3600), s(3660)));
+        assert_eq!((pause(1, 0.0), pause(1, 1.0)), (s(5) / 2, s(5)));
+        assert_eq!(pause(3, 1.0), s(20));
+        assert_eq!((pause(9, 0.0), pause(u32::MAX, 1.0)), (s(150), s(300)));
+        let r = random();
+        assert!((0.0..=1.0).contains(&r));
+    }
+}

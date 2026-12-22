@@ -40,6 +40,8 @@ ignore = []
 allow = [
     "AGPL-3.0-or-later",  # this project's own crates
     "Apache-2.0",         # with MIT in most crates
+    "BSD-3-Clause",       # subtle (under rustls: anyway-http, feature tls): permissive, with no advertising clause
+    "ISC",                # ring, rustls-webpki, untrusted (the same): permissive, as MIT
     "MIT",                # many, alone or as one choice
     # unicode-ident only ("(MIT OR Apache-2.0) AND Unicode-3.0": its tables
     # are Unicode data). It is in the graph through the proc macros of

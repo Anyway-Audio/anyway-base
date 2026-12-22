@@ -60,6 +60,7 @@ and the two values must be equal.
 | `http_head` | `anyway_http::head::parse_head` | `encode` of an answer that echoes the `Origin`: one head, no control character |
 | `http_host` | `anyway_http::authority::authority` and `host_allowed`, and `guard::check` with the text as `Host` and `Origin` | a served host's text reads again as the same host |
 | `http_page` | `anyway_http::page::serve`: one connection of a page listener on an in-memory stream | none: one whole answer, or an upgrade handed over unanswered |
+| `http_token` | `anyway_http::auth::Unverified::parse` (the text as a token, and as the claims of one) and `KeySet::parse`, then `good_at`, `is_for` and `allows` | none: no made-up token verifies, and what may be written at an API's base path is nothing |
 
 A new parser gets its target, its seeds and its row here in the pull
 request that adds it, and its name in the lists of

@@ -35,6 +35,9 @@ use crate::head::UncheckedRequest;
 /// here read from a browser's request.
 pub const ALLOWED_REQUEST_HEADERS: &str = "Content-Type, Accept";
 
+/// [`ALLOWED_REQUEST_HEADERS`] of an API that asks for access tokens.
+pub const ALLOWED_REQUEST_HEADERS_WITH_TOKENS: &str = "Content-Type, Accept, Authorization";
+
 /// Which `Origin`s may use an API from a browser.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -221,6 +224,8 @@ pub struct Policy {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Request {
     inner: UncheckedRequest,
+    #[cfg(feature = "auth")]
+    access: Option<crate::auth::Access>,
 }
 
 impl Deref for Request {
@@ -232,6 +237,23 @@ impl Deref for Request {
 }
 
 impl Request {
+    /// What its access token says, where the server asks for one
+    /// (`api::Server::tls_and_tokens`). `None` without an authorizer, and
+    /// for a path that needs no token.
+    #[cfg(feature = "auth")]
+    pub fn access(&self) -> Option<&crate::auth::Access> {
+        self.access.as_ref()
+    }
+
+    /// The same, its token checked and taken out.
+    #[cfg(feature = "auth")]
+    pub(crate) fn authorized(mut self, access: Option<crate::auth::Access>) -> Request {
+        self.inner.authorization = None;
+        self.inner.target = crate::head::without_token(&self.inner.target);
+        self.access = access;
+        self
+    }
+
     /// The request, its checks behind it.
     pub fn into_inner(self) -> UncheckedRequest {
         self.inner
@@ -262,7 +284,11 @@ pub fn admit(
         &policy.cors,
         &rule,
     )?;
-    Ok(Request { inner: request })
+    Ok(Request {
+        inner: request,
+        #[cfg(feature = "auth")]
+        access: None,
+    })
 }
 
 #[cfg(test)]
