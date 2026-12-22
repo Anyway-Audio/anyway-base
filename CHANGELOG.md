@@ -12,6 +12,18 @@ repository and are in
 
 ## Unreleased
 
+- `anyway-clock-discipline`: `SysStatus::estimated_error_ns` is how far
+  off the clock is estimated to be, to be said beside "locked" (none
+  with the PI servo, which has no model of its error); with
+  noisy readings "locked" also needs it to be within
+  `locked_within_max_ns`. `SysSync::status_after` gives both some time
+  after the last reading.
+- `anyway-clock-discipline`: `phc::PhcReader` reads a card's clock (from
+  Anyway Stream's `RealtimeReader`; a passing failure no longer ends the
+  use of the best method), `pps::PpsReader` a kernel PPS source, and
+  `linux::SystemClock::set_errors` tells the kernel how good the clock
+  is, or that it has no time.
+
 ### `anyway-http` (new)
 
 - New crate `anyway-http` (settling, not on crates.io until its first
