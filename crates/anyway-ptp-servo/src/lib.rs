@@ -188,6 +188,30 @@ pub struct Estimate {
     pub freq_std_ppb: Option<f64>,
 }
 
+/// What a filter of the caller's knows beside the offset
+/// ([`Servo::set_filtered`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Filtered {
+    /// The frequency adjustment that keeps the clock at the reference's
+    /// rate, ppb.
+    pub freq_ppb: f64,
+    /// One standard deviation of `freq_ppb`, ppb.
+    pub freq_std_ppb: f64,
+    /// One standard deviation of the sample's offset, ns.
+    pub offset_std_ns: f64,
+}
+
+impl Filtered {
+    /// Whether every number is one a servo can use.
+    pub fn is_usable(&self) -> bool {
+        self.freq_ppb.is_finite()
+            && self.freq_std_ppb.is_finite()
+            && self.offset_std_ns.is_finite()
+            && self.freq_std_ppb >= 0.0
+            && self.offset_std_ns >= 0.0
+    }
+}
+
 /// Which servo it is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -251,6 +275,15 @@ pub trait Servo {
     /// nothing: a servo with no model of it.
     fn set_measurement_std(&mut self, std_ns: f64) {
         let _ = std_ns;
+    }
+    /// The next sample's offset comes from a filter of the caller's (a PTP
+    /// follower's line through many Syncs, say) that knows the reference's
+    /// rate too. A servo that can takes both as they are and does not filter
+    /// them again: it follows a change of the rate at once, and has nothing
+    /// to learn after a [`Servo::reset`]. Holds for the next sample alone.
+    /// By default nothing.
+    fn set_filtered(&mut self, filtered: Filtered) {
+        let _ = filtered;
     }
     /// Forgets everything learnt except the frequency now set (a new
     /// leader, a link that came back).

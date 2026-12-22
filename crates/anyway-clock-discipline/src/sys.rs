@@ -18,7 +18,7 @@
 //! middle), or has the card latch both at once (`PTP_SYS_OFFSET_PRECISE`,
 //! a window of 0).
 
-use anyway_ptp_servo::{Sample, Servo, ServoKind, ServoState, StampSource, StepPolicy};
+use anyway_ptp_servo::{Filtered, Sample, Servo, ServoKind, ServoState, StampSource, StepPolicy};
 
 use crate::utc_offset::UtcOffset;
 use crate::{make_servo_tuned, Action, Oscillator, Recent, Timescale, Tuning};
@@ -429,6 +429,15 @@ impl SysSync {
         if self.state != SysState::Starting {
             self.state = SysState::Locking;
         }
+    }
+
+    /// The next reading's offset comes from a filter that knows the
+    /// reference's rate too (see [`anyway_ptp_servo::Servo::set_filtered`]).
+    /// A PTP follower is one: it measures the leader's rate against the
+    /// oscillator the system clock runs on, which is the adjustment the
+    /// system clock needs.
+    pub fn set_filtered(&mut self, filtered: Filtered) {
+        self.servo.set_filtered(filtered);
     }
 
     /// The time between readings changed (NTP's poll interval, say), s.
