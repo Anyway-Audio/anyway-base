@@ -26,6 +26,8 @@ repository and are in
   on TAI; `SysConfig`, `SysStatus`, `SysState`, `sys::Method`,
   `OffsetSource`, `Action` and `Tuning` are `#[non_exhaustive]`; no type
   of `libc` is in the API. `publish = false` until its first publish.
+  Its `steerers` module, from Anyway Stream's `phc_tools::linux`, finds
+  another program that already steers the clock.
 - `anyway-ptp-servo`: `sim` gains what the NTP poll tests need (from
   the same pull request); additions only.
 
