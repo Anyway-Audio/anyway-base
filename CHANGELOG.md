@@ -42,6 +42,10 @@ repository and are in
 
 - `anyway-ptp-servo`: `sim` gains what the NTP poll tests need (from
   the same pull request); additions only.
+- **Breaking** (`anyway-ptp-servo`, settling): one of those additions
+  is the variant `sim::Mode::Ntp`, and `sim::Mode` is not
+  `#[non_exhaustive]`, so a `match` on it with no `_` arm must add the
+  variant. No Anyway product matches on it.
 
 ### `anyway-conformance` (new)
 
