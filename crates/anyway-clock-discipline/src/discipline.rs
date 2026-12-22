@@ -244,16 +244,14 @@ pub fn make_servo_tuned(
 
 /// The Kalman servo's configuration for `oscillator`.
 fn kalman_config(steps: StepPolicy, oscillator: Oscillator, tuning: Tuning) -> KalmanConfig {
-    let d = KalmanConfig::default();
     KalmanConfig {
         steps,
         wfm_adev_1s: oscillator.wfm_adev_1s,
         rwfm_adev_1s: oscillator.rwfm_adev_1s,
-        steer_intervals: match tuning {
-            Tuning::Ptp => d.steer_intervals,
-            Tuning::Ntp => 2.0,
-        },
-        ..d
+        ..match tuning {
+            Tuning::Ptp => KalmanConfig::default(),
+            Tuning::Ntp => KalmanConfig::ntp(),
+        }
     }
 }
 

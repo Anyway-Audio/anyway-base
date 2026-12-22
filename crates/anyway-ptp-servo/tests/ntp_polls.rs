@@ -9,11 +9,11 @@
 //! The model ([`sim::ntp_scenario`]): a Raspberry Pi's system clock (the
 //! oscillator Stream measured, extrapolated past 128 s), kernel software
 //! stamps, one NTP exchange per poll, over a LAN or across the internet,
-//! 400 polls a run, three seeds. Per run, after 60 polls of warm-up:
+//! 400 polls a run, ten seeds. Per run, after 60 polls of warm-up:
 //!
 //! 1. no step;
-//! 2. the Kalman servo with NTP's setting (`steer_intervals` 2: an offset
-//!    steered out over two polls, not four) has an RMS time error no worse
+//! 2. the Kalman servo with NTP's setting ([`KalmanConfig::ntp`]), told the
+//!    path's noise right, ten times too small or ten times too large, has an RMS time error no worse
 //!    than the PI servo's (the linuxptp-like control), on the mean over
 //!    the seeds;
 //! 3. its own stated uncertainty is honest: the true error (less the half
@@ -27,19 +27,24 @@ use anyway_ptp_servo::report::pi_for;
 use anyway_ptp_servo::sim::{ntp_internet, ntp_lan, ntp_scenario, run, Scenario, Trace};
 use anyway_ptp_servo::{Decision, Estimate, KalmanConfig, KalmanServo, Sample, Servo, ServoKind};
 
-/// The setting the NTP discipline uses.
-fn ntp_kalman(sc: &Scenario) -> KalmanServo {
-    KalmanServo::new(
+const SEEDS: u64 = 10;
+
+/// The setting the NTP discipline uses ([`KalmanConfig::ntp`], the one
+/// place it is written), told the path's noise as the first burst shows
+/// it.
+fn ntp_kalman(sc: &Scenario, told_ns: f64) -> KalmanServo {
+    let mut k = KalmanServo::new(
         KalmanConfig {
             steps: sc.steps,
             wfm_adev_1s: sc.stated.wfm_adev_1s,
             rwfm_adev_1s: sc.stated.rwfm_adev_1s,
-            steer_intervals: 2.0,
-            ..KalmanConfig::default()
+            ..KalmanConfig::ntp()
         },
         sc.source,
         0.0,
-    )
+    );
+    k.set_measurement_std(told_ns);
+    k
 }
 
 /// Records the servo's estimate after every sample.
@@ -126,13 +131,18 @@ fn figures(sc: &Scenario, tr: &Trace, seen: &[Option<Estimate>]) -> Figures {
 
 #[test]
 fn the_kalman_servo_holds_at_ntp_poll_intervals() {
-    for (net_name, net) in [("LAN", ntp_lan()), ("internet", ntp_internet())] {
-        for poll in [64.0, 256.0, 1024.0] {
+    // The paths' jitter, and what a misleading first burst might say.
+    let nets = [("LAN", ntp_lan(), 20e3), ("internet", ntp_internet(), 1e6)];
+    for (net_name, net, jitter_ns) in nets {
+        for (poll, told) in [64.0, 256.0, 1024.0]
+            .into_iter()
+            .flat_map(|p| [1.0, 0.1, 10.0].map(|t| (p, t)))
+        {
             let sc = ntp_scenario("ntp", "NTP-disciplined Pi system clock", poll, net);
             let (mut k_rms, mut pi_rms) = (0.0, 0.0);
-            for seed in [1u64, 2, 3] {
+            for seed in 1..=SEEDS {
                 let mut k = Watch {
-                    inner: ntp_kalman(&sc),
+                    inner: ntp_kalman(&sc, told * jitter_ns),
                     seen: Vec::new(),
                 };
                 let tr = run(&sc, &mut k, seed);
@@ -144,7 +154,7 @@ fn the_kalman_servo_holds_at_ntp_poll_intervals() {
                 let tr_pi = run(&sc, &mut pi, seed);
                 let g = figures(&sc, &tr_pi, &pi.seen);
                 eprintln!(
-                    "{net_name:8} poll {poll:5} s seed {seed}: Kalman RMS {:8.1} µs p99 {:8.1} µs, 3σ holds {:5.1} %; PI RMS {:8.1} µs p99 {:8.1} µs",
+                    "{net_name:8} poll {poll:5} s told x{told:<4} seed {seed}: Kalman RMS {:8.1} µs p99 {:8.1} µs, 3σ holds {:5.1} %; PI RMS {:8.1} µs p99 {:8.1} µs",
                     f.rms_ns / 1e3,
                     f.p99_ns / 1e3,
                     100.0 * f.covered,
@@ -165,9 +175,9 @@ fn the_kalman_servo_holds_at_ntp_poll_intervals() {
             }
             assert!(
                 k_rms <= pi_rms,
-                "{net_name} {poll} s: Kalman RMS {:.1} µs against PI {:.1} µs",
-                k_rms / 3e3,
-                pi_rms / 3e3
+                "{net_name} {poll} s told x{told}: Kalman RMS {:.1} µs against PI {:.1} µs",
+                k_rms / SEEDS as f64 / 1e3,
+                pi_rms / SEEDS as f64 / 1e3
             );
         }
     }
