@@ -144,7 +144,8 @@ On GitHub, in this repository:
 - Private vulnerability reporting on; Discussions on.
 
 On crates.io, for each crate (`anyway-dns`, `anyway-stream-proto`,
-`anyway-ptp-servo`): Settings, Trusted Publishing, add a GitHub
+`anyway-ptp-servo`, and `anyway-link-core` once its first version is
+published by hand, "A new crate"): Settings, Trusted Publishing, add a GitHub
 publisher with owner `Anyway-Audio`, repository `anyway-base`, workflow
 `publish.yml`, environment `release`. Then remove the publisher that
 names `anyway-stream`, so that only this repository can publish the
