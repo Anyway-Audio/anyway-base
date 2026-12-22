@@ -29,7 +29,7 @@ To be released as `0.1.0-beta.8`, the first release from this repository.
 - `anyway-ptp-servo`: no change to its code.
 - `anyway-dns`: a reply to a legacy query (a resolver not on port 5353)
   writes the name inside SRV and NSEC data in full; it was compressed,
-  which RFC 6762 §18.14 forbids there (`Message::legacy`, new). Multicast
+  which RFC 6762 §18.14 forbids there. No change to the API. Multicast
   is as it was.
 - `anyway-dns`: `Responder::register` refuses an instance name holding
   an ASCII control character (`ResponderError::BadInstance`; RFC 6763

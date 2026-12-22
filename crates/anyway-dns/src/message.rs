@@ -496,8 +496,8 @@ pub struct Message {
     /// compression MUST NOT be performed on SRV records"; RFC 2782, RFC
     /// 4034 §4.1.1). Owner names and the name in a PTR are compressed
     /// either way (RFC 1035). Not read: always `false` in a message
-    /// parsed.
-    pub legacy: bool,
+    /// parsed. The responder's own, and no part of the public API.
+    pub(crate) legacy: bool,
 }
 
 fn u16_at(buf: &[u8], at: usize) -> Result<u16, Error> {
@@ -902,7 +902,7 @@ fn write_record<'a>(
 }
 
 /// The data of a record, at the end of `out`, names compressed when
-/// there is a table; but for `legacy` ([`Message::legacy`]) the names in
+/// there is a table; but for `legacy` (a reply to a legacy query) the names in
 /// SRV and NSEC data in full.
 fn write_rdata<'a>(
     out: &mut Vec<u8>,
