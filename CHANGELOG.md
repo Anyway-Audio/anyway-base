@@ -12,6 +12,41 @@ repository and are in
 
 ## Unreleased
 
+### `anyway-analyzer`
+
+- New crate `anyway-analyzer`: measures AES67 and ST 2110-30/-31 audio
+  streams and the PTP beside them from packets (or, with the `pcap`
+  feature, a pcap or pcapng file's bytes), and reports each check as a
+  verdict that names its clause. Written in Anyway Stream's repository
+  (its pull request 158) and moved here before its first release,
+  because Anyway Route uses it too. `no_std` with `alloc` without the
+  `pcap` feature. Settling: the report's types may still change. The
+  `anyway analyze` command stays in Anyway Stream. Design:
+  `docs/design/analyzer.md`.
+  From its second review, before any release: an outage of about one
+  cycle of sequence numbers or more is counted as its loss, by the RTP
+  timestamp and the time gone; a step of the capture clock that the
+  PTP leader's Syncs show is not held against a stream or the leader's
+  intervals; RTP timestamps are held against the leader's time as each
+  packet comes, so a capture clock that drifts does not move them; a
+  flow to a described address is a stream from its second packet, not
+  its first, silent streams give way when 4096 are followed, and a
+  report gives 256 streams at most one by one; a report that leaves a
+  stream out is never a pass; and every level a bound of the tool's
+  own gives is marked (`OWN_BOUNDS_IN_PART`).
+  From its third review: a flow is a stream when its packets go
+  further on in one numbering, not when each is the next, so a stream
+  that loses every other packet from its first is reported with its
+  loss; packets to a described address that belong to no stream that
+  was followed are a verdict of the capture (`described_traffic`), as
+  are a second source there (`described_sources`) and streams left out
+  (`streams_left_out`); every stream is judged and the 256 listed are
+  the worst, not the ones with the most packets; and a report has an
+  `outcome` (`good`, `warn`, `fail`, `not_judged`) made in one place,
+  `Judgement`, which is good only by evidence: a capture with nothing
+  to judge is "not judged". With no PTP in the capture a break's text
+  says that a clock step and a stall cannot be told apart.
+
 ## 0.1.0-beta.9
 
 Six crates: `anyway-dns`, `anyway-stream-proto` and `anyway-ptp-servo`,
@@ -160,29 +195,6 @@ Moving from 0.1.0-beta.8:
   `alloc`, no dependencies. Written in Anyway Stream (its pull request
   166), which uses it for `anyway link`; never published from there. It
   has been through a security review there.
-
-### `anyway-analyzer`
-
-- New crate `anyway-analyzer`: measures AES67 and ST 2110-30/-31 audio
-  streams and the PTP beside them from packets (or, with the `pcap`
-  feature, a pcap or pcapng file's bytes), and reports each check as a
-  verdict that names its clause. Written in Anyway Stream's repository
-  (its pull request 158) and moved here before its first release,
-  because Anyway Route uses it too. `no_std` with `alloc` without the
-  `pcap` feature. Settling: the report's types may still change. The
-  `anyway analyze` command stays in Anyway Stream. Design:
-  `docs/design/analyzer.md`.
-  From its second review, before any release: an outage of about one
-  cycle of sequence numbers or more is counted as its loss, by the RTP
-  timestamp and the time gone; a step of the capture clock that the
-  PTP leader's Syncs show is not held against a stream or the leader's
-  intervals; RTP timestamps are held against the leader's time as each
-  packet comes, so a capture clock that drifts does not move them; a
-  flow to a described address is a stream from its second packet, not
-  its first, silent streams give way when 4096 are followed, and a
-  report gives 256 streams at most one by one; a report that leaves a
-  stream out is never a pass; and every level a bound of the tool's
-  own gives is marked (`OWN_BOUNDS_IN_PART`).
 
 ## 0.1.0-beta.8
 

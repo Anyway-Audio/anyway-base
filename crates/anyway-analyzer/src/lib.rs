@@ -44,7 +44,7 @@ extern crate alloc;
 #[cfg(feature = "std")]
 extern crate std;
 
-use alloc::collections::{BTreeMap, VecDeque};
+use alloc::collections::{BTreeMap, BTreeSet, VecDeque};
 #[allow(unused_imports)]
 use alloc::{
     boxed::Box,
@@ -88,7 +88,7 @@ pub use stats::{Counted, Histogram, INTERVAL_EDGES_NS, Spread};
 pub use stream::{
     BACKWARD_NS, BREAK_NS, KNOWN_RATES, Measures, RateFrom, ReferenceLatency, TsDfReport,
 };
-pub use verdict::{Level, OWN_BOUNDS, OWN_BOUNDS_IN_PART, Verdict, worst};
+pub use verdict::{Judgement, Level, OWN_BOUNDS, OWN_BOUNDS_IN_PART, Outcome, Verdict, worst};
 
 use checks::Described;
 use frame::Skipped;
@@ -180,6 +180,9 @@ pub struct Analyzer {
     descriptions: Vec<Described>,
     /// Which description is for a destination address and port.
     described: BTreeMap<(IpAddr, u16), usize>,
+    /// Of flows dropped from the table at a described address: the
+    /// packets of those that had shown no stream, and how many had.
+    described_gone: BTreeMap<(IpAddr, u16), (u64, u64)>,
     ptp: ptp::Ptp,
     pairs: Vec<Pair>,
     /// The flows not yet shown to be streams, the oldest first: the
@@ -207,6 +210,7 @@ impl Analyzer {
             order: Vec::new(),
             descriptions: Vec::new(),
             described: BTreeMap::new(),
+            described_gone: BTreeMap::new(),
             ptp: ptp::Ptp::default(),
             pairs: Vec::new(),
             unconfirmed: VecDeque::new(),
@@ -229,6 +233,10 @@ impl Analyzer {
                 self.pending_left += dropped.pending_len();
                 self.evicted_packets += dropped.packets;
                 self.capture.flows_evicted += 1;
+                let at = (key.destination, key.port);
+                if self.described.contains_key(&at) {
+                    self.described_gone.entry(at).or_default().0 += dropped.packets;
+                }
                 return true;
             }
         }
@@ -258,6 +266,10 @@ impl Analyzer {
         self.evicted_packets += dropped.packets;
         self.evicted_rtp += dropped.packets;
         self.capture.streams_evicted += 1;
+        let at = (key.destination, key.port);
+        if self.described.contains_key(&at) {
+            self.described_gone.entry(at).or_default().1 += 1;
+        }
         true
     }
 
@@ -361,6 +373,10 @@ impl Analyzer {
         if !self.streams.contains_key(&key) {
             if self.streams.len() >= FLOWS_MAX && !self.make_room(datagram.time_ns) {
                 self.capture.flows_not_followed += 1;
+                let at = (key.destination, key.port);
+                if self.described.contains_key(&at) {
+                    self.described_gone.entry(at).or_default().0 += 1;
+                }
                 return;
             }
             self.streams.insert(key, Stream::new(key, datagram));
@@ -484,52 +500,136 @@ impl Analyzer {
         Ok(streams.len())
     }
 
+    /// The verdicts on the capture as a whole: what was there and is
+    /// not judged stream by stream must be said here, or the report
+    /// would read as if it had not been there.
+    fn capture_verdicts(&self, capture: &CaptureReport) -> Vec<Verdict> {
+        let mut verdicts = Vec::new();
+        let own = |mut verdict: Verdict| {
+            verdict.own_bound = true;
+            verdict
+        };
+        if capture.left_out() {
+            verdicts.push(own(Verdict::new(
+                "streams_left_out",
+                Level::Warn,
+                &[],
+                format!(
+                    "Streams, or what may have been streams, were in the capture and are not judged in this report: {} flow(s) not followed for want of room, {} stream(s) dropped from the table, {} stream(s) not listed one by one{}. Whatever the rest says, that is not a pass: this judgement is this tool's own.",
+                    capture.flows_not_followed,
+                    capture.streams_evicted,
+                    capture.streams_not_reported,
+                    if capture.cut_short { ", and the capture breaks off" } else { "" },
+                ),
+            )));
+        }
+        // Each described address: the packets there that belong to no
+        // stream that was followed, and the sources that were.
+        let mut at: BTreeMap<(IpAddr, u16), (u64, BTreeSet<u32>, u64)> = BTreeMap::new();
+        for (place, (unjudged, streams)) in &self.described_gone {
+            let entry = at.entry(*place).or_default();
+            entry.0 += unjudged;
+            entry.2 += streams;
+        }
+        for (key, stream) in &self.streams {
+            let place = (key.destination, key.port);
+            if !self.described.contains_key(&place) {
+                continue;
+            }
+            let entry = at.entry(place).or_default();
+            match stream.confirmed {
+                true => {
+                    entry.1.insert(key.ssrc);
+                }
+                false => entry.0 += stream.packets,
+            }
+        }
+        let unjudged: u64 = at.values().map(|(packets, _, _)| packets).sum();
+        let with_none = at
+            .values()
+            .filter(|(packets, sources, gone)| *packets > 0 && sources.is_empty() && *gone == 0)
+            .count();
+        if with_none > 0 {
+            verdicts.push(own(Verdict::new(
+                "described_traffic",
+                Level::Fail,
+                &[],
+                format!(
+                    "{unjudged} packet(s) were sent to described addresses and belong to no stream that could be followed; at {with_none} described address(es) no stream could be followed at all (the numbering follows no order, or too few packets came). Nothing of them is judged, and a described stream that cannot be followed fails: this judgement is this tool's own."
+                ),
+            )));
+        } else if unjudged > 0 {
+            verdicts.push(own(Verdict::new(
+                "described_traffic",
+                Level::Warn,
+                &[],
+                format!(
+                    "{unjudged} packet(s) were sent to described addresses and belong to no stream that was followed (other sources, or packets whose numbering follows no order). Nothing of them is judged: this judgement is this tool's own."
+                ),
+            )));
+        }
+        let many = at
+            .values()
+            .filter(|(_, sources, gone)| sources.len() as u64 + gone > 1)
+            .count();
+        if many > 0 {
+            verdicts.push(own(Verdict::new(
+                "described_sources",
+                Level::Warn,
+                &["RFC 3550 5.1"],
+                format!(
+                    "At {many} described address(es) more than one synchronisation source sent a stream: the sender began again with a new one, or more than one sender uses the address. Each is reported as a stream of its own. That this warns is this tool's own choice."
+                ),
+            )));
+        }
+        verdicts
+    }
+
     /// What has been measured so far.
     pub fn report(&self) -> Report {
         let mut capture = self.capture;
-        let mut streams = Vec::new();
         let mut matched = vec![false; self.descriptions.len()];
         let followed: u64 =
             self.evicted_packets + self.streams.values().map(|s| s.packets).sum::<u64>();
         capture.rtp = self.evicted_rtp;
-        // The streams with the most packets, where there are more than
-        // are reported one by one.
-        let least = match self.order.len().checked_sub(STREAMS_REPORTED_MAX) {
-            Some(over @ 1..) => {
-                let mut packets: Vec<u64> =
-                    self.order.iter().map(|k| self.streams[k].packets).collect();
-                *packets.select_nth_unstable(over).1
-            }
-            _ => 0,
-        };
-        // Of the streams with just that many, the first seen fill the
-        // places the ones with more leave.
-        let more = self
-            .order
-            .iter()
-            .filter(|k| self.streams[*k].packets > least)
-            .count();
-        let mut with_least = STREAMS_REPORTED_MAX.saturating_sub(more);
+        // Every stream is judged; where there are more than are listed
+        // one by one, the ones with the worst verdicts are listed, and
+        // among equals the ones with the most packets: a stream that
+        // lost packets must not be the one left out.
+        let mut judged: Vec<StreamReport> = Vec::with_capacity(self.order.len());
         for key in &self.order {
             let stream = &self.streams[key];
             capture.rtp += stream.packets;
-            let reported = stream.packets > least || (stream.packets == least && with_least > 0);
-            if !reported {
-                capture.streams_not_reported += 1;
-                continue;
-            }
-            with_least -= usize::from(stream.packets == least);
             let described = self.described.get(&(key.destination, key.port)).map(|i| {
                 matched[*i] = true;
                 &self.descriptions[*i]
             });
-            streams.push(checks::stream_report(
+            judged.push(checks::stream_report(
                 stream.measures(self.clock_of(key).as_ref()),
                 described,
                 &self.ptp,
                 &self.options,
             ));
         }
+        if judged.len() > STREAMS_REPORTED_MAX {
+            let mut rank: Vec<usize> = (0..judged.len()).collect();
+            rank.sort_by_key(|i| {
+                let s = &judged[*i];
+                (
+                    core::cmp::Reverse(verdict::worst(&s.verdicts)),
+                    core::cmp::Reverse(s.measures.packets),
+                    *i,
+                )
+            });
+            let mut listed = vec![false; judged.len()];
+            for i in &rank[..STREAMS_REPORTED_MAX] {
+                listed[*i] = true;
+            }
+            capture.streams_not_reported = (judged.len() - STREAMS_REPORTED_MAX) as u64;
+            let mut listed = listed.into_iter();
+            judged.retain(|_| listed.next().unwrap_or(false));
+        }
+        let streams = judged;
         capture.other_udp += followed - capture.rtp;
         let ptp = self.ptp.reports();
         capture.ptp = ptp
@@ -550,10 +650,13 @@ impl Analyzer {
             })
             .sum();
         capture.ptp_unreadable = self.ptp.unreadable;
+        let capture_verdicts = self.capture_verdicts(&capture);
         Report {
             schema: SCHEMA,
             worst: Level::NotMeasured,
+            outcome: Outcome::NotJudged,
             capture,
+            capture_verdicts,
             streams,
             redundant: self.pairs.iter().map(Pair::report).collect(),
             ptp,

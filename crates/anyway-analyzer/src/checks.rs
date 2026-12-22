@@ -176,6 +176,14 @@ pub(crate) fn stream_report(
             " The capture's clock stepped {n} time(s) against the PTP leader's time while it ran (the leader's Syncs show it): the stream is measured on each side of a step, not across it, and the step is not held against it."
         ),
     };
+    // Without a PTP leader's Syncs to hold the capture's clock against,
+    // the clock stepping and the stream stalling look the same.
+    let untold = match m.reference_latency.is_none() && m.clock_steps == 0 {
+        true => {
+            " With no PTP leader's Syncs in the capture to hold its clock against, a step of the capture's clock and a real stall of the stream cannot be told apart: either may be what broke."
+        }
+        false => "",
+    };
     v.push(if m.discontinuities == 0 {
         Verdict::new(
             "continuity",
@@ -192,7 +200,7 @@ pub(crate) fn stream_report(
             Level::Warn,
             &["RFC 3550 5.1"],
             format!(
-                "The stream's timing broke {} time(s): the numbering began again, or the capture's clock and the RTP timestamps parted by more than {} between two packets (the sender paused or began again, or the clock stepped), or the capture's clock went backwards. Intervals, rate, jitter and the delay factor are measured within the runs between, not across the breaks. The bound is this tool's own.{clock_stepped}",
+                "The stream's timing broke {} time(s): the numbering began again, or the capture's clock and the RTP timestamps parted by more than {} between two packets (the sender paused or began again, or the clock stepped), or the capture's clock went backwards. Intervals, rate, jitter and the delay factor are measured within the runs between, not across the breaks. The bound is this tool's own.{clock_stepped}{untold}",
                 m.discontinuities,
                 ms(crate::stream::BREAK_NS as f64)
             ),

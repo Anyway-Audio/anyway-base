@@ -369,9 +369,9 @@ pub(crate) struct Stream {
     /// The redundant pair this stream is a leg of.
     pub(crate) pair: Option<usize>,
     sequence: Sequence,
-    /// Packets that were the next in order after the one before: what
-    /// makes a flow of UDP an RTP stream.
-    pub(crate) in_order: u64,
+    /// Packets that were further on in the numbering than the one
+    /// before: what makes a flow of UDP an RTP stream.
+    pub(crate) followed: u64,
     /// The last packet: when it came, its sequence number and RTP
     /// timestamp, and its datagram's number.
     previous: Option<(i64, u16, u32, u64)>,
@@ -411,7 +411,7 @@ impl Stream {
             confirmed: false,
             pair: None,
             sequence: Sequence::default(),
-            in_order: 0,
+            followed: 0,
             previous: None,
             run: Run::new(),
             doubt: None,
@@ -482,7 +482,7 @@ impl Stream {
                 next: header.sequence == s0.wrapping_add(1),
                 restart: arrival == Arrival::Restart,
             };
-            self.in_order += u64::from(step.next);
+            self.followed += u64::from(step.forward);
             // The clock and the timestamps part by a step of time, and
             // a PTP leader's Syncs are there to say whether the clock
             // stepped: measured both ways until they do.
@@ -613,9 +613,13 @@ impl Stream {
     }
 
     /// Whether this flow has shown itself to be an RTP stream: enough
-    /// packets, nearly all each the next in order.
+    /// packets, nearly all of them further on in one numbering than the
+    /// packet before, by the sequence number, the RTP timestamp and the
+    /// time gone ([`crate::sequence`]). Not "the next in order": a
+    /// stream that loses every other packet is a stream, and its loss
+    /// is to be reported; packets whose numbers follow no order are not.
     pub(crate) fn is_stream(&self, least: u64) -> bool {
-        self.packets >= least && self.in_order * 4 >= (self.packets - 1) * 3
+        self.packets >= least && self.followed * 4 >= (self.packets - 1) * 3
     }
 
     pub(crate) fn keep(&mut self, taken: &Taken, arrival_ns: i64) {
