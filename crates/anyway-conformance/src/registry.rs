@@ -426,11 +426,11 @@ const fn default_on(mut row: Departure, products: Products) -> Departure {
 /// How many rows the registry has.
 pub const DEPARTURE_COUNT: usize = DEPARTURES.len();
 
-/// The registry. Design 2.2: 33 D, 9 O and 2 X rows against the current
-/// editions (the 44 departures), 5 E rows, 16 G rows, and the S rows that
+/// The registry. Design 2.2: 34 D, 9 O and 2 X rows against the current
+/// editions (the 45 departures), 5 E rows, 18 G rows, and the S rows that
 /// have IDs.
 pub const DEPARTURES: &[Departure] = &[
-    // --- On by default (D): 33 ---
+    // --- On by default (D): 34 ---
     d(
         "aes67.priority1",
         "S1, K2",
@@ -760,10 +760,13 @@ pub const DEPARTURES: &[Departure] = &[
         "(none)",
         Kind::D,
         STREAM.with(ROUTE),
-        &[cl(St::Ptp, PTP, "9.3.2.3", Shall)],
-        "masters weighed and not chosen are remembered, 16 at most and for 64 s; when the master is lost the best of them is followed",
-        "the records not chosen are deleted",
-        "The next best master is followed with no wait",
+        &[
+            cl(St::Ptp, PTP, "9.3.2.3", Shall),
+            cl(St::Ptp, PTP, "9.5.3", Shall),
+        ],
+        "masters weighed and not chosen are remembered, 16 at most and for 64 s; when the master is lost the best of them is followed, and a new one takes the place of the oldest not yet qualified",
+        "the records not chosen are deleted, and an Announce from a new master is discarded when the list is full",
+        "The next best master is followed with no wait, and a flood of names does not fill the list for good",
         None,
     ),
     d(
@@ -816,6 +819,17 @@ pub const DEPARTURES: &[Departure] = &[
         "a clock that only follows reports priority1 and priority2 255",
         "128 unless set",
         "The value of a clock of last resort; it weighs nothing while the clock does not serve",
+        None,
+    ),
+    d(
+        "ptp.management-read-only",
+        "(none)",
+        Kind::D,
+        STREAM.with(ROUTE),
+        &[cl(St::Ptp, PTP, "8.1.4.4", Shall)],
+        "management messages read the data sets and set none of them",
+        "what can be configured can be written",
+        "ER 1009 5.14 and 5.15: no host on the network changes a clock over PTP",
         None,
     ),
     d(
@@ -1054,7 +1068,7 @@ pub const DEPARTURES: &[Departure] = &[
          the row is against the 2018 edition only",
         None,
     ),
-    // --- Shortfalls (G): 16, one of them retired for Stream ---
+    // --- Shortfalls (G): 18, one of them retired for Stream ---
     retired(d(
         "aes67.master-ranges",
         "S8",
@@ -1196,6 +1210,29 @@ pub const DEPARTURES: &[Departure] = &[
             None,
         ),
         "Its prefix is the product, as the design names it: no single clause is departed from",
+    ),
+    d(
+        "ptp.leap-flags",
+        "(none)",
+        Kind::G,
+        STREAM.with(ROUTE),
+        &[cl(St::Ptp, PTP, "9.4", Shall)],
+        "leap59 and leap61 are always FALSE; a leap second the system's time service knows of is \
+         not read",
+        "a leap second that is known is announced ahead",
+        "Not built",
+        None,
+    ),
+    d(
+        "ptp.priority2-fixed",
+        "(none)",
+        Kind::G,
+        STREAM.with(ROUTE),
+        &[cl(St::Ptp, PTP, "7.6.2.4", Shall)],
+        "priority2 is 128 when serving, and cannot be set",
+        "any value from 0 to 255",
+        "Not built",
+        None,
     ),
     d(
         "st2059-2.fixed-values",

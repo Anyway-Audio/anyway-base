@@ -116,8 +116,11 @@ fn residual_snapshot(p: Product) -> DepartureSet {
             "ptp.listen-floor",
             "ptp.first-delay-req",
             "ptp.follower-priority",
+            "ptp.management-read-only",
             "st2059-2.fixed-values",
             "st2059-2.pdelay-interval",
+            "ptp.leap-flags",
+            "ptp.priority2-fixed",
         ]),
         Product::Clock => ids(&[
             "ptp.clock-identity",
@@ -150,12 +153,15 @@ fn residual_snapshot(p: Product) -> DepartureSet {
             "nmos.second-leg",
             "nmos.source-port",
             "nmos.unicast-dns-sd",
+            "ptp.leap-flags",
+            "ptp.priority2-fixed",
             "ptp.sync-required",
             "ptp.records-kept",
             "ptp.stated-interval",
             "ptp.listen-floor",
             "ptp.first-delay-req",
             "ptp.follower-priority",
+            "ptp.management-read-only",
             "aes67.domain-mismatch",
             "aes67.rtcp",
             "sap.interval",
@@ -209,7 +215,7 @@ fn strict_with_no_overrides_leaves_only_the_residuals() {
 /// the resolver's own rule: a wrong kind or product on a row shows here.
 fn today_snapshot(p: Product) -> DepartureSet {
     // ptp.clock-identity and ptp.profile-identifier: retired in Stream.
-    const PTP_STREAM: [&str; 15] = [
+    const PTP_STREAM: [&str; 16] = [
         "aes67.priority1",
         "aes67.announce-interval",
         "aes67.announce-timeout",
@@ -225,6 +231,7 @@ fn today_snapshot(p: Product) -> DepartureSet {
         "ptp.listen-floor",
         "ptp.first-delay-req",
         "ptp.follower-priority",
+        "ptp.management-read-only",
     ];
     let mut names: Vec<&str> = Vec::new();
     match p {

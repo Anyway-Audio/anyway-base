@@ -12,11 +12,12 @@ repository and are in
 
 ## Unreleased
 
-- `anyway-conformance`: 13 new rows in the departure registry, each for
+- `anyway-conformance`: 16 new rows in the departure registry, each for
   something Anyway Stream or Anyway Route does today that no row said.
   For PTP: `ptp.sync-required`, `ptp.records-kept`,
-  `ptp.stated-interval`, `ptp.listen-floor`, `ptp.first-delay-req` and
-  `ptp.follower-priority`; for ST 2059-2, `st2059-2.fixed-values` and
+  `ptp.stated-interval`, `ptp.listen-floor`, `ptp.first-delay-req`,
+  `ptp.follower-priority`, `ptp.management-read-only`, `ptp.leap-flags`
+  and `ptp.priority2-fixed`; for ST 2059-2, `st2059-2.fixed-values` and
   `st2059-2.pdelay-interval`; for NMOS, `nmos.no-reapply`,
   `nmos.sends-left-out`, `nmos.second-leg`, `nmos.source-port` and
   `nmos.unicast-dns-sd`. None has a switch, so strict shows them as
