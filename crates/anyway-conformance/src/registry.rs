@@ -971,7 +971,9 @@ pub const DEPARTURES: &[Departure] = &[
             row(St::Ptp, PTP, "7.6.2.8", "A27", Unrated),
             row(St::Ptp, PTP, "8.2.4.3", "A29", Unrated),
         ],
-        "timeSource fixed at 0xA0; currentUtcOffsetValid taken from the NTP-kept clock",
+        "timeSource 0xA0 unless the program using the library says otherwise, also when \
+         NTP keeps the clock; currentUtcOffsetValid asks that NTP keeps it and, since phase \
+         2, that the offset is known",
         "taken from the real source",
         "Not built",
         None,

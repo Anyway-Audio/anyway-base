@@ -28,6 +28,13 @@ repository and are in
   turn it off is residual under strict (Route's private listener); the
   built-in default cannot be replaced (`SettingRefused`, which was
   `Pinned`).
+- `anyway-conformance`, feature `statement` and the tool
+  `anyway-conformance`: writes a product's conformance statement for each
+  standard from the registry and the product's facts, as Markdown, and
+  `--check` fails when a committed one is stale. "Conforms to" needs
+  every statement of the standard's form (`statement::forms`) answered,
+  on evidence that is there to look at. Off by default, so the
+  library stays `no_std` with no dependencies.
 
 ## 0.1.0-beta.8
 

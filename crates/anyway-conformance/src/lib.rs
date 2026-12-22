@@ -18,6 +18,9 @@
 //!   the conflicts between two of them on one PTP instance.
 //! * [`identity`]: clockIdentity from an IEEE 802-2024 8.4 Administrator
 //!   CID (an ELI-48 plus two octets, IEEE 1588-2019 7.5.2.2.2.2).
+//! * `statement` (feature `statement`, which needs `std`): the
+//!   conformance statement of a product for a standard, written from the
+//!   registry and the product's facts, and checked in CI.
 //!
 //! ```
 //! use anyway_conformance::{DepartureSet, Product, Setting, Source, Spec, id, resolve};
@@ -29,7 +32,8 @@
 //! assert!(resolved.residual().contains(id("sap.ttl")));
 //! ```
 //!
-//! No I/O, no allocation, no dependencies; `no_std`. Phase 1 of the
+//! No I/O, no allocation, no dependencies; `no_std` (but for the feature
+//! `statement`). Phase 1 of the
 //! design: nothing in the products uses it yet, so it changes no
 //! behaviour.
 
@@ -37,7 +41,7 @@
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
-#[cfg(test)]
+#[cfg(any(test, feature = "statement"))]
 extern crate std;
 
 pub mod identity;
@@ -48,6 +52,8 @@ mod setting;
 mod siphash;
 mod spec;
 pub mod standard;
+#[cfg(feature = "statement")]
+pub mod statement;
 
 pub use registry::{
     Clause, DEPARTURE_COUNT, DEPARTURES, Departure, DepartureSet, Id, Kind, Status, Strength, id,

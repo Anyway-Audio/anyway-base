@@ -16,6 +16,18 @@ readme = "README.md"
 [package.metadata.anyway]
 stability = "settling"
 
-# None, by design: the crate builds for small devices and for WASM (the
-# page parses and resolves with the same code).
+[features]
+default = []
+# The statement generator (the `statement` module and the
+# `anyway-conformance` tool). It needs `std` and a TOML parser, so it is
+# off unless asked for: a product turns it on for its tests only.
+statement = ["dep:toml"]
+
+[[bin]]
+name = "anyway-conformance"
+required-features = ["statement"]
+
+# None by default, by design: the crate builds for small devices and for
+# WASM (the page parses and resolves with the same code).
 [dependencies]
+toml = { version = "1.2", default-features = false, features = ["std", "parse", "serde"], optional = true }

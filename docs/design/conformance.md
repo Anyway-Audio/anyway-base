@@ -397,7 +397,7 @@ CID is registered.
 |---|---|---|
 | Stream CLI (`anyway`) | `--conformance <spec>` on `ptp`, `receive`, `send` and `card` | Resolved once in `main.rs` where `cli_profile` and `profile_flags_refused` are today. The result goes into `PtpConfig` as `Resolved` |
 | Route CLI (`anyway-route run`) | `--conformance <spec>` | Pins the setting: changes over AES70 are refused while it is given |
-| Route patch file | Top-level key `conformance = "<spec>"` | Patch version 6 (`CONFORMANCE_VERSION`). Written only when it is not `anyway`, so a file without it stays at version 3, 4 or 5 and older Routes still read it (the docs/patch-file.md Frozen rule) |
+| Route, `conformance.toml` beside the patch file | `setting = "<spec>"` (12.4) | Changed 2026-12-22 (project manager) from a patch-file key, patch version 6: an older Route would refuse that patch and start silent |
 | Route page | Engine settings, "Conformance": global (Anyway / Strict); a list of standards with three states (inherit, strict, anyway); the active departures, each with its clause and an allow or deny control | Swiss style, terse. The page parses and resolves through WASM, so it shows a refusal before it sends anything. It sends through AES70 (`SetConformance`) |
 | Clock `clock.toml` | Top-level key `conformance = "<spec>"` | `timing`, `[st2059] sm_tlv` and the priority1 default come from the resolution. An explicit value that departs under strict is a parse error naming the file line and the clause |
 | Control (library) | `Limits::from(&Resolved)`, `FaceOptions::from(&Resolved)` | Library users can still build `Limits` by hand. The face reports what it was given |
@@ -444,6 +444,8 @@ error: --ptp-management off departs from AES67-2023 A.2.3 and ST 2059-2:2021 6.3
 | Metrics | `anyway_conformance_strict{standard}` 0/1; `anyway_conformance_departure{id,kind}` 1 for each active or residual one |
 
 ### 3.5 AES70 and NMOS
+
+Section 13.2 gives the members as they are to be built: one property, not four.
 
 **AES70.** Standard AES70 classes have nothing for this. It goes on **AnywayDevice**, as
 additive members (class version 2), because every device type has AnywayDevice: engines, the
@@ -515,6 +517,9 @@ Switches that exist now and only need to be connected to the resolution: `aes67.
 
 ## 5. Conformance statement generator
 
+Built 2026-12-22 (`anyway-conformance`, feature `statement`); section 11 says how it differs
+from the plan here.
+
 The goal: a PICS or statement cannot go stale, because it is produced, not written.
 
 - **Row data.** The audit row tables move out of the notes and into each product repo, as
@@ -569,7 +574,7 @@ The goal: a PICS or statement cannot go stale, because it is produced, not writt
 | Anyway versus strict | Run both and diff the `pmc` output and the SDP. Every field that differs maps to a registry ID. Nothing differs without one |
 | Clock | Render tests: strict gives `logAnnounceInterval 1`, `logMinDelayReqInterval 0`, priority1 128, `clockIdentity`, and the SM TLV on under strict st2059-2. CI against ptp4l with `pmc` GET |
 | Control | Strict: the device manager, subscription manager and root are lockable; lock silence is set; lightweight is on. The face tests run in both modes |
-| Route | Patch file golden test with `conformance` (version 6). Strict passes through to the engine (its `pmc` output matches Stream's strict). NMOS tags present. The page shows the refusal text from WASM |
+| Route | `conformance.toml` as 12.8 lists. Strict passes through to the engine (its `pmc` output matches Stream's strict). NMOS tags present. The page shows the refusal text from WASM |
 | Outside tools | The OCA tool (private run) and `nmos-testing` run in both modes. sdpoker runs over strict SDP |
 
 ---
@@ -583,8 +588,8 @@ No time estimates. Each phase lists what is involved.
 | 0 | owner | Approve this design. Answer Q1-Q4 |
 | 1 | Stream (new crate `anyway-conformance`) | Registry data for the 35 + 4 + 12 rows above, with clauses filled from the owned texts. Spec parser and printer. Resolver and conflict table. Identity module (2.3). The property tests in 6.1. Publish the crate. No change in behaviour |
 | 2 | Stream | `--conformance` on every command. `--aes67-defaults` as an alias. Refusals. Doctor, status and metrics. Connect the existing switches. Then the new code from section 4, in this order: AES67 master ranges; standard BMCA path; local-plan clockIdentity; SAP, TSMODE and fallback defaults; `card` and `ptp sys` under strict; mDNS conflict switch. Wire checks from 6.2 |
-| 3 | Control | `Limits` and `FaceOptions` from `Resolved`. AnywayDevice v2 members (3.5). R74 refusal. Exception notifications. Client version reading |
-| 4 | Route | Patch version 6 key. Pass-through to Stream and Control. Page control through WASM. Status view. NMOS tags. `Host::control_network`. The phone's device screen shows conformance |
+| 3 | Control | Section 13. `Limits` and `FaceOptions` from `Resolved`. AnywayDevice v2 members (3.5). R74 refusal. Exception notifications. Client version reading |
+| 4 | Route | Section 12. `conformance.toml`. Pass-through to Stream and Control. Page control through WASM. Status view. NMOS tags. `Host::control_network`. The phone's device screen shows conformance |
 | 5 | Clock | `conformance` key in `clock.toml`. `timing`, SM TLV and priority1 defaults from the resolution. `clockIdentity` rendered. Management firewall under strict. P2P rendering |
 | 6 | all | Row data files. The statement generator and CI guards (section 5). Generate and publish the AES67 PICS and the AES70-3 statement |
 
@@ -770,18 +775,21 @@ What landed in Anyway Stream, and where it differs from the plan above.
   -3 to 5 and the Sync interval's to 5 more, timeout 2 to 10), and
   `ptp.profile-identifier` (1588-2019 I.3.1 and I.4.1 identifiers in
   PTP 2.1, J.3.1 and J.4.1's in 2.0).
-- The identity's key: a 16-octet secret per account, made once, kept
-  owner-only in the state directory (`clock-identity.key`). The built-in
-  public key only where no file can be kept. The secret's file going
-  changes the identity.
+- The identity's key: the system's machine ID (`/etc/machine-id`, the Mac's
+  hardware UUID, Windows' `MachineGuid`), the same for every account and
+  service. With none, a secret kept for the account (`clock-identity.key`);
+  with neither, the built-in public key. `anyway ptp` says which. (The first
+  form, an account's secret always, gave one card several identities.)
 - Found in review of the stream, applied in every mode, not departures:
   the own-versus-foreign comparison is 1588-2019 9.3.4 in full (the same
   grandmaster branch, stepsRemoved and port identities); TAI − UTC comes
   from the kernel or a leap-seconds.list in date, or the leader, and is
   announced valid only then; a twin makes a clock with a made identity
-  take a new random one, rate-limited by `DuplicateBackoff` (the #157
-  rule), and the limit left by forged Announces under this clock's
-  identity is in docs/robustness.md.
+  take a new random one, once in a run: what carries that one afterwards
+  is forged, dropped and counted, so `DuplicateBackoff` (the #157 rule) is
+  not needed there. Not where the clock has an allow-list, since other
+  clocks' lists would refuse the new identity. An Announce naming the clock
+  itself as grandmaster is never followed.
 - Wire checks (6.2): Stream's `crates/anyway-stream/tests/conformance_wire.rs`, on
   loopback in a network namespace, domain 110: a strict clock's
   Announces (interval, priority1, currentUtcOffsetValid) against the same
@@ -790,3 +798,434 @@ What landed in Anyway Stream, and where it differs from the plan above.
 - Not done in phase 2: Route and Clock adopting the setting (their
   repositories), the status line in `anyway doctor`, the file source
   (`Source::File`) for Stream.
+
+## 11. The statement generator (2026-12-22)
+
+Built in the crate behind the feature `statement`, as section 5 plans, with these differences:
+
+- **Files.** `conformance/product.toml` and `conformance/<standard>.toml` hold the facts, not
+  `conformance/rows/`. The statements go to `docs/conformance/<standard>.md`, with a
+  `README.md` that lists every standard the product has a registry row against, those with no
+  statement included.
+- **The claim.** One function words it. "Conforms to" needs more than section 5 says: no
+  departure, residual or shortfall in force, against the standard or one it builds on, *and*
+  every requirement that binds answered yes on evidence. An empty registry is not evidence, so
+  no facts means no claim.
+- **Revision.** The statement names the release it was checked for, not a commit: a file cannot
+  name the commit that holds it, and the check would then fail on every commit.
+- **Guard 1** holds both ways: an answer other than yes names a departure or says why, and every
+  live registry row against the standard is named by a statement. A yes is refused where a named
+  departure is in force, in either mode. A departure the form has no statement for (one
+  from a definition) is listed apart, with the reason (`[[untied]]`).
+- **The form.** `statement::forms` holds the numbers, levels and "not applicable" of a
+  standard's own form (AES67-2023 Annex G: 163 statements), and "conforms to" needs every one
+  answered. Added after the review of Base pull request 9: a facts file with one n/a and one
+  invented record got the word for 26 pairs of a product and a standard. A standard with no form
+  there never gets it.
+- **Evidence is counted.** One test, step or record carries at most 8 requirements by itself, and
+  the statement says how many distinct pieces it rests on. Without this, one CI step of any name
+  could carry the whole form.
+- **Guard 2** looks names up by text: a `#[test]` that is not ignored, an ignored one with the CI
+  step that runs it (a plain `cargo test` outside every shell condition, in a step and a job with
+  no `if:` but `!cancelled()` and no `continue-on-error`; anything not known is refused), a test in Base, a heading in a record, a file. It does not run
+  `cargo test -- --list`, so a test compiled out on every platform still counts.
+- **Guards 3 and 4** (every switch exists; `DEPARTURES_HANDLED`) are not built.
+- **Guard 5** is `--check`, or `statement::Job::check` from a product's own test.
+- **Strict** is left out of a statement until the product reads the setting (`setting` in
+  `product.toml`).
+
+## 12. Phase 4, Route: what to build (written 2026-12-22, not started)
+
+Read against Route `main` at 15db877 and its pull request 131 (`engine-followups`), which adds
+the trusted-leader list this section needs. Names marked **new** do not exist yet. Where this
+section and sections 3 to 7 differ, this one is later and says why.
+
+### 12.1 What must be there first
+
+| Where | What |
+|---|---|
+| Base | A release with `anyway-conformance` in it (0.1.0-beta.8 does not have it) |
+| Stream | A release with pull request 160 |
+| Stream | **New** `PtpConfig::set_conformance(&Resolved) -> Result<(), MixedAnnexA>`: the mapping from the resolution to `profile` (`Aes67Defaults` when the four Annex A rows are off) and `election`, with the refusal of a mix. It is in the command today (`tools/anyway-cli/src/conformance.rs`, `choose`), where Route cannot use it. The command then calls it too, so the rule is written once |
+| Control | A release with section 13's AnywayDevice members |
+| Route | Pull request 131 merged |
+
+Moving to that Stream release is a change by itself, and comes first (12.3): it changes every
+engine's clockIdentity whether or not the setting is built.
+
+### 12.2 Registry rows
+
+Route sends, receives and keeps time with Stream's library, so rows that are in the library, not in
+the `anyway` command, are Route's too. Nine named Stream alone until 2026-12-22 and now have Route:
+`ptp.leader-allow-list` (from 131 on), `ptp.port-states`, `ptp.time-source`, `aes67.rtcp`,
+`aes67.domain-mismatch`, `st2110-10.tsmode`, `sap.interval`, `sap.hold-cap` and `sap.ttl`. No
+statement for Route may be made with a registry older than that.
+
+`aes67.unicast-keepalive` is **not** Route's. A unicast send belongs to an AES70 session from the
+receiver's own address, which must keep it alive at least every 10 s; it ends within a second of the
+session, which is closed after three intervals, so about 31 s after the receiver goes. The 60 s of
+AES67-2023 6.3 are met.
+
+When Route pins the Stream release with 160, add `(Product::Route, "<Route's release>")` to the
+`retired` list of `ptp.clock-identity` and `ptp.profile-identifier`. `aes67.master-ranges` stays:
+Route has no interval settings.
+
+### 12.3 Step 1: the new Stream release, with no setting yet
+
+**The trusted-leader list and the new identities.** A list made before the upgrade holds the old
+identities of Anyway clocks. Those clocks are refused, and each engine that may serve then serves
+beside its leader.
+
+- `anyway-route-core/src/guards.rs`: **new** `old_form(list: &[String]) -> Vec<String>`, the
+  identities whose fourth and fifth bytes are FF-FE. The core does not depend on `anyway-stream`,
+  so it cannot use `AllowedGrandmasters::old_form`; a test in `anyway-route` holds the two to the
+  same answers.
+- One history line when the list is loaded at the start, and one when SetTrustedLeaders changes
+  it, if `old_form` gives any:
+  `trusted PTP leaders: <ids> have the old form (FF-FE in the middle). An Anyway clock has a new
+  identity since Anyway Stream 0.1.0-beta.8 and is refused until the list has it; another maker's
+  clock keeps its own`.
+- **Not an alert that stands.** Other makers' clocks keep the FF-FE form for good (the Dante AVIO
+  on the bench has it), so it would stand on every correct list.
+- Alert 22 (leader refused) says more when it is likely this: if a refused grandmaster starts
+  with an Administrator CID (3A-A3-F8, CA-30-BF, 4A-07-D6 or FA-94-F1; use
+  `AdministratorCid::from_octets`) and the list has an old-form identity, its text ends
+  `; if this is an Anyway clock listed under its old identity, list the new one`.
+- `docs/aes70.md`, "The PTP guards", and the release note's first entry: turn the lists off,
+  upgrade every engine, read each clock's new identity (the page's clock panel, or
+  GetClock), set the lists again.
+- An engine with a list on never takes a new identity after a clash (Stream's rule: the lists of
+  others would refuse it). It stops serving while the other is heard, with
+  `NotServing::IdentityClash`. Say so in the same place.
+
+**The key line.** `Runner::start_ptp` starts each clock. For a clock started to serve
+(`started.is_some()`), the engine says one history line, once for each clock started:
+
+- `PtpService::identity_key()` is `Some(key)`:
+  `PTP domain <d>: this clock is <identity>, made from the network card's address and keyed with
+  <key>` (`IdentityKey`'s own `Display`). For `Account`, add `; another account, or a container
+  started again, may have another`. For `Public`, add `; the address can be guessed from it`.
+- else `identity_is_for_this_run_only()`:
+  `PTP domain <d>: this clock is <identity>, made up for this run; other devices see a new clock
+  at each start`.
+
+`Runner` has no history of its own: give it a **new** `take_lines() -> Vec<String>` that the
+engine's pass drains into `Core::say`, as it does the lines `set_trusted_leaders` returns.
+
+**`PtpEvent::IdentityRenewed`** needs an arm in `ptp_watch.rs`: a history line and an event,
+`the PTP clock took a new identity, <to>, as another device was using <from>`. Sends described by
+the old identity are described again by Stream; no Route code is needed, and a test should show it.
+
+### 12.4 Step 2: the setting in the core
+
+`anyway-route-core` gains `anyway-conformance` and a module `conformance.rs`.
+
+**Kept where.** In a file of its own beside the patch file, `conformance.toml` (project manager,
+2026-12-22), so that going back a release never costs the audio: an older Route does not read the
+file, keeps playing, and runs `anyway`.
+
+```toml
+# The conformance setting, kept by Anyway Route.
+version = 1
+setting = "strict,ptp.serve-hold=on"
+```
+
+Read and written as `guards.rs` does `ptp-guards.toml` (whole or not at all, at most 16 KiB read),
+with these rules:
+
+- **No file** is `anyway`. SetConformance with `anyway` writes the file all the same, so that it is
+  known to have been chosen.
+- **Unknown keys are read past** and named in the history. A `version` above 1 is read the same way:
+  it says who wrote the file, and refuses nothing.
+- **An item this version does not know** (a departure or a standard from a later registry) is left
+  out, the rest applies, and the history names it. `Spec::parse` refuses the whole text, so Base
+  needs a **new** `Spec::parse_known`, which gives the spec and the items left out. It is for the
+  file only: the command line and SetConformance still refuse, naming the nearest.
+- **A file that does not read** (not TOML, no `setting`, a global that is no level) is `anyway`, with
+  a history line and a **new** standing alert, `conformance not read` (warn), until the setting is
+  given again. It does not fail closed to strict, as the guards fail closed: strict may refuse to
+  play a stream.
+- **A start never writes the file**, so an older version that read past something does not lose it.
+- **At every start** the history says what applies, with or without a file: `conformance: <status
+  line> (from <source>)`, then the items left out. After going back a release and forward again, the
+  history shows which starts ran what. An older Route writes no such line; that is how its starts
+  are told apart.
+
+**The state.**
+
+```rust
+pub struct Conformance {
+    setting: Setting,
+    resolved: Resolved,          // Product::Route
+    flags: DepartureSet,         // from the command line, fixed for the run
+    refusal: String,             // the last SetConformance refused; empty after one taken
+}
+```
+
+- At the start: `Setting::new()`, `apply(File, ...)`, `apply(CommandLine, flag)`. The command
+  line pins it.
+- `Core::set_conformance(unix_ms, text) -> Result<(), Refused>` replaces the whole setting. It
+  makes a new `Setting` with the text as its `Runtime` layer **and no file layer**: an override
+  beats a global from any source, so keeping the file's would leave its overrides in force after
+  someone sets `strict`. The spec is then written to `conformance.toml`, where the next start
+  reads it.
+- The order: pinned by `--conformance` (a **new** `Refused::ConformancePinned`; `Pinned` is
+  `--pinned`'s, with other words), parse, resolve with `flags` plus
+  `ptp.leader-allow-list` when the trusted-leader list is on, then save, then take. A refusal
+  changes nothing but `refusal`. A patch that is `--pinned` refuses; `--read-only` keeps it in
+  memory and says so.
+- `Core::set_trusted_leaders` with a list, while the row is off: refused, in the crate's words,
+  and kept in `refusal`. Turning a list off is always taken.
+- One history line for each change: the status line (12.7), with who made it (`made_by`).
+- A generation counter, as `clock_guards_generation`, tells the engine's pass to act.
+
+**The flags** (`tools/anyway-route-cli/src/main.rs`):
+
+| Flag | Departure |
+|---|---|
+| `--ptp never`, `--send-own-clock` | `aes67.no-ptp` |
+| `--ptp-max-step` | `ptp.step-guard` |
+| a trusted-leader list that is on | `ptp.leader-allow-list` |
+
+`--no-serve`, a pinned clock role (priority1 1 or 2) and `--domain` are configuration, not
+departures. **New** `--conformance <SPEC>` on `run`. A spec that does not parse, or a refusal at
+the start, is said in the crate's words with exit status 2; `run` returns 1 for every error today,
+so it needs an error type that carries the status. Resolve before the interface is waited for, so
+that the service manager sees it at once. A kept setting that the flags contradict is the same
+refusal: strict is never dropped to make the engine start.
+
+### 12.5 Step 3: what the engine does with it
+
+| Row, when off | What changes |
+|---|---|
+| the four Annex A rows, the three election rows | `Runner::start_ptp` calls `config.set_conformance(&resolved)` after `ptp_config` |
+| `aes67.priority1` | An automatic clock is at **128**, not 250, in every place that says 250: `ENGINE_PRIORITY1` in `take_roles`, in `control/host.rs` (GetClock, SetClockSettings) and in `ClockPin::from_priority1`'s second argument. Make it `Core::automatic_priority1()`. Otherwise `take_roles` puts 250 back on a strict clock |
+| `aes67.sync-fallback` | Four places, below |
+| `aes67.no-ptp`, `ptp.step-guard`, `ptp.leader-allow-list` | Refused at the start or at the change (12.4) |
+| `aes70.lock-managers` | `FaceOptions::from(&resolved)` in `control/mod.rs`. Read when the face is built, so a change at run time holds from the next start, and the history line says so |
+| `aes70.private-listener` | Nothing: the page keeps 8080. Residual |
+| `st2110-10.tsmode` | `send_runner.rs` asks Stream for TSMODE and TSDELAY on the `SendConfig`. Where the delay to the send is not known (a virtual card), it stays, and is shown as residual, as `anyway send --card` does |
+| everything else | Residual or a shortfall: shown, not changed |
+
+**No fallback to the stream's clock.** The refusal in Stream's command (`fallback_refused`) is not
+in its library, so Route needs its own:
+
+1. `runner.rs`, `start` and `retry_both`: `options.on_sync_failure = OnSyncFailure::Report`.
+2. `runner.rs`, `start`: a session whose `timing()` is `Timing::Stream` with `Why::NoLock` or
+   `Why::NoisyLock`, when `held.stream_clock` is false, is dropped, and the join fails with
+   `no PTP lock, and the setting does not let the stream be timed from its own packets
+   (AES67-2023 4.0, departure aes67.sync-fallback)`. The resolver tries again every `RETRY_MS`.
+   `retry_both` keeps the session it has instead.
+3. `resolve.rs`, `join_action`: `wait_for_ptp_ms` is `PTP_WAIT_MS` for every stream that names
+   PTP, not only after a last join by PTP, so that a first join does not fail while the clock is
+   still locking. It is 5 s, and a strict clock took 4.9 s to lock on loopback, so a first join
+   may still fail once; the next try plays.
+4. `resolve.rs`, `check_timers`: at `HOLDOVER_MS` the subscription is not restarted on the
+   stream's clock. It stays in holdover with its flag, and alert 4 stands.
+
+A stream that names no PTP clock still plays by its packets: that is the sender's departure.
+
+**A change while the engine runs.** A clock's profile and election are fixed when it starts. The
+pass compares the `PtpConfig` each running clock was started with to the one it would be given,
+and calls `Runner::restart_clock(domain, "the conformance setting changed")` for each that
+differs. Streams timed by it are joined again, which is heard. An engine that leads the network
+hands its lead over or listens before it leads again, so the time others follow can move. The page
+asks first (12.6).
+
+### 12.6 Step 4: over AES70, and the page
+
+`EngineHost` implements Control's **new** `Host::conformance` and takes `Change::SetConformance`
+(13.2). `Notice::Conformance` goes with every change of the setting, the resolution or the
+refusal. Numbers and types are section 13's. SetConformance is Administer; until secure control,
+every session may administer (Q3).
+
+The page (`tools/anyway-route-page`, `anyway-conformance` compiled in; no wire code of its own):
+
+- In the engine's settings, "Conformance": Anyway or Strict; then the standards with a row for
+  Route, each inherit, strict or anyway; then the departures in force, each with its clause, the
+  two behaviours, the reason, and allow or deny.
+- It parses and resolves before it sends, and shows a refusal in the crate's words. The engine
+  decides all the same: the page does not know the engine's flags.
+- Before it sends a change that restarts a clock (any PTP or AES67 row differs):
+  "Streams on this engine will restart. If it leads PTP, the lead may change."
+- Pinned: everything is shown and nothing can be set, with "set on the command line".
+- An engine whose AnywayDevice is class version 1, or answers NotImplemented: "not known", never
+  "Anyway".
+- SetTrustedLeaders' panel marks old-form identities as 12.3 words it.
+
+The phone shows the same facts on the device page and may set them the same way. It has no
+setting of its own (3.6).
+
+### 12.7 Step 5: where it is shown
+
+- **The status line**, `Resolved::status_line()`: a history line at every start (12.4) and at every
+  change.
+- **The page and the phone**: a line for each engine, built in `anyway-route-core/src/view/` (a
+  **new** `conformance.rs`, not `status.rs`, which is about a channel's counts), so both show the
+  same words. Each ID opens its row.
+- **Metrics** (`metrics.rs`), with Route's prefix, which every family there has, in place of 3.4's
+  names: `anyway_route_conformance_strict{standard="aes67"}` 0 or 1 for each standard with a row
+  for Route, and `anyway_route_conformance_departure{id="...",state="active|residual"}` 1 for each
+  one. The labels are the registry's words, so the series stay bounded.
+- **NMOS** (`nmos.rs`, `describe`): the three tags of 3.5 on the Node and the Device. `describe`
+  is compared to find what changed, so a new setting raises the resources' versions by itself. A
+  test holds that.
+
+### 12.8 Tests
+
+Each written to fail first.
+
+- Core: the file, flag and run-time layers; `strict` set at run time over a file with an override
+  leaves no override; refusals change nothing; pinned, `--pinned`, `--read-only`; the patch
+  file is not touched by any of it.
+- The file: unknown keys, a higher `version` and an unknown item each keep the rest of the setting
+  and are said; a damaged file gives `anyway` with the alert; no start writes the file; every start
+  says what applies.
+- Core: a list set under strict is refused; strict set with a list on is refused; both taken with
+  `ptp.leader-allow-list=on`.
+- Runner, with `recording_ptp`: strict gives every clock started `Aes67Defaults` and
+  `Election::STANDARD`; `take_roles` gives an automatic clock 128 under strict and 250 otherwise.
+- Runner, with `loopback_ptp`: under strict a stream naming PTP does not play before the lock and
+  plays after it, and a lock lost for longer than `HOLDOVER_MS` leaves it in holdover.
+- The four fallback places each by themselves: undo one, and one test fails.
+- On loopback in a namespace, domain 110: what a strict engine announces, as Stream's
+  `conformance_wire.rs` reads it.
+- The list warning: an old-form identity listed is said once; an AVIO's raises no alert; alert
+  22's extra words only with a refused Administrator CID.
+- NMOS tags and metrics follow a change.
+
+### 12.9 In what pieces
+
+1. 12.3, with the new Stream release. It ships alone (project manager, 2026-12-22).
+2. `Spec::parse_known` in Base, and 12.1's `set_conformance` in Stream, after 160 has merged.
+3. 12.4 and 12.5 together: a setting that is shown but not carried out would be false.
+4. 12.6 and 12.7.
+5. `conformance/` facts and statements (section 11), once the engine reads the setting.
+
+Pull request 129 changes `view.rs` and `anyway-route-page/src/route.rs`; 132 changes the page's
+delivery and `main.rs`; 133 changes `main.rs`. Take piece 4 after 129 and 132.
+
+## 13. Phase 3, Control: what to build (written 2026-12-22, not started)
+
+Read against Control `main` at d7a0101 and pull requests 82 to 86. Nothing here is started, and
+piece 1 should wait for 82 and 86, which change the same files.
+
+### 13.1 What the open pull requests already do
+
+| Row | Now |
+|---|---|
+| `aes70.exception-events` | Built in 82. Retire for Control at its next release |
+| `aes70.no-listener` | Built in 82 (`ServerBuilder::start` refuses; `streams_only()` for an embedder with its own connections). Retire for Control |
+| Who may set the setting | 86 adds roles. SetConformance is Administer, so 86 decides who that is; nothing here changes with it |
+
+86 takes class index 6 and object 64000 for `Anyway Security`, and adds no member to AnywayDevice,
+so the numbers of 13.2 are free. Whoever merges second checks `NUMBERS.md` again.
+
+### 13.2 Piece 1: AnywayDevice, class version 2
+
+3.5 gives four properties. Four are raised one by one, so a controller could show the new spec
+beside the old list. **One property with all of it** is used instead
+(confirmed by the project manager, 2026-12-22), as `Clock` and
+`TrustedLeaders` are.
+
+| ID | Member | Need |
+|---|---|---|
+| m 3.16 | GetConformance -> AnywayConformance | Read |
+| m 3.17 | SetConformance(Spec OcaString) | Administer |
+| p 3.7 | Conformance, AnywayConformance, raised when it changes | |
+
+`AnywayConformance`, in this order:
+
+| Field | Type | What |
+|---|---|---|
+| Spec | OcaString | the setting, as `Spec` prints it |
+| Pinned | OcaBoolean | given on the command line: SetConformance answers Locked |
+| Active | OcaList of OcaString | the departures in force, by ID, in registry order |
+| Residual | OcaList of OcaString | those the setting turns off and nothing can yet |
+| Shortfalls | OcaList of OcaString | those not deliberate, where the setting does not ask for them to be off |
+| Refusal | OcaString | why the last SetConformance was refused; empty after one is taken |
+
+In `anyway-control-face`:
+
+- `numbers.rs`: `DEVICE_CLASS_VERSION: u16 = 2` for AnywayDevice. `CLASS_VERSION` stays 1; its
+  comment says that it is also AnywayEngine's first version. Version 1's members do not change.
+  `NUMBERS.md`, `numbers.json` and the `PROVISIONAL` entries that say "AnywayDevice stays at
+  version 1" change with it.
+- `wire.rs`: `ConformanceEntry` and `AnywayConformance`.
+- `model.rs`: `ConformanceFacts` (the same six fields) and `Notice::Conformance`. `Refused` gains
+  `Conformance`, answered **ParameterError**; the text is in `Refusal`.
+- `host.rs`: `fn conformance(&self) -> Option<ConformanceFacts> { None }`. With `None`, both
+  methods answer NotImplemented and the property is never raised: a device that has no setting must
+  not read as `anyway`.
+- `change.rs`: `Change::SetConformance(String)`, Administer.
+- `device.rs`: both methods, `method_need`, `Shown::conformance`, `tell`. A refused SetConformance
+  still raises the property, since `Refusal` changed: `change()` returns early on an error today,
+  so this method reads the facts after an error too.
+- `testing.rs`: `VirtualHost` keeps a setting, so that Route's page and the client can be tested.
+
+The face checks what is the wire's and no more: Pinned gives **Locked**; more than **4096 bytes**
+gives **ParameterOutOfRange** (a spec that names every row is under 2 KiB; `MAX_TEXT_LEN`, 255, is
+too short); a control character gives **ParameterError**. The host parses and resolves, since only
+it knows its flags. The face does not echo the text it refused into the history.
+
+### 13.3 Piece 2: the libraries take a resolution
+
+A feature `conformance` on `anyway-control-device`, `anyway-control-face` and
+`anyway-control-net`, with `anyway-conformance` as an optional dependency, so that a small device
+that has no setting gains nothing.
+
+| Row | Where | On | Off |
+|---|---|---|---|
+| `aes70.lock-managers` | `FaceOptions::from(&Resolved)` | `lock_everything = false` | `true` |
+| `aes70.lock-silence-off` | `Limits::with_conformance(self, &Resolved)` | unchanged | `None` becomes `Some(300_000)` |
+| `aes70.roles-not-unique` | the same | unchanged | `unique_roles = true` |
+| `aes70.lightweight-off` | `ServerBuilder::conformance(&Resolved)` | unchanged | `lightweight(false)` is refused by `start` |
+| `aes70.private-listener` | the same | unchanged | a `WebOptions::private()` listener is refused by `start`, unless the row is residual for the product |
+
+- `with_conformance` changes a `Limits` the caller has set, not a new one: `Limits::from(&Resolved)`
+  in 3.1 would lose the caller's session limits.
+- The last three are options (O): they are on because someone set them. The caller therefore says
+  so in the flags it resolves with, or strict cannot refuse them. `ServerBuilder` checks what it was
+  given against the resolution as well, so that a caller who forgot is told, not trusted.
+- A refusal by `start` is an error with the crate's words, as 82's is for no listener.
+- A server with no resolution given behaves as it does today.
+
+### 13.4 Piece 3: the client reads versions (`aes70.client-version`, C7)
+
+- When a session opens, read `OcaDeviceManager.GetOcaVersion` once, and keep each object's
+  `ClassIdentification` (class ID and version) from the block's members, which the mirror already
+  reads.
+- A method that a class gained in a later version than the object has is not called: the call
+  answers a **new** `Error::NotInVersion { class, has, needs }` without going to the wire. The
+  generated tables need the version each member came with; whether the model's files give it has to
+  be read first (UNVERIFIED).
+- A device that answers GetOcaVersion with an error, or with a number not known, is used as today,
+  and `Session::oca_version()` says so.
+- For Anyway classes: AnywayDevice below version 2 has no conformance, and the client returns
+  "not known". Retire the row for Control then, and for the phone when it takes that release.
+
+### 13.5 Tests
+
+Each written to fail first.
+
+- The version 1 members' bytes are the same as before (`numbers.rs`, `face.rs`).
+- `None` from the host: NotImplemented, and nothing raised.
+- A change taken: the answer, then one PropertyChanged with every field of the new state. A change
+  refused: ParameterError, and one PropertyChanged in which only `Refusal` differs. Pinned: Locked.
+- 4,096 bytes are passed to the host; 4,097 are not. A control character is not.
+- A read-only session and an operator are refused (`method_need`).
+- `with_conformance` keeps every limit it does not own; strict refuses `lightweight(false)` and a
+  private listener in `start`; without a resolution nothing changes.
+- The mirror and the JSON form carry the property (`all_classes.rs`, `mirror_members.rs`).
+- C7: a scripted device of a lower class version is never sent the later method.
+
+### 13.6 In what pieces
+
+1. After 82 and 86: 13.2, with `NUMBERS.md`. Route's piece 4 waits for the release with it.
+2. 13.3.
+3. 13.4. It does not depend on the others.
+4. `conformance/` facts for AES70 (section 11), made from the audit's rows. The hand-written
+   statement draft is out of date and is not the source.
+
+All of it is additive but for `ServerBuilder::start`'s new refusals, which happen only with a
+resolution given.
