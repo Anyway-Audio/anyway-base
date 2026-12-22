@@ -58,7 +58,9 @@ cargo run --features statement -- statement \
   no reason or where the form takes none, a level that is not the form's.
 - Evidence has to be there to look at: `test:` is a `#[test]` that is not
   ignored; `ci-test:NAME in STEP` an ignored one that a plain `cargo
-  test` in the step runs, with no condition on it that could leave it out;
+  test` in the step runs, with no condition on it that could leave it out
+  (one is known on a job: not for a draft pull request, and the statement
+  then says so);
   `base:CRATE NAME` a test of a crate of this repository; `hardware:` the
   heading of a record in the product's documents. `doc:` shows only a
   statement that asks for a document, and `code:` shows nothing. That a

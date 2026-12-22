@@ -214,6 +214,86 @@ fn evidence_that_is_gone_fails_the_check() {
     }
 }
 
+/// The one condition a job may have and its steps still count: "not for
+/// a draft pull request, nor for one of dependabot's", word for word.
+const READY: &str = "${{ github.event_name != 'pull_request' || \
+                     (!github.event.pull_request.draft && \
+                     github.event.pull_request.user.login != 'dependabot[bot]') }}";
+
+#[test]
+fn a_job_for_ready_pull_requests_counts_and_the_statement_says_so() {
+    let s = Scratch::new("ready");
+    s.edit(
+        "facts/st2059-2.toml",
+        "test:the_example_test",
+        "ci-test:slow_one in The step",
+    );
+    let says = "- **When the evidence runs:** 1 of the CI steps named here is in a job that \
+                runs for a pull request only once it is ready to merge";
+    s.workflow("", RUNS);
+    let plain = s.job().files().unwrap();
+    assert!(!plain["st2059-2.md"].contains("When the evidence runs"));
+    s.workflow(&format!("    if: {READY}\n"), RUNS);
+    let ready = s.job().files().unwrap();
+    assert!(
+        ready["st2059-2.md"].contains(says),
+        "{}",
+        ready["st2059-2.md"]
+    );
+    // A step that is no Rust test: the same.
+    s.edit(
+        "facts/st2059-2.toml",
+        "ci-test:slow_one in The step",
+        "ci:The step",
+    );
+    assert!(s.job().files().unwrap()["st2059-2.md"].contains(says));
+}
+
+/// Any other condition on a job goes on failing, however like it.
+#[test]
+fn no_other_job_condition_counts() {
+    let s = Scratch::new("not-ready");
+    s.edit(
+        "facts/st2059-2.toml",
+        "test:the_example_test",
+        "ci-test:slow_one in The step",
+    );
+    let login = "github.event.pull_request.user.login != 'dependabot[bot]'";
+    let draft = "!github.event.pull_request.draft";
+    for other in [
+        format!("${{{{ github.event_name != 'pull_request' || {draft} }}}}"),
+        format!("${{{{ github.event_name != 'pull_request' || ({draft} || {login}) }}}}"),
+        format!("${{{{ github.event_name == 'pull_request' && {draft} && {login} }}}}"),
+        format!(
+            "${{{{ github.event_name == 'workflow_dispatch' || (github.event_name == \
+             'pull_request' && {draft} && {login}) }}}}"
+        ),
+        format!("${{{{ github.event_name != 'pull_request' || ({draft} && {login}) && false }}}}"),
+        READY.replace("!github", "github"),
+        READY.replace("${{ ", "${{").replace(" }}", "}}"),
+        READY
+            .trim_start_matches("${{ ")
+            .trim_end_matches(" }}")
+            .to_owned(),
+        format!("\"{READY}\""),
+        format!("{READY} && false"),
+        READY.to_uppercase(),
+    ] {
+        s.workflow(&format!("    if: {other}\n"), RUNS);
+        let why = s.job().files().expect_err(&other);
+        assert!(why.contains("is in a job that has the condition"), "{why}");
+    }
+    // On a step it is not known either: a step has its job's condition.
+    s.workflow("", &format!("if: {READY}\n{RUNS}"));
+    assert!(s.job().files().is_err());
+    // And it does not make up for another reason to refuse.
+    s.workflow(
+        &format!("    if: {READY}\n    continue-on-error: true\n"),
+        RUNS,
+    );
+    assert!(s.job().files().is_err());
+}
+
 /// The review of #9: a step that names a test does not have to run it.
 #[test]
 fn a_ci_step_counts_only_where_it_runs_the_test() {

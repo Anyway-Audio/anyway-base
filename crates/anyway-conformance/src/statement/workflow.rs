@@ -9,7 +9,8 @@
 //! know: none of them counts as running anything. So a mistake here asks
 //! for plainer CI, never lets a test pass for run that was not.
 //!
-//! It does not look at when the workflow itself runs (`on:`).
+//! It does not look at when the workflow itself runs (`on:`). Of a job's
+//! own conditions it knows one, [`READY`], and the statement says so.
 
 use std::borrow::ToOwned;
 use std::format;
@@ -25,6 +26,8 @@ pub(super) struct Step {
     pub name: String,
     /// Why it does not count, whatever it runs.
     pub refused: Option<String>,
+    /// Its job runs for a pull request only once that is ready: [`READY`].
+    pub when_ready: bool,
     /// Its shell commands, one a line, continued lines joined.
     run: Vec<String>,
 }
@@ -32,6 +35,14 @@ pub(super) struct Step {
 /// The one condition a step may have: "also after an earlier step
 /// failed".
 const NOT_CANCELLED: &str = "${{ !cancelled() }}";
+
+/// The one condition a job may have besides: "not for a draft pull
+/// request, nor for one of dependabot's". Word for word, as nothing here
+/// reads expressions; any other condition is refused. Outside pull
+/// requests such a job runs whenever its workflow does.
+const READY: &str = "${{ github.event_name != 'pull_request' || \
+                     (!github.event.pull_request.draft && \
+                     github.event.pull_request.user.login != 'dependabot[bot]') }}";
 
 /// `key: value`, the key without its quotes.
 fn pair(line: &str) -> Option<(&str, &str)> {
@@ -78,10 +89,12 @@ pub(super) fn steps_in(text: &str, into: &mut Vec<Step>) {
             continue;
         };
         let mut refused = None;
+        let mut when_ready = false;
         let mut steps: &[&str] = &[];
         for block in blocks(&job[1..], key_at) {
             match pair(block[0].trim()) {
                 Some(("steps", "")) => steps = &block[1..],
+                Some(("if", READY)) => when_ready = true,
                 Some((key, value)) => {
                     if let Some(why) = condition(key, value) {
                         refused = Some(format!("is in a job that {why}"));
@@ -96,6 +109,7 @@ pub(super) fn steps_in(text: &str, into: &mut Vec<Step>) {
         for item in blocks(steps, item_at) {
             if let Some(mut step) = step(item) {
                 step.refused = refused.clone().or(step.refused);
+                step.when_ready = when_ready;
                 into.push(step);
             }
         }
@@ -121,6 +135,7 @@ fn step(item: &[&str]) -> Option<Step> {
     let mut out = Step {
         name: String::new(),
         refused: None,
+        when_ready: false,
         run: Vec::new(),
     };
     let padded = format!("{}{}", " ".repeat(keys_at), first.trim_start());
