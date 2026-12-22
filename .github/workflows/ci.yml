@@ -95,7 +95,11 @@ jobs:
 
   macos:
     name: macOS
-    runs-on: macos-latest
+    # WarpBuild's machine: GitHub's free plan runs five Mac jobs at once for
+    # the whole organization. Tests only: nothing here holds a secret, and
+    # releases and publishing stay on GitHub's own machines.
+    runs-on: warp-macos-26-arm64-6x
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
