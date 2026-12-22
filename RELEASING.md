@@ -112,7 +112,8 @@ A crate must say `stability` in its manifest before it can be released
 On GitHub, in this repository:
 
 - An environment named `release`: required reviewer the owner;
-  deployment branches and tags limited to tags matching `v*`.
+  deployment branches limited to `main` (the workflow is started on main
+  and checks out the tag it is given).
 - Rulesets (copied from Anyway Stream's): main takes changes only by pull
   request with the required checks green and no bypass; tags matching
   `v*` and `cla-v*` cannot be moved or deleted.
@@ -132,6 +133,6 @@ crate.
 
 ## Who can publish
 
-Only the "Publish" workflow, from a `v*` tag, after the owner's approval
+Only the "Publish" workflow, started on main with a `v*` tag, after the owner's approval
 of the `release` environment. No crates.io token is kept on any machine
 or in any secret.
