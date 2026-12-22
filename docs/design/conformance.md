@@ -51,7 +51,7 @@ A conformance setting is one short text, the **spec**. The same text works every
 flag, `clock.toml`, Route's patch file, the page, and an AES70 property.
 
 ```
-spec      = global ("," override)*
+spec      = [global ","] override ("," override)* | global
 global    = "anyway" | "strict"
 override  = standard "=" level          ; aes67=strict
           | departure "=" ("on" | "off") ; ptp.serve-hold=on
@@ -65,7 +65,7 @@ Examples:
 | `anyway` | Today's behaviour. Every departure on by default, each one declared. This is the default. |
 | `strict` | Every default is the standard's. Every departing flag is refused. |
 | `strict,ptp.serve-hold=on` | Strict, with one named departure allowed. |
-| `anyway,aes67=strict` | Today's behaviour, except that AES67 and everything it profiles is strict. |
+| `aes67=strict` | Today's behaviour, except that AES67 and everything it profiles is strict. Short for `anyway,aes67=strict`, and printed so: overrides alone are over the default. |
 | `strict,st2059-2=anyway` | Strict, except ST 2059-2. |
 
 **Where it lives (one-base rule).** There is one new crate, `anyway-conformance`, in the Stream
@@ -764,7 +764,7 @@ What landed in Anyway Stream, and where it differs from the plan above.
   (3.4) is said at start when a setting is given.
 - What strict asks of Stream: `Election::STANDARD` in `PtpConfig` (the
   three election rows, each its own switch); `PtpProfile::Aes67Defaults`
-  for the four Annex A rows, which must be all on or all off in this
+  for the three AES67 Annex A rows, which must be all on or all off in this
   version (a mix is refused, not run half-way); `send` says TSMODE and
   TSDELAY, except with `--card`, whose delay is not known, where the row
   stays on and a line says so; `receive --sync-failure` defaults to
@@ -848,7 +848,7 @@ section and sections 3 to 7 differ, this one is later and says why.
 |---|---|
 | Base | A release with `anyway-conformance` in it (0.1.0-beta.8 does not have it) |
 | Stream | A release with pull request 160 |
-| Stream | **New** `PtpConfig::set_conformance(&Resolved) -> Result<(), MixedAnnexA>`: the mapping from the resolution to `profile` (`Aes67Defaults` when the four Annex A rows are off) and `election`, with the refusal of a mix. It is in the command today (`tools/anyway-cli/src/conformance.rs`, `choose`), where Route cannot use it. The command then calls it too, so the rule is written once |
+| Stream | **New** `PtpConfig::set_conformance(&Resolved) -> Result<(), MixedAnnexA>`: the mapping from the resolution to `profile` (`Aes67Defaults` when the three AES67 Annex A rows are off; `ptp.foreign-window-floor` by itself) and `election`, with the refusal of a mix. It is in the command today (`tools/anyway-cli/src/conformance.rs`, `choose`), where Route cannot use it. The command then calls it too, so the rule is written once |
 | Control | A release with section 13's AnywayDevice members |
 | Route | Pull request 131 merged |
 
@@ -1000,7 +1000,7 @@ refusal: strict is never dropped to make the engine start.
 
 | Row, when off | What changes |
 |---|---|
-| the four Annex A rows, the three election rows | `Runner::start_ptp` calls `config.set_conformance(&resolved)` after `ptp_config` |
+| the three AES67 Annex A rows, `ptp.foreign-window-floor`, the three election rows | `Runner::start_ptp` calls `config.set_conformance(&resolved)` after `ptp_config` |
 | `aes67.priority1` | An automatic clock is at **128**, not 250, in every place that says 250: `ENGINE_PRIORITY1` in `take_roles`, in `control/host.rs` (GetClock, SetClockSettings) and in `ClockPin::from_priority1`'s second argument. Make it `Core::automatic_priority1()`. Otherwise `take_roles` puts 250 back on a strict clock |
 | `aes67.sync-fallback` | Four places, below |
 | `aes67.late-burst` | `send_runner.rs` passes it to Stream on the `SendConfig` |

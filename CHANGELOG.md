@@ -12,6 +12,19 @@ repository and are in
 
 ## Unreleased
 
+- `anyway-conformance`: overrides may stand alone, over the built-in
+  default: `aes67=strict` is `anyway,aes67=strict` (and is printed so).
+  It was refused, though the statements print it. A global after an
+  override has a reason of its own, `ParseErrorKind::GlobalNotFirst`.
+- `anyway-conformance`, feature `statement`: the check fails when a
+  statement or the page prints a setting that the parser or the resolver
+  refuses, in the product's own notes too. `statement::printed_settings`
+  gives the settings a text prints, for a product to try with its own
+  command.
+- `anyway-conformance`: `ptp.foreign-window-floor` switches by itself; it
+  no longer goes with `aes67.announce-interval` and
+  `aes67.announce-timeout`, which go with `aes67.priority1`.
+
 ## 0.1.0-beta.10
 
 Eight crates. Two are new: `anyway-http` and `anyway-trust`.

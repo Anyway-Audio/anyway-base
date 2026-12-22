@@ -450,7 +450,7 @@ pub const DEPARTURES: &[Departure] = &[
         "logAnnounceInterval 1",
         "A faster change-over when a master goes",
         Some(
-            "--conformance (with aes67.announce-timeout and ptp.foreign-window-floor); Clock: timing = \"aes67\"",
+            "--conformance (with aes67.priority1 and aes67.announce-timeout); Clock: timing = \"aes67\"",
         ),
     ),
     d(
@@ -473,7 +473,7 @@ pub const DEPARTURES: &[Departure] = &[
         "announceReceiptTimeout 4, with a 6 s floor",
         "announceReceiptTimeout 3",
         "No false loss on lossy links",
-        Some("--conformance (with aes67.announce-interval and ptp.foreign-window-floor)"),
+        Some("--conformance (with aes67.priority1 and aes67.announce-interval)"),
     ),
     d(
         "ptp.foreign-window-floor",
@@ -484,7 +484,7 @@ pub const DEPARTURES: &[Departure] = &[
         "a 4 s floor on the foreign-master window",
         "four announce intervals",
         "Slow masters qualify the same way as fast ones",
-        Some("--conformance (with aes67.announce-interval and aes67.announce-timeout)"),
+        Some("--conformance"),
     ),
     d(
         "ptp.follow-then-take-over",

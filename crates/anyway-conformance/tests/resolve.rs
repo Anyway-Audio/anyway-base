@@ -457,6 +457,31 @@ fn the_built_in_default_cannot_be_replaced() {
     assert_eq!(s, Setting::new());
 }
 
+/// Every standard with a strict mode can be made strict by itself, on
+/// every product, but where the product always runs without PTP: that is
+/// refused, and the setting the message gives is then taken.
+#[test]
+fn every_standard_can_be_strict_by_itself() {
+    use anyway_conformance::Standard;
+    for product in Product::ALL {
+        for s in Standard::ALL.into_iter().filter(|s| s.strict_offered()) {
+            let text = format!("{}=strict", s.key());
+            match resolve(&setting(&text), product, DepartureSet::EMPTY) {
+                Ok(r) => assert_eq!(r.level(s), Level::Strict, "{product} {text}"),
+                Err(why) => {
+                    assert_eq!(product, Product::Phone, "{product} {text}: {why}");
+                    let said = why.to_string();
+                    let (_, fix) = said.split_once("To allow it: --conformance ").unwrap();
+                    assert!(
+                        resolve(&setting(fix), product, DepartureSet::EMPTY).is_ok(),
+                        "{said}"
+                    );
+                }
+            }
+        }
+    }
+}
+
 /// The burst after a late wake (AES67-2023 7.5): on by default where a
 /// product sends, off under strict, and its own switch.
 #[test]

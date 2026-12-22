@@ -55,6 +55,33 @@ fn spaces_around_items_are_allowed() {
     assert_eq!(spec.to_string(), "strict,ptp.serve-hold=on");
 }
 
+/// An override may stand alone: it is over the built-in default, as if
+/// `anyway` came first, and is printed so.
+#[test]
+fn an_override_alone_is_over_the_default() {
+    for alone in [
+        "aes67=strict",
+        "ptp=strict",
+        " st2110-10=strict , ptp.serve-hold=on ",
+        "ptp.serve-hold=off",
+    ] {
+        let short = Spec::parse(alone).unwrap();
+        let long = format!("anyway,{alone}");
+        assert_eq!(short, Spec::parse(&long).unwrap(), "{alone}");
+        assert_eq!(short.global(), Some(Level::Anyway), "{alone}");
+        assert_eq!(Spec::parse(&short.to_string()), Ok(short), "{alone}");
+    }
+    assert_eq!(
+        Spec::parse("aes67=strict").unwrap().to_string(),
+        "anyway,aes67=strict"
+    );
+    // An old flag's expansion still has no global.
+    assert_eq!(
+        Spec::parse_overrides("aes67=strict").unwrap().global(),
+        None
+    );
+}
+
 fn kind(text: &str) -> ParseErrorKind {
     Spec::parse(text).unwrap_err().kind
 }
@@ -62,7 +89,10 @@ fn kind(text: &str) -> ParseErrorKind {
 #[test]
 fn refusals() {
     assert_eq!(kind(""), ParseErrorKind::Empty);
-    assert_eq!(kind("aes67=strict"), ParseErrorKind::NoGlobal);
+    assert_eq!(kind("aes67"), ParseErrorKind::NoGlobal);
+    assert_eq!(kind("aes67=strict,strict"), ParseErrorKind::GlobalNotFirst);
+    assert_eq!(kind("aes68=strict"), ParseErrorKind::UnknownStandard);
+    assert_eq!(kind("ptp-2008=strict"), ParseErrorKind::StrictNotOffered);
     assert_eq!(kind("strict,anyway"), ParseErrorKind::GlobalTwice);
     assert_eq!(kind("strict,,aes67=strict"), ParseErrorKind::EmptyItem);
     assert_eq!(kind("strict,aes67"), ParseErrorKind::NoValue);

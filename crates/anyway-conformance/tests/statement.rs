@@ -9,7 +9,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyway_conformance::statement::forms::{NotApplicable, form};
-use anyway_conformance::statement::{Claim, Facts, Job, Level, Mode, registry_only};
+use anyway_conformance::statement::{
+    Claim, Facts, Job, Level, Mode, printed_settings, registry_only,
+};
 use anyway_conformance::{DEPARTURES, Product, Standard};
 
 fn here(path: &str) -> PathBuf {
@@ -333,6 +335,46 @@ fn no_facts_no_claim() {
     assert!(problems[0].contains("nothing to claim"), "{problems:?}");
     let claim = Claim::of(&facts, Product::Control, Mode::Delivered);
     assert!(!matches!(claim, Claim::Conforms { .. }));
+}
+
+/// A setting that a statement prints is one that works: in the claim, and
+/// in the product's own notes, where a person wrote it.
+#[test]
+fn a_setting_printed_is_one_that_is_taken() {
+    let s = Scratch::new("printed");
+    let files = s.job().files().unwrap();
+    let printed = printed_settings(&files["st2059-2.md"], "--conformance");
+    assert_eq!(printed, ["st2059-2=strict"]);
+    for (wrong, why) in [
+        (
+            "--conformance strict,st2059=strict",
+            "did you mean st2059-2?",
+        ),
+        ("--conformance st2059-2", "the setting starts with"),
+        (
+            "anyway --conformance ptp-2008=strict ptp",
+            "no strict mode yet",
+        ),
+    ] {
+        let s = Scratch::new("printed-wrong");
+        s.edit(
+            "facts/st2059-2.toml",
+            "Marks its packets",
+            &format!("`{wrong}` marks"),
+        );
+        let e = s.job().files().unwrap_err();
+        assert!(e.contains("st2059-2.md: prints") && e.contains(why), "{e}");
+    }
+}
+
+#[test]
+fn printed_settings_are_read_from_code_spans() {
+    let text = "Give `--conformance strict` or `anyway --conformance aes67=strict send`.\n\
+                `--conformance <SPEC>` and --conformance (with others) are none. `--conformance`\n";
+    assert_eq!(
+        printed_settings(text, "--conformance"),
+        ["strict", "aes67=strict"]
+    );
 }
 
 /// A product that does not read the setting says nothing about strict.
