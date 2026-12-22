@@ -12,7 +12,9 @@ repository and are in
 
 ## Unreleased
 
-To be released as `0.1.0-beta.8`, the first release from this repository.
+## 0.1.0-beta.8
+
+The first release from this repository.
 
 - The three crates are released from this repository
   (https://github.com/Anyway-Audio/anyway-base), with one version for all
