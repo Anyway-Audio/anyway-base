@@ -15,6 +15,8 @@
 //! * [`linux`] (Linux only): `CLOCK_REALTIME` steered through
 //!   `clock_adjtime`, taken over from the kernel's own discipline, and a
 //!   leap second armed in the kernel.
+//! * [`steerers`] (Linux only): whether another program already steers
+//!   the clock.
 //! * The oscillator models the Kalman servo is given ([`Oscillator`]) and
 //!   [`make_servo`].
 //!
@@ -39,6 +41,8 @@ pub mod utc_offset;
 
 #[cfg(all(feature = "std", target_os = "linux"))]
 pub mod linux;
+#[cfg(all(feature = "std", target_os = "linux"))]
+pub mod steerers;
 
 #[cfg(feature = "std")]
 pub use discipline::*;

@@ -108,6 +108,15 @@ repository and are in
   `make_servo` and `SysConfig::servo` take the adaptive servo by name; a
   kind added later without its own arm there panics, and is not
   replaced by another.
+  Its `steerers` module, from Anyway Stream's `phc_tools::linux`, finds
+  another program that already steers the clock. Since Anyway Stream's:
+  it says so when it runs in a container, which sees its own processes
+  only, and when a process cannot be read; an unreadable `/proc` is an
+  error (`steerers()`, which hid it, is gone, and `look_for_steerers`
+  returns a `Look`); it knows `anyway-ntpd`, ntpd-rs, `busybox ntpd` and
+  `ptp4l --time_stamping software`; it reads options as getopt does
+  (`chronyd -uproxy` is not `-x`); `phc2sys -c eth1` and an ended
+  program not yet reaped are no steerers of the system clock.
 
 ### `anyway-link-core` (new)
 
