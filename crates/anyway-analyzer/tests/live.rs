@@ -271,13 +271,24 @@ fn a_stream_that_stops_fails_every_window_after() {
     assert_ne!(before.totals.worst, Level::Fail);
     assert_eq!(before.legs[0].verdict.level, Level::Pass);
     // No packet from 3 s on; the measuring thread goes on polling.
-    drive(&mut live, &writer, 3000, 11_000, |_| vec![]);
+    drive(&mut live, &writer, 3000, 5000, |_| vec![]);
+    let closed = live.report().last_closed.unwrap();
+    assert_eq!((closed.number, closed.worst), (2, Level::Fail));
+    assert_eq!(closed.packets, vec![950]);
+    assert!(
+        closed
+            .why
+            .contains("no packet came on leg 1 for the last 1.1 s"),
+        "{}",
+        closed.why
+    );
+    drive(&mut live, &writer, 5000, 11_000, |_| vec![]);
     let report = live.report();
     // Windows ended at 2.05, 4.05, 6.05, 8.05 and 10.05 s.
     assert_eq!(report.totals.windows, 5, "{:?}", report.totals);
-    // The window to 4.05 s had packets and then none: it and those
-    // after had no packet at their end, and the last three none at all.
-    assert_eq!(report.totals.windows_failed, 3, "{:?}", report.totals);
+    // The window to 4.05 s had packets and then none for its last
+    // 1.05 s: it fails for that, and the three after had none at all.
+    assert_eq!(report.totals.windows_failed, 4, "{:?}", report.totals);
     assert_eq!(report.totals.worst, Level::Fail);
     let closed = report.last_closed.as_ref().unwrap();
     assert_eq!(

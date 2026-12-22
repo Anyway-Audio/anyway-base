@@ -353,7 +353,8 @@ no capture and no privilege.
   hour or forward. A window ends at the first poll at or after its
   time.
 - Nothing that was not seen passes. A window in which a leg had no
-  packet fails, and says which leg. Each leg has a verdict of its own,
+  packet, or none for more than 1 s before its end, fails, and says
+  which leg. Each leg has a verdict of its own,
   `live_arrival`: a failure once no packet has come for 1 s (a bound of
   this tool's own, and marked so), whether the leg never came or died;
   it is of the moment of the last poll, so a stream that stops is seen

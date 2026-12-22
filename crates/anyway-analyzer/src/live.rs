@@ -317,7 +317,8 @@ pub struct LiveTotals {
     /// Whole windows judged.
     pub windows: u64,
     /// Of those, the ones that failed: a verdict failed, or a leg had
-    /// no packet in it.
+    /// no packet in it or none for more than [`SILENCE_NS`] before its
+    /// end.
     pub windows_failed: u64,
     /// Of those, the ones whose worst verdict was a warning.
     pub windows_warned: u64,
@@ -373,7 +374,8 @@ pub struct WindowSummary {
     /// Whether it was judged. A window the tap dropped records in is
     /// not: its `worst` is [`Level::NotMeasured`], which is not a pass.
     pub judged: bool,
-    /// Its worst verdict; a failure when a leg had no packet in it.
+    /// Its worst verdict; a failure when a leg had no packet in it, or
+    /// none for more than [`SILENCE_NS`] before its end.
     pub worst: Level,
     /// Each leg's packets in it.
     pub packets: Vec<u64>,
@@ -472,6 +474,8 @@ struct Closing {
     analyzer: Analyzer,
     discard: bool,
     packets: Vec<u64>,
+    /// How long each leg had been silent when the window ended.
+    silent_ns: Vec<i64>,
     /// When it is judged, on the caller's clock.
     until_ns: i64,
 }
@@ -648,12 +652,22 @@ impl LiveAnalyzer {
                 }
             }
         }
+        // A leg nothing came on, or one that fell silent before the
+        // window's end: nothing after its last packet was measured.
         let silent: Vec<String> = closing
             .packets
             .iter()
+            .zip(&closing.silent_ns)
             .enumerate()
-            .filter(|(_, packets)| **packets == 0)
-            .map(|(leg, _)| (leg + 1).to_string())
+            .filter_map(|(leg, (packets, silent_ns))| match *packets {
+                0 => Some(format!("no packet came on leg {} in it", leg + 1)),
+                _ if *silent_ns > SILENCE_NS => Some(format!(
+                    "no packet came on leg {} for the last {:.1} s of it",
+                    leg + 1,
+                    *silent_ns as f64 / 1e9
+                )),
+                _ => None,
+            })
             .collect();
         if !silent.is_empty() {
             report.worst = Level::Fail;
@@ -682,10 +696,7 @@ impl LiveAnalyzer {
             lost: sums.lost,
             why: match silent.is_empty() {
                 true => String::new(),
-                false => format!(
-                    "Failed: no packet came on leg {} in it.",
-                    silent.join(" and ")
-                ),
+                false => format!("Failed: {}.", silent.join("; ")),
             },
         });
         self.last = Some(report);
@@ -782,6 +793,11 @@ impl LiveAnalyzer {
                 analyzer: core::mem::replace(&mut self.current, next),
                 discard: core::mem::take(&mut self.discard),
                 packets: core::mem::replace(&mut self.leg_window, vec![0; self.legs.len()]),
+                silent_ns: self
+                    .leg_heard_ns
+                    .iter()
+                    .map(|heard| heard.map_or(i64::MAX, |heard| now_ns.saturating_sub(heard)))
+                    .collect(),
                 until_ns: now_ns.saturating_add(grace),
             });
             self.window_end_ns = match self.window_end_ns.saturating_add(self.options.window_ns) {
