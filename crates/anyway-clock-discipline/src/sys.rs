@@ -870,7 +870,9 @@ mod tests {
         sync.restart();
         assert_eq!(sync.interval_s(), 1024.0);
         let n = SysConfig::ntp(256.0);
-        assert_eq!(n.holdover_after_s, 768.0);
+        // From the first missed poll: past the second, before the third is
+        // a poll old (`holdover_comes_at_the_third_missed_poll...`).
+        assert_eq!(n.holdover_after_s, 384.0);
         assert_eq!(n.timescale, Timescale::Utc);
         assert_eq!(n.source, StampSource::Software);
         assert_eq!(n.steps.step_threshold_ns, 0.0);
