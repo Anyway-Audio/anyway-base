@@ -41,13 +41,13 @@ fuzz_target!(|data: &[u8]| {
         let again = Sdp::parse(&written).expect("a written description parses");
         let again = again.streams();
         if stream.name.is_empty() || stream.name.contains(['\0', '\r']) {
-            assert_eq!(again.len(), 1, "written:\n{written}");
+            assert_eq!(again.len(), 1);
             assert_eq!(again[0].to_sdp(), written);
             let mut named = stream;
             named.name.clone_from(&again[0].name);
-            assert_eq!(again, vec![named], "written:\n{written}");
+            assert_eq!(again, vec![named]);
         } else {
-            assert_eq!(again, vec![stream], "written:\n{written}");
+            assert_eq!(again, vec![stream]);
         }
     }
 });
