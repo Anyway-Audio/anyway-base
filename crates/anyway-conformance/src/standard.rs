@@ -42,6 +42,7 @@ impl fmt::Display for Level {
 
 /// A standard, by its override key (design 1.2).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[non_exhaustive]
 pub enum Standard {
     /// IEEE 1588-2019 with its amendments; default profiles I.3 and I.4.
     Ptp,

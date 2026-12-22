@@ -156,6 +156,7 @@ impl Oscillator {
 
 /// Packet delay variation added to the base delay, ns.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
 pub enum Pdv {
     /// None.
     None,
@@ -277,6 +278,7 @@ impl StampNoise {
 
 /// Where the samples come from.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
 pub enum Mode {
     /// PTP over the network (Sync, Follow_Up, Delay_Req, Delay_Resp).
     Ptp {
@@ -308,6 +310,7 @@ pub enum Mode {
 
 /// Something that happens during a run.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
 pub enum Event {
     /// The path delay changes by `delta_ns` both ways (a new route).
     DelayStep {

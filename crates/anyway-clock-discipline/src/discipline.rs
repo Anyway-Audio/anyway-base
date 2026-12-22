@@ -239,21 +239,23 @@ pub fn make_servo_tuned(
             source,
             current_freq_ppb,
         )),
+        // `ServoKind` is non-exhaustive: a later anyway-ptp-servo may add
+        // a servo. Another servo in its place would steer a clock in a
+        // way nobody asked for.
+        other => unreachable!("a servo this crate does not know: {other:?}"),
     }
 }
 
 /// The Kalman servo's configuration for `oscillator`.
 fn kalman_config(steps: StepPolicy, oscillator: Oscillator, tuning: Tuning) -> KalmanConfig {
-    let d = KalmanConfig::default();
     KalmanConfig {
         steps,
         wfm_adev_1s: oscillator.wfm_adev_1s,
         rwfm_adev_1s: oscillator.rwfm_adev_1s,
-        steer_intervals: match tuning {
-            Tuning::Ptp => d.steer_intervals,
-            Tuning::Ntp => 2.0,
-        },
-        ..d
+        ..match tuning {
+            Tuning::Ptp => KalmanConfig::default(),
+            Tuning::Ntp => KalmanConfig::ntp(),
+        }
     }
 }
 

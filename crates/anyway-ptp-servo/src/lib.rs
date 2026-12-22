@@ -73,6 +73,7 @@ pub use pi::{PiConfig, PiServo};
 /// gains and noise from it, and a caller must never mix a hardware receive
 /// stamp with a software transmit stamp in one sample.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum StampSource {
     /// Stamped by the network interface's PTP hardware clock.
     Hardware,
@@ -148,6 +149,7 @@ impl Exchange {
 
 /// The state a servo reports, as linuxptp's servos do.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ServoState {
     /// Still collecting; the clock should not be touched beyond the
     /// frequency given (which is the one already set).
@@ -188,6 +190,7 @@ pub struct Estimate {
 
 /// Which servo it is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ServoKind {
     /// [`PiServo`].
     Pi,
@@ -241,6 +244,14 @@ pub trait Servo {
     /// sample and whenever the leader's logSyncInterval changes (as
     /// linuxptp's `servo_sync_interval`).
     fn set_interval(&mut self, interval_s: f64);
+    /// How noisy the samples are, one standard deviation in ns, when the
+    /// caller has measured it (an NTP client's burst). It is where
+    /// to start from at the first sample, and at the first after a
+    /// [`Servo::reset`]; between them it changes nothing. By default
+    /// nothing: a servo with no model of it.
+    fn set_measurement_std(&mut self, std_ns: f64) {
+        let _ = std_ns;
+    }
     /// Forgets everything learnt except the frequency now set (a new
     /// leader, a link that came back).
     fn reset(&mut self);
