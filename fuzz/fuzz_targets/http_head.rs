@@ -45,9 +45,10 @@ fuzz_target!(|data: &[u8]| {
     // What the guard lets in under the default policy (no page listed):
     // nothing from a page that could change state or open a WebSocket.
     if let Ok(request) = admit(request, &Policy::default(), None) {
-        let writes = !matches!(request.method.as_str(), "GET" | "HEAD" | "OPTIONS");
-        if request.origin.is_some() {
-            assert!(!writes && request.websocket_key.is_none());
+        let writes = !matches!(request.method(), "GET" | "HEAD" | "OPTIONS");
+        if request.origin().is_some() {
+            assert!(!writes && request.websocket_key().is_none());
+            assert!(request.read_only());
         }
     }
 });

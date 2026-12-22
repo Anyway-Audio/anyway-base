@@ -15,12 +15,12 @@ impl Service for Counting {
     fn answer(&self, request: &Request, _: SocketAddr) -> Response {
         self.asked.fetch_add(1, Ordering::Relaxed);
         let mut r = Response::new(200);
-        r.body = format!("{} {}", request.method, request.target).into_bytes();
+        r.body = format!("{} {}", request.method(), request.target()).into_bytes();
         r
     }
 
     fn upgrade(&self, request: &Request, _: SocketAddr) -> Option<Upgrade> {
-        if request.target != "/ws" {
+        if request.target() != "/ws" {
             return None;
         }
         self.upgraded.fetch_add(1, Ordering::Relaxed);
@@ -211,6 +211,23 @@ async fn no_pages_refuses_a_read_with_an_origin() {
     assert_eq!(status(&ask(at, with).await), "403");
     let without = "GET /metrics HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n";
     assert_eq!(status(&ask(at, without).await), "200");
+    assert_eq!(service.asked.load(Ordering::Relaxed), 1);
+    task.abort();
+}
+
+/// A listener on every address (not loopback, so the LAN's rule) is
+/// reached on 127.0.0.1 too: that connection gets the narrow rule.
+#[tokio::test]
+async fn a_wildcard_listener_is_narrow_for_a_connection_on_loopback() {
+    let listener = TcpListener::bind("0.0.0.0:0").await.unwrap();
+    let at = SocketAddr::from(([127, 0, 0, 1], listener.local_addr().unwrap().port()));
+    let service = Arc::new(Counting::default());
+    let task = tokio::spawn(serve(listener, ApiOptions::default(), service.clone()));
+    let get = |host: &str| format!("GET /x HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n");
+    for refused in ["evil.local", "desk.local:80", "10.0.0.7"] {
+        assert_eq!(status(&ask(at, &get(refused)).await), "403", "{refused}");
+    }
+    assert_eq!(status(&ask(at, &get("localhost")).await), "200");
     assert_eq!(service.asked.load(Ordering::Relaxed), 1);
     task.abort();
 }

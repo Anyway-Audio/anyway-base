@@ -81,6 +81,13 @@ repository and are in
   400. Every accepted stream is written at most 64 KiB at a time
   (`io::Pieces`). A control character above 0x7f in a request target is
   refused (found by the fuzzer).
+- `anyway-http`, second round: a connection that came in on a loopback
+  address gets the narrow `Host` rule whatever its listener was told (a
+  page listener left at its default, a wildcard bind reached on
+  127.0.0.1). `guard::Request` no longer derefs to `UncheckedRequest`;
+  it has methods, and `read_only()` says that its page may read and not
+  write, for what a service takes on a WebSocket. The crate is
+  publishable (`publish = false` is gone); its first publish is by hand.
 
 ## 0.1.0-beta.9
 
