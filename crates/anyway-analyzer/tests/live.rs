@@ -132,6 +132,23 @@ fn a_full_tap_drops_the_new_record_and_counts_it() {
 }
 
 #[test]
+fn the_writer_can_tell_that_its_reader_is_gone() {
+    let (writer, reader) = tap(4);
+    assert!(!writer.reader_gone());
+    drop(reader);
+    assert!(writer.reader_gone());
+    // Writing on is harmless.
+    assert!(writer.push(&record(1)));
+
+    // A live analyzer holds the reader, and lets it go when dropped.
+    let (writer, reader) = tap(4);
+    let live = LiveAnalyzer::new(reader, &[leg()], None, options()).unwrap();
+    assert!(!writer.reader_gone());
+    drop(live);
+    assert!(writer.reader_gone());
+}
+
+#[test]
 fn the_tap_carries_every_record_from_one_thread_to_another() {
     let (writer, mut reader) = tap(64);
     let sender = std::thread::spawn(move || {
@@ -372,6 +389,8 @@ fn a_window_not_judged_is_said_to_be_so_when_it_closes() {
     assert_eq!(said[1], (2, false, Level::NotMeasured));
     let closed = live.report().last_closed.unwrap();
     assert!(closed.why.contains("dropped"), "{}", closed.why);
+    let text = live.report().to_string();
+    assert!(text.contains("window 2: Not judged"), "{text}");
 }
 
 #[test]

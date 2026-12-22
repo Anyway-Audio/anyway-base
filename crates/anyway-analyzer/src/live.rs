@@ -217,6 +217,14 @@ impl fmt::Debug for TapWriter {
 }
 
 impl TapWriter {
+    /// Whether the reading end was dropped: nothing will ever take what
+    /// is written, so the receiver may stop making records and drop
+    /// this end. One load of the shared count, no lock: it may be asked
+    /// at every packet.
+    pub fn reader_gone(&self) -> bool {
+        Arc::strong_count(&self.shared) == 1
+    }
+
     /// Writes one record, or drops and counts it when the ring is full
     /// (false). Never waits, locks or allocates: 8 stores and 3 loads.
     pub fn push(&self, record: &Record) -> bool {
@@ -421,6 +429,19 @@ impl fmt::Display for LiveReport {
                 "  {} window(s) not judged: the tap dropped {} record(s) (this program fell behind; not the network's loss)",
                 t.windows_discarded, t.records_missed
             )?;
+        }
+        if let Some(closed) = &self.last_closed {
+            // A window that failed for want of packets, or was not
+            // judged, says so in its own words.
+            match closed.why.is_empty() {
+                true => writeln!(
+                    f,
+                    "  window {}: {}",
+                    closed.number,
+                    closed.worst.word().trim()
+                )?,
+                false => writeln!(f, "  window {}: {}", closed.number, closed.why)?,
+            }
         }
         for (n, leg) in self.legs.iter().enumerate() {
             writeln!(

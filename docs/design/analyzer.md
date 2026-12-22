@@ -337,6 +337,9 @@ no capture and no privilege.
   called on the thread that reads the socket. A full ring drops the new
   record and counts it; the next record written carries a mark that
   records were dropped before it.
+- `TapWriter::reader_gone` says, for one load, that the reading end was
+  dropped: a receiver asks it before it makes a record, and stops
+  making them.
 - Another thread calls `LiveAnalyzer::poll(now)` a few times a second,
   which takes the records out and measures them, and `report` for a
   `LiveReport`: the last whole window judged (a `Report`, as of a
