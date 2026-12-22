@@ -31,6 +31,7 @@ the product:
 | [`anyway-conformance`](crates/anyway-conformance) | The conformance switch: the registry of departures from the standards (clause numbers only), the setting's parser and printer, the resolver, the PTP parameter constraints, and clockIdentity from the IEEE 802 local address plan. | nothing (no `alloc`) | settling |
 | [`anyway-clock-discipline`](crates/anyway-clock-discipline) | The system clock kept in step with a reference (a PHC, a PTP follower, NTP, a PPS) through an `anyway-ptp-servo` servo; TAI − UTC and the leap-second table; on Linux, `clock_adjtime`. | `std` for everything, for now | settling |
 | [`anyway-link-core`](crates/anyway-link-core) | Audio links between two sites over a private network or a VPN: which addresses may be used, the handshake and its messages, requests for lost packets, the held delay, and stopping a stream the line cannot carry. | `alloc` | settling |
+| [`anyway-http`](crates/anyway-http) | HTTP/1.1 for a device on a LAN, serving only: a request head read under bounds, the `Host` and `Origin` guard (cross-site writes, DNS rebinding), IP prefixes and per-peer connection limits. The `tokio` feature adds the readers with deadlines, a peer filter, and a page listener (files with ETags, the WebSocket upgrade handed to the program). | `alloc` | settling |
 
 The first three have the names on crates.io they have always had. Only the
 `repository` link changed: up to `0.1.0-beta.7` they were released
@@ -109,10 +110,14 @@ The fuzz targets for every parser of network input are in
   `anyway-clock-discipline` (the system clock kept in step with a
   reference), both written in Anyway Stream's repository and moving here
   before their first release.
+- `anyway-http` grows into the one HTTP listener of a process: several
+  programs' paths mounted on one port, where each product has a
+  listener of its own today. Anyway Control's NMOS crate moves here on
+  top of it, with its history.
 - `anyway-rules`: the small rules that exist as copies in the products
-  today (the Host header rule, the HTTP head reader, the interface
-  choice, the retry schedule, a metrics text writer, numbers for
-  people).
+  today (the interface choice, the retry schedule, a metrics text
+  writer, numbers for people). The Host header rule and the HTTP head
+  reader, once planned for it, are in `anyway-http`.
 - The three crates here move to edition 2024, in one change with no other
   content.
 - `anyway-stream-proto` stops depending on `anyway-dns` (it only

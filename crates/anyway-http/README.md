@@ -1,0 +1,120 @@
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+<!-- Copyright (C) 2026 Chase Fiore -->
+
+# anyway-http
+
+HTTP/1.1 for a device on a LAN, serving only: what every Anyway program
+that answers HTTP needs before its own handler runs, written once. Part
+of [Anyway Audio](https://anyway.audio).
+
+It is not a web framework and not a client. It reads a request under
+fixed bounds, decides whether the request may be served at all, and
+writes an answer. There is no TLS in it yet (a later feature), no HTTP/2,
+no chunked bodies, and no WebSocket: an upgrade that passes the checks is
+handed to the program, which brings its own.
+
+With no features it does no I/O and needs no standard library (`alloc`
+only), so the same rules run on a microcontroller, in a browser page
+(WebAssembly) and on a desktop:
+
+- `authority`: an authority (`host` or `host:port`) read strictly, only
+  in the forms a browser reads the same way, and the one `Host` rule
+  (`host_allowed`, `HostRule`). A listener open to the LAN (`Reach::Lan`)
+  serves private, link-local and loopback address literals, `.local`
+  names, `localhost`, and the hosts the program lists. A listener for
+  this computer or for named peers (`Reach::Narrow`) serves loopback
+  literals, `localhost` and the listed hosts only: a hostile mDNS
+  responder can point a `.local` name at it in the owner's browser. For
+  both, a `Host` that is an address literal equal to the address the
+  connection came to is served (a routable address, a VPN's): a
+  rebinding attack needs a name. It is the defence against DNS
+  rebinding.
+- `guard`: the three checks that keep a web page of another site from
+  changing a device through its API (`Host`, `Origin`, `Content-Type`),
+  the `Origin` rule of a WebSocket upgrade (a browser applies no CORS to
+  one), and the CORS policy (`Cors`) that says which pages may read and
+  write, or that none may come at all (`Cors::NoPages`). `admit` turns an
+  `UncheckedRequest` into a `Request`; nothing else does.
+- `head`: `parse_head`, one request head read under bounds (8 KiB, 64
+  fields, a body of at most 256 KiB), refusing what the crate will not
+  handle and any control character in the request line or in a header's
+  value; `encode`, an answer written.
+- `prefix`: `IpPrefix`, and how an address is compared and counted
+  (IPv4-mapped addresses, an IPv6 /64).
+- `seats`: how many connections one address, one IPv6 /64, and
+  everybody together hold.
+
+The `tokio` feature adds the I/O, on tokio:
+
+- `api`: **the ordinary way in for an API**. `serve` accepts on a
+  listener and makes every check before the program's `Service` is
+  asked: the peer filter, the seats, the reader's bounds and deadlines,
+  and the guard with the connection's own address. A `Service` is given
+  a `guard::Request`, which only the guard makes, so a host that forgets
+  a check does not compile.
+- `io`: `read_unchecked`, requests read one after another from a stream,
+  each head and each body under a deadline, with `100 Continue`. What it
+  returns is an `UncheckedRequest`: for a program that must put the
+  parts together itself. `Pieces`, a stream written at most 64 KiB at a
+  time (Windows takes one write whole, whatever its size).
+- `hosts`: `HostList`, the hosts a listener serves beside its rule's,
+  changeable while it runs.
+- `peers`: `PeerFilter`, which peers a listener serves at all (loopback,
+  the local subnets, prefixes the program adds).
+- `page`: a listener for the page a device serves: files from a table in
+  memory with ETags and gzip, per-address bounds that a silent or slow
+  client cannot use against other clients, and the WebSocket upgrade,
+  checked and then handed over (`Upgrade`).
+
+## The limits
+
+| What | Limit | Then |
+|---|---|---|
+| Request head | 8,192 bytes, 64 fields | 431 (page), 400 or 431 (API reader) |
+| Request body (API reader) | 262,144 bytes, `Content-Length` only | 413; chunked 411 |
+| Whole head (API reader) | 5 s from its first byte; 15 s idle before it | closed, or 408 |
+| Whole body (API reader) | 5 s | 408 |
+| Whole head (page) | 5 s from the accept | 408 |
+| Answer (page): its head and first 64 KiB | 30 s; a refusal 250 ms | closed |
+| Answer (page): each further 64 KiB | 16 KiB/s at least (4 s a piece) | closed |
+| One write to a socket | 65,536 bytes | the rest is offered next |
+| Page connections before a session | 16 per listener | see below |
+| Page connections with no head, one address | 4 | its oldest is closed |
+| Page connections being answered, one address | 8 | 503 with `Retry-After: 1` |
+| Upgrades in the program's hands, one address | 2 | 503 with `Retry-After: 1` |
+| A place kept by the program after an upgrade | 10 s | the pool takes it back |
+| Seats (`seats::SeatLimits::default`) | 64 an address, 256 an IPv6 /64, 512 in all | 503 (`api::serve`) |
+| Hosts in a `HostList` | 64 | not added |
+
+When all 16 page places are taken and a connection comes: a silent
+connection goes first (of the address with the most; of equals, the
+oldest). If every place is being answered, the address that holds the
+most gives up its oldest answer when it holds at least two more than the
+newcomer's address. Otherwise the newcomer waits, for at most one
+piece's time when nobody reads (measured on loopback: 3.8 s with 16
+addresses each holding one unread 8 MiB answer). What is not bounded
+here: 16 or more addresses that each read slowly but above the least
+rate hold the places for as long as their files last.
+
+## Two readers
+
+There are two readers of a request head in this crate: `head::parse_head`
+(under `api::serve`) and the page listener's own, which hands a
+connection over whole for a WebSocket. They share the `Host` rule, the
+authority reader and the control-character rule, and one test
+(`both_readers_take_and_refuse_the_same_heads`) reads one table of heads
+through both. They differ where their jobs differ: the page listener
+answers only `GET` and `HEAD` and closes after each answer; the API
+reader takes bodies and keeps a connection.
+
+## Where it came from
+
+The page listener was `web.rs` of Anyway Control's `anyway-control-net`;
+the API reader, the guard, the peer filter and the seats were the
+listener of Anyway Control's NMOS registry. They are one crate here so
+that there is one `Host` rule and one strictness for every program, and
+so that a process can come to have one HTTP listener for all of its
+paths. That last step (mounting several programs' paths on one listener)
+is not in this crate yet.
+
+Licence: AGPL-3.0-or-later (see LICENSE).

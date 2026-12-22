@@ -1,0 +1,9 @@
+GET / HTTP/1.1
+Host: 127.0.0.1:65080
+Upgrade: websocket
+Connection: Upgrade
+Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==
+Sec-WebSocket-Version: 13
+Origin: http://127.0.0.1:65080
+Sec-WebSocket-Protocol: other, example
+

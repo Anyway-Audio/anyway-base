@@ -1,0 +1,6 @@
+OPTIONS /x HTTP/1.1
+Host: [::1]:80
+Origin: null
+Access-Control-Request-Headers: content-type
+Connection: close
+

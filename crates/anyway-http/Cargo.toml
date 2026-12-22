@@ -1,0 +1,46 @@
+[package]
+name = "anyway-http"
+description = "HTTP/1.1 for a device on a LAN, serving only: a request head read under bounds, the Host and Origin guard against cross-site writes and DNS rebinding, IP prefixes and per-peer limits, with no I/O and no_std by default; the tokio feature adds the readers with deadlines, a peer filter, and a page's files with ETags and the WebSocket upgrade."
+edition = "2024"
+license.workspace = true
+version.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+homepage.workspace = true
+keywords = ["http", "cors", "no-std", "embedded", "audio"]
+categories = ["network-programming", "web-programming::http-server", "no-std"]
+readme = "README.md"
+# Until the owner has made its first publish on crates.io by hand; then
+# this line goes, and the publish workflow takes over.
+publish = false
+
+# How settled the API is (README.md, "Versions and stability").
+[package.metadata.anyway]
+stability = "settling"
+semver-features = ["tokio"]
+
+[dependencies]
+# Reads the request head. MIT OR Apache-2.0. Builds with no standard
+# library.
+httparse = { version = "1.10.1", default-features = false }
+tokio = { version = "1.44", default-features = false, features = ["io-util", "net", "time"], optional = true }
+# The local subnets of the peer filter. MIT OR BSD-3-Clause.
+if-addrs = { version = "0.16", optional = true }
+
+[features]
+default = []
+# The standard library: nothing of its own; `tokio` turns it on.
+std = ["httparse/std"]
+# Modules io, peers and page: requests read from a stream under
+# deadlines, the peer filter, and a page's files with the WebSocket
+# upgrade.
+tokio = ["std", "dep:tokio", "dep:if-addrs"]
+
+[dev-dependencies]
+tokio = { version = "1.44", default-features = false, features = ["io-util", "macros", "net", "rt", "rt-multi-thread", "sync", "test-util", "time"] }
+# The page tests finish the WebSocket upgrade as a program would.
+tokio-tungstenite = { version = "0.30.0", default-features = false, features = ["handshake"] }
+futures-util = { version = "0.3.34", default-features = false, features = ["sink"] }
+
+[package.metadata.docs.rs]
+all-features = true
