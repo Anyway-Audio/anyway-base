@@ -192,14 +192,12 @@ fn live(mode: u8, mut rest: &[u8]) {
         );
         assert_eq!(worst, 0);
         assert!(report.not_judged.is_empty());
-    }
-    assert_eq!(report.outcome, analyzer.outcome());
-    {
         assert!(report
             .legs
             .iter()
             .all(|leg| leg.verdict.level != anyway_analyzer::Level::Fail));
     }
+    assert_eq!(report.outcome, analyzer.outcome());
     assert_eq!(report.legs.len(), 2);
     for window in report.last_window.iter().chain([&report.current]) {
         assert!(window.streams.len() <= 8, "{}", window.streams.len());
