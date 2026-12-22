@@ -257,6 +257,7 @@ pub struct SysSync {
     failures: u64,
     passed_over: u64,
     failing_since_s: Option<f64>,
+    noise_ns: f64,
 }
 
 impl SysSync {
@@ -284,6 +285,7 @@ impl SysSync {
             failures: 0,
             passed_over: 0,
             failing_since_s: None,
+            noise_ns: 0.0,
         }
     }
 
@@ -320,11 +322,8 @@ impl SysSync {
         self.offset_ns = Some(offset as f64);
         self.recent.push(after);
         let n = self.cfg.locked_count;
-        let tight = self.recent.len() >= n
-            && self
-                .recent
-                .last(n)
-                .all(|o| o.abs() <= self.cfg.locked_within_ns);
+        let within = self.cfg.locked_within_ns.max(3.0 * self.noise_ns);
+        let tight = self.recent.len() >= n && self.recent.last(n).all(|o| o.abs() <= within);
         self.state = if tight && d.state == ServoState::Locked {
             SysState::Locked
         } else {
@@ -422,6 +421,18 @@ impl SysSync {
         self.servo.set_interval(interval_s);
     }
 
+    /// How noisy the readings are, one standard deviation in ns, as the
+    /// caller measures it: an NTP client's jitter, say. The servo starts
+    /// from what it is told before the first reading and then learns for
+    /// itself; "locked" is judged by the last figure (within three of
+    /// them, or [`SysConfig::locked_within_ns`] when that is more).
+    pub fn set_noise(&mut self, std_ns: f64) {
+        if std_ns.is_finite() && std_ns >= 0.0 {
+            self.noise_ns = std_ns;
+            self.servo.set_measurement_std(std_ns);
+        }
+    }
+
     /// The time between readings, s.
     pub fn interval_s(&self) -> f64 {
         self.cfg.interval_s
@@ -456,6 +467,130 @@ mod tests {
             window_ns: 0,
             method: Method::Ntp,
         }
+    }
+
+    /// Two public-pool runs on a Raspberry Pi (2026-12-22): seconds from
+    /// the first update, and what the servers' newest samples said then,
+    /// combined, less the Pi's own well-kept clock, µs. The first made the
+    /// servo throw out 16 readings of 21 and leave by 18 ms.
+    const POOL_C: [(i32, i32); 21] = [
+        (0, 4315),
+        (64, 4270),
+        (128, 2533),
+        (192, 4606),
+        (256, 7895),
+        (320, 5644),
+        (384, 4919),
+        (448, 5680),
+        (640, 6617),
+        (768, 1679),
+        (896, 4998),
+        (1025, 3921),
+        (1153, 5986),
+        (1280, 5024),
+        (1408, 5459),
+        (1536, 4318),
+        (1664, 4945),
+        (1920, 11138),
+        (2176, 7798),
+        (2432, 7396),
+        (2688, 4033),
+    ];
+    const POOL_B: [(i32, i32); 25] = [
+        (0, 5762),
+        (64, 5385),
+        (128, 5670),
+        (192, 4881),
+        (256, 4089),
+        (320, 5634),
+        (384, 4724),
+        (448, 6345),
+        (640, 5136),
+        (768, 5434),
+        (896, 4705),
+        (1024, 5073),
+        (1151, 6092),
+        (1279, 5597),
+        (1407, 5109),
+        (1536, 4880),
+        (1664, 5140),
+        (1920, 5054),
+        (2176, 4554),
+        (2432, 5140),
+        (2688, 3672),
+        (2944, 4261),
+        (3200, 4968),
+        (3455, 3966),
+        (4224, 4719),
+    ];
+
+    /// Runs the discipline over a trace, on a clock `ppm` fast by itself:
+    /// the largest error from the servers' mean from reading `from` on, ms.
+    fn over(trace: &[(i32, i32)], ppm: f64, noise_ns: Option<f64>, from: usize) -> f64 {
+        let mut sync = SysSync::new(SysConfig::ntp(64.0), 0.0);
+        if let Some(n) = noise_ns {
+            sync.set_noise(n);
+        }
+        let mean = trace.iter().map(|r| f64::from(r.1)).sum::<f64>() / trace.len() as f64;
+        let (mut clock_ns, mut freq, mut last_s, mut worst) = (0.0, 0.0, 0.0, 0.0f64);
+        for (k, &(at, server_us)) in trace.iter().enumerate() {
+            let at = f64::from(at);
+            clock_ns += (freq + ppm * 1e3) * (at - last_s);
+            last_s = at;
+            if k >= from {
+                worst = worst.max((clock_ns - mean * 1e3).abs() / 1e6);
+            }
+            let next = trace.get(k + 1).map_or(64.0, |r| f64::from(r.0) - at);
+            sync.set_interval(next);
+            for a in sync.reading(ntp_reading(
+                at,
+                (clock_ns - f64::from(server_us) * 1e3) as i64,
+            )) {
+                match a {
+                    Action::Step(by) => clock_ns += by as f64,
+                    Action::SetFrequency(f) => freq = f,
+                }
+            }
+        }
+        worst
+    }
+
+    #[test]
+    fn a_public_pool_s_noise_does_not_make_it_deaf() {
+        for ppm in [0.0, 15.0, -15.0] {
+            let c = over(&POOL_C, ppm, Some(2.9e6), 5);
+            let b = over(&POOL_B, ppm, Some(3.0e6), 5);
+            assert!(c < 3.0, "{ppm} ppm: {c} ms");
+            assert!(b < 3.0, "{ppm} ppm: {b} ms");
+        }
+    }
+
+    /// Microseconds for two days, and then milliseconds: it finds out by
+    /// itself, and still follows the clock's own frequency when it changes.
+    #[test]
+    fn noise_that_grows_is_learnt() {
+        let mut sync = SysSync::new(SysConfig::ntp(256.0), 0.0);
+        sync.set_noise(20_000.0);
+        let (mut clock_ns, mut freq, mut late) = (0.0f64, 0.0, Vec::new());
+        let mut x = 1u32;
+        for k in 0..1000 {
+            x = x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let u = f64::from(x >> 8) / f64::from(1 << 24) - 0.5;
+            let noise = u * if k < 600 { 60e3 } else { 10e6 };
+            let ppm = if k < 700 { 10.0 } else { 13.0 };
+            for a in sync.reading(ntp_reading(f64::from(k) * 256.0, (clock_ns + noise) as i64)) {
+                match a {
+                    Action::Step(by) => clock_ns += by as f64,
+                    Action::SetFrequency(f) => freq = f,
+                }
+            }
+            clock_ns += (freq + ppm * 1e3) * 256.0;
+            if k >= 750 {
+                late.push(clock_ns / 1e6);
+            }
+        }
+        let rms = (late.iter().map(|e| e * e).sum::<f64>() / late.len() as f64).sqrt();
+        assert!(rms < 2.0, "{rms} ms");
     }
 
     #[test]

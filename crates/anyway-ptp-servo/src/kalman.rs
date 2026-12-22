@@ -75,6 +75,12 @@ pub struct KalmanConfig {
     pub steer_intervals: f64,
     /// The uncertainty of the frequency before the first estimate, ppb.
     pub initial_freq_std_ppb: f64,
+    /// Learn the measurement noise from samples outside the gate too (each
+    /// held to the gate). Without it a servo that starts with too little
+    /// noise throws out every sample there is and never finds out.
+    /// For samples whose noise is not known beforehand (NTP's: microseconds
+    /// on a LAN, milliseconds from a public server).
+    pub learn_from_outliers: bool,
 }
 
 impl Default for KalmanConfig {
@@ -89,6 +95,7 @@ impl Default for KalmanConfig {
             change_threshold: 28.0,
             steer_intervals: 4.0,
             initial_freq_std_ppb: 100_000.0,
+            learn_from_outliers: false,
         }
     }
 }
@@ -373,16 +380,19 @@ impl Servo for KalmanServo {
             self.q_scale = 1.0 + (self.q_scale - 1.0) * (1.0 - 1.0 / 512.0);
         }
 
+        if (use_it || self.cfg.learn_from_outliers) && !confirmed_change && self.count > 3 {
+            // Measurement noise from the innovations.
+            // At most 1/16 per sample at first (one small innovation
+            // must not set R to its floor and gate the good samples
+            // after it), down to 1/128.
+            let alpha = 1.0 / ((self.count - 3) as f64).clamp(16.0, 128.0);
+            // One outside the gate counts as one on it: enough to
+            // double R's variance or so each time, not to believe a
+            // rogue sample.
+            let r_obs = (nu * nu).min(g * g * sv) - p_prior;
+            self.r = ((1.0 - alpha) * self.r + alpha * r_obs).max(self.r_floor());
+        }
         if use_it {
-            if !confirmed_change && self.count > 3 {
-                // Measurement noise from the innovations.
-                // At most 1/16 per sample at first (one small innovation
-                // must not set R to its floor and gate the good samples
-                // after it), down to 1/128.
-                let alpha = 1.0 / ((self.count - 3) as f64).clamp(16.0, 128.0);
-                let r_obs = nu * nu - p_prior;
-                self.r = ((1.0 - alpha) * self.r + alpha * r_obs).max(self.r_floor());
-            }
             self.update(nu);
         }
 
@@ -426,6 +436,15 @@ impl Servo for KalmanServo {
     fn set_interval(&mut self, interval_s: f64) {
         if interval_s > 0.0 {
             self.interval_s = interval_s;
+        }
+    }
+
+    fn set_measurement_std(&mut self, std_ns: f64) {
+        // What the caller measured is where to start; from then on the
+        // innovations say.
+        if !self.started && std_ns.is_finite() && std_ns > 0.0 {
+            self.r = sq(std_ns).max(R_FLOOR);
+            self.r_config = self.r;
         }
     }
 

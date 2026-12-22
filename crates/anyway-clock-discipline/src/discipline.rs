@@ -249,11 +249,14 @@ fn kalman_config(steps: StepPolicy, oscillator: Oscillator, tuning: Tuning) -> K
         steps,
         wfm_adev_1s: oscillator.wfm_adev_1s,
         rwfm_adev_1s: oscillator.rwfm_adev_1s,
-        steer_intervals: match tuning {
-            Tuning::Ptp => d.steer_intervals,
-            Tuning::Ntp => 2.0,
-        },
-        ..d
+        ..match tuning {
+            Tuning::Ptp => d,
+            Tuning::Ntp => KalmanConfig {
+                steer_intervals: 2.0,
+                learn_from_outliers: true,
+                ..d
+            },
+        }
     }
 }
 

@@ -28,6 +28,14 @@ repository and are in
   of `libc` is in the API. `publish = false` until its first publish.
   Its `steerers` module, from Anyway Stream's `phc_tools::linux`, finds
   another program that already steers the clock.
+  With NTP's settings the Kalman servo learns the readings' noise from
+  the ones it throws out too, and starts from what `SysSync::set_noise`
+  is told: with a public server's milliseconds of jitter it threw out
+  nearly all of them, and the clock left. "Locked" allows for that noise.
+- `anyway-ptp-servo`: `Servo::set_measurement_std` (does nothing by
+  default) and `KalmanConfig::learn_from_outliers` (off by default). PTP's
+  settings behave as they did. **Breaking**: a `KalmanConfig` literal
+  without `..KalmanConfig::default()` no longer builds.
 - `anyway-ptp-servo`: `sim` gains what the NTP poll tests need (from
   the same pull request); additions only.
 
