@@ -1,0 +1,50 @@
+# An example for tests/statement.rs: made up, and no product's statement.
+standard = "st2059-2"
+form = "no form of its own"
+scope = ["**Left out:** everything, since this is an example."]
+
+[[identification]]
+item = "Supplier"
+answer = "Example | with a bar"
+
+[[section]]
+clause = "6"
+title = "The profile"
+
+[[section.statement]]
+id = "6.12-1"
+level = "shall"
+feature = "Sends the metadata message"
+answer = "no"
+strict = "yes"
+evidence = ["test:the_example_test"]
+departures = ["st2059-2.sm-tlv-off"]
+
+[[section.statement]]
+id = "6.9-1"
+level = "shall"
+feature = "Marks its packets"
+answer = "yes"
+evidence = ["code:src/lib.rs"]
+
+[[section.statement]]
+id = "6.1-1"
+level = "information"
+feature = "What it is"
+value = "a grandmaster"
+
+[[section]]
+clause = "7"
+title = "Only for a clock that does 6.12-1"
+applies_if = "6.12-1"
+
+[[section.statement]]
+id = "7-1"
+level = "shall"
+feature = "Does more"
+answer = "unverified"
+note = "Never tried"
+
+[[untied]]
+departure = "aes67.p2p-profile"
+why = "it is against another standard"

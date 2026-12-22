@@ -515,6 +515,9 @@ Switches that exist now and only need to be connected to the resolution: `aes67.
 
 ## 5. Conformance statement generator
 
+Built 2026-12-22 (`anyway-conformance`, feature `statement`); section 11 says how it differs
+from the plan here.
+
 The goal: a PICS or statement cannot go stale, because it is produced, not written.
 
 - **Row data.** The audit row tables move out of the notes and into each product repo, as
@@ -786,3 +789,28 @@ What landed in Anyway Stream, and where it differs from the plan above.
 - Not done in phase 2: Route and Clock adopting the setting (their
   repositories), the status line in `anyway doctor`, the file source
   (`Source::File`) for Stream.
+
+## 11. The statement generator (2026-12-22)
+
+Built in the crate behind the feature `statement`, as section 5 plans, with these differences:
+
+- **Files.** `conformance/product.toml` and `conformance/<standard>.toml` hold the facts, not
+  `conformance/rows/`. The statements go to `docs/conformance/<standard>.md`, with a
+  `README.md` that lists every standard the product has a registry row against, those with no
+  statement included.
+- **The claim.** One function words it. "Conforms to" needs more than section 5 says: no
+  departure, residual or shortfall in force, against the standard or one it builds on, *and*
+  every requirement that binds answered yes on evidence. An empty registry is not evidence, so
+  no facts means no claim.
+- **Revision.** The statement names the release it was checked for, not a commit: a file cannot
+  name the commit that holds it, and the check would then fail on every commit.
+- **Guard 1** holds both ways: an answer other than yes names a departure or says why, and every
+  live registry row against the standard is named by a statement. A yes is refused where a named
+  departure is in force, in either mode. A departure the form has no statement for (one
+  from a definition) is listed apart, with the reason (`[[untied]]`).
+- **Guard 2** looks names up by text: test functions, CI step names, files. It does not run
+  `cargo test -- --list`, so a test compiled out on every platform still counts.
+- **Guards 3 and 4** (every switch exists; `DEPARTURES_HANDLED`) are not built.
+- **Guard 5** is `--check`, or `statement::Job::check` from a product's own test.
+- **Strict** is left out of a statement until the product reads the setting (`setting` in
+  `product.toml`).

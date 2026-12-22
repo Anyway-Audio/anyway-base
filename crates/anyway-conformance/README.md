@@ -30,7 +30,36 @@ let resolved = resolve(&setting, Product::Stream, DepartureSet::EMPTY).unwrap();
 println!("{}", resolved.status_line());
 ```
 
-No I/O, no allocation, no dependencies; `no_std`, and it builds for WASM.
+## Conformance statements
+
+With the feature `statement` (which needs `std` and a TOML parser) the
+crate also writes a product's conformance statements, one for each
+standard, from the registry and the facts the product keeps:
+
+```sh
+cargo run --features statement -- statement \
+  --facts conformance --out docs/conformance --source . [--check]
+```
+
+- The facts are `conformance/product.toml` and a `<standard>.toml` each:
+  the standard's numbered statements, in our own words, each with an
+  answer as delivered and under strict, its evidence and the departures
+  it touches. `tests/statement/facts` is an example.
+- The wording is the generator's. "Implements ..., with these departures"
+  unless no departure, residual or shortfall is in force and every
+  requirement is answered yes on evidence; only then "conforms to". A
+  standard with no facts gets no claim.
+- It refuses facts that contradict the registry: a yes where a departure
+  is in force, a departure no statement names, a retired one, a test, CI
+  step or file named as evidence that is not there. A test counts as
+  evidence by its name; that it tests the statement is for review.
+- `--check` fails when a committed statement is not what the facts and
+  the registry give now. A product's own test can do the same with
+  `statement::Job::check`.
+- `statement --product clock` prints what the registry knows of a product
+  with no facts: departures, and no claim.
+
+Otherwise: no I/O, no allocation, no dependencies; `no_std`, and it builds for WASM.
 Phase 1 of the design: no product uses it yet.
 
 Licence: AGPL-3.0-or-later (see LICENSE).

@@ -21,6 +21,11 @@ To be released as `0.1.0-beta.8`, the first release from this repository.
   carries them out (`ptp.clock-identity`, `aes67.master-ranges`,
   `ptp.profile-identifier`) are never on and the resolver skips them;
   the election rows name `--conformance` as their switch.
+- `anyway-conformance`, feature `statement` and the tool
+  `anyway-conformance`: writes a product's conformance statement for each
+  standard from the registry and the product's facts, as Markdown, and
+  `--check` fails when a committed one is stale. Off by default, so the
+  library stays `no_std` with no dependencies.
 - The three crates are released from this repository
   (https://github.com/Anyway-Audio/anyway-base), with one version for all
   of them. Their names, their APIs and their features are as they were.

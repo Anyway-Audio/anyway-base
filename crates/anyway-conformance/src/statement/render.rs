@@ -1,0 +1,589 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Chase Fiore
+
+//! The statement's Markdown. The order is the registry's and the facts',
+//! and nothing in the output is a date, a commit or a path of the
+//! machine it ran on, so two runs on the same inputs are the same bytes
+//! and a change shows as the lines that changed.
+
+use std::fmt::Write;
+use std::format;
+use std::string::{String, ToString};
+use std::vec::Vec;
+
+use crate::registry::{Departure, DepartureSet, Id, Kind, Status};
+use crate::resolve::resolve;
+use crate::setting::{Setting, Source};
+use crate::spec::Spec;
+use crate::standard::{Product, Standard};
+
+use super::facts::{Evidence, Facts, Level, ProductFacts, Section, Statement};
+
+/// The two columns of a statement.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    /// As delivered: the setting `anyway`, no departing flag given.
+    Delivered,
+    /// The standard, and those it builds on, set to `strict`.
+    Strict,
+}
+
+impl Mode {
+    pub(super) const fn words(self) -> &'static str {
+        match self {
+            Mode::Delivered => "as delivered",
+            Mode::Strict => "under strict",
+        }
+    }
+}
+
+/// The standard and every standard it references, and theirs.
+fn family(standard: Standard) -> Vec<Standard> {
+    let mut out = Vec::from([standard]);
+    let mut at = 0;
+    while at < out.len() {
+        for &next in out[at].references() {
+            if !out.contains(&next) {
+                out.push(next);
+            }
+        }
+        at += 1;
+    }
+    out
+}
+
+/// The product's live rows against the standard or one it builds on, in
+/// registry order.
+pub(super) fn closure(standard: Standard, product: Product) -> Vec<Id> {
+    let family = family(standard);
+    Id::all()
+        .filter(|id| {
+            let d = id.departure();
+            d.status == Status::Live
+                && d.applies_to(product)
+                && d.standards().any(|s| family.contains(&s))
+        })
+        .collect()
+}
+
+/// The rows of [`closure`] in force in a mode with no departing flag
+/// given; or why the mode cannot be had.
+pub(super) fn in_force(
+    standard: Standard,
+    product: Product,
+    mode: Mode,
+) -> Result<DepartureSet, String> {
+    let mut setting = Setting::new();
+    if mode == Mode::Strict {
+        let text = format!("anyway,{}=strict", standard.key());
+        let spec = Spec::parse(&text)
+            .map_err(|_| String::from("strict is not offered for this edition"))?;
+        setting = Setting::from_spec(Source::CommandLine, &spec);
+    }
+    let resolved = resolve(&setting, product, DepartureSet::EMPTY)
+        .map_err(|r| format!("strict is refused on this product: {}", r.ids()))?;
+    let mut out = DepartureSet::EMPTY;
+    for id in closure(standard, product) {
+        // An older edition's own rows are never "in force" to the
+        // resolver (no strict mode exists there), but a statement for
+        // that edition must still count them.
+        if resolved.is_on(id) || id.departure().kind == Kind::E {
+            out.insert(id);
+        }
+    }
+    Ok(out)
+}
+
+/// What may be said, in one mode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Claim {
+    /// "conforms to": nothing departs, and every requirement was answered
+    /// yes on evidence.
+    Conforms,
+    /// "implements ..., with": this many departures in force and this
+    /// many requirements open.
+    Implements {
+        /// Departures, residuals and shortfalls in force.
+        departures: usize,
+        /// Requirements that are open or rest on code alone.
+        open: usize,
+    },
+    /// Nothing may be claimed: the mode cannot be had.
+    Unavailable,
+}
+
+impl Claim {
+    /// The claim the facts and the registry allow.
+    pub fn of(facts: &Facts, product: Product, mode: Mode) -> Claim {
+        let Ok(on) = in_force(facts.standard, product, mode) else {
+            return Claim::Unavailable;
+        };
+        let (departures, open) = (on.len(), open(facts, mode).len());
+        if departures == 0 && open == 0 && facts.statements().next().is_some() {
+            Claim::Conforms
+        } else {
+            Claim::Implements { departures, open }
+        }
+    }
+
+    /// The claim as a sentence. The only place the two verbs are
+    /// written.
+    fn sentence(self, who: &str, standard: Standard) -> String {
+        let what = standard.document();
+        match self {
+            Claim::Conforms => format!("{who} conforms to {what}."),
+            Claim::Implements { departures, open } => {
+                let open_ones = count(open, "open requirement");
+                let with = match (departures, open) {
+                    (0, _) => format!("with {open_ones}, listed below"),
+                    (n, 0) => format!("with these departures: the {n} in force below"),
+                    (n, _) => {
+                        format!("with these departures: the {n} in force below, and {open_ones}")
+                    }
+                };
+                format!("{who} implements {what}, {with}.")
+            }
+            Claim::Unavailable => format!("{who} makes no claim for {what}."),
+        }
+    }
+
+    fn short(self) -> String {
+        match self {
+            Claim::Conforms => "conforms".to_string(),
+            Claim::Implements { departures, open } => format!(
+                "implements, with {} and {}",
+                count(departures, "departure"),
+                count(open, "open requirement")
+            ),
+            Claim::Unavailable => "no claim".to_string(),
+        }
+    }
+}
+
+fn count(n: usize, what: &str) -> String {
+    format!("{n} {what}{}", if n == 1 { "" } else { "s" })
+}
+
+/// The requirements ("shall") that bind in a mode and are not answered
+/// yes on evidence.
+fn open(facts: &Facts, mode: Mode) -> Vec<&Statement> {
+    facts
+        .sections
+        .iter()
+        .filter(|s| facts.applies(s, mode))
+        .flat_map(|s| &s.statements)
+        .filter(|s| {
+            s.level == Level::Shall
+                && (s.answer_in(mode).is_open()
+                    || (s.answer_in(mode) == super::Answer::Yes
+                        && !s.evidence.iter().any(Evidence::shows)))
+        })
+        .collect()
+}
+
+/// A cell: one line, and no bar that would end it.
+fn cell(text: &str) -> String {
+    text.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .replace('|', "\\|")
+}
+
+fn row(out: &mut String, cells: &[&str]) {
+    let cells: Vec<String> = cells.iter().map(|c| cell(c)).collect();
+    let _ = writeln!(out, "| {} |", cells.join(" | "));
+}
+
+fn head(out: &mut String, cells: &[&str]) {
+    row(out, cells);
+    let _ = writeln!(out, "|{}", "---|".repeat(cells.len()));
+}
+
+fn clauses(d: &Departure) -> String {
+    d.clauses
+        .iter()
+        .map(|c| match c.strength {
+            crate::Strength::Unrated => c.to_string(),
+            s => format!("{c} ({})", s.word()),
+        })
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+/// What strict does to a row.
+fn under_strict(id: Id, strict: &Result<DepartureSet, String>) -> &'static str {
+    match (strict, id.departure().kind) {
+        (Err(_), _) => "no strict mode",
+        (Ok(on), _) if on.contains(id) => "stays",
+        (Ok(_), Kind::O) if id.departure().strict_ok => "allowed, and declared",
+        (Ok(_), Kind::O | Kind::X) => "refused",
+        (Ok(_), _) => "off",
+    }
+}
+
+const NO_SETTING: &str = "this product does not read the setting yet";
+
+/// The registry's rows for a standard, in groups. `strict` is whether
+/// the product reads the setting.
+fn departures(out: &mut String, standard: Standard, product: Product, strict: bool) {
+    let rows = closure(standard, product);
+    let on = in_force(standard, product, Mode::Delivered).unwrap_or_default();
+    let strict = if strict {
+        in_force(standard, product, Mode::Strict)
+    } else {
+        Err(NO_SETTING.to_string())
+    };
+    let own = |id: &Id| id.departure().standards().any(|s| s == standard);
+    let kinds = |kinds: &[Kind], own_only: Option<bool>| -> Vec<Id> {
+        rows.iter()
+            .copied()
+            .filter(|id| kinds.contains(&id.departure().kind))
+            .filter(|id| own_only.is_none_or(|want| own(id) == want))
+            .collect()
+    };
+    let default = |on_by_default: bool, ids: Vec<Id>| -> Vec<Id> {
+        ids.into_iter()
+            .filter(|&id| on.contains(id) == on_by_default)
+            .collect()
+    };
+    let by_default = [Kind::D, Kind::E, Kind::O, Kind::X];
+    let groups = [
+        (
+            "Departures",
+            "On as delivered.",
+            default(true, kinds(&by_default, Some(true))),
+        ),
+        (
+            "Departures from the standards it builds on",
+            "On as delivered, against a standard this one references.",
+            default(true, kinds(&by_default, Some(false))),
+        ),
+        (
+            "Shortfalls",
+            "Not deliberate: not built yet, and no setting changes them.",
+            kinds(&[Kind::G], None),
+        ),
+        (
+            "Options that depart",
+            "Off as delivered: each departs only when its switch is used.",
+            default(false, kinds(&[Kind::O], None)),
+        ),
+        (
+            "Modes outside this statement",
+            "While one of these runs, nothing here is claimed.",
+            default(false, kinds(&[Kind::X], None)),
+        ),
+        (
+            "Recorded choices",
+            "The standard leaves these open; they are not departures.",
+            kinds(&[Kind::S], None),
+        ),
+    ];
+    for (title, about, ids) in groups {
+        if ids.is_empty() {
+            continue;
+        }
+        let _ = writeln!(out, "\n### {title}\n\n{about}\n");
+        head(
+            out,
+            &[
+                "Departure",
+                "Clause",
+                "Here",
+                "The standard",
+                "Reason",
+                "Switch",
+                "Under strict",
+            ],
+        );
+        for id in ids {
+            let d = id.departure();
+            let last = if d.kind == Kind::S {
+                "no change"
+            } else {
+                under_strict(id, &strict)
+            };
+            row(
+                out,
+                &[
+                    &format!("`{id}`"),
+                    &clauses(d),
+                    d.ours,
+                    d.theirs,
+                    d.why,
+                    d.switch.unwrap_or("none"),
+                    last,
+                ],
+            );
+        }
+    }
+}
+
+fn evidence(s: &Statement) -> String {
+    let mut parts: Vec<String> = s
+        .evidence
+        .iter()
+        .map(|e| match e {
+            Evidence::Test(t) => format!("test `{t}`"),
+            Evidence::Ci(t) => format!("CI step \"{t}\""),
+            Evidence::Base(t) => format!("Anyway Base test `{t}`"),
+            Evidence::Hardware(t) => format!("hardware: {t}"),
+            Evidence::Doc(t) => format!("`{t}`"),
+            Evidence::Code(t) => format!("code `{t}`"),
+        })
+        .collect();
+    if s.code_only() {
+        parts.push("**no test shows it**".to_string());
+    }
+    parts.join("; ")
+}
+
+fn section(out: &mut String, facts: &Facts, s: &Section, strict: bool) {
+    let _ = writeln!(out, "\n### {} {}\n", s.clause, s.title);
+    if let Some(note) = &s.note {
+        let _ = writeln!(out, "{note}\n");
+    }
+    if let Some(id) = &s.applies_if {
+        let binds = |mode| {
+            if facts.applies(s, mode) {
+                "they bind"
+            } else {
+                "they do not bind"
+            }
+        };
+        let under = if strict {
+            format!(", under strict {}", binds(Mode::Strict))
+        } else {
+            String::new()
+        };
+        let _ = writeln!(
+            out,
+            "These bind only where {id} is answered yes: as delivered {}{under}. They are \
+             answered all the same.\n",
+            binds(Mode::Delivered),
+        );
+    }
+    head(
+        out,
+        &[
+            "Statement",
+            "Feature",
+            "Level",
+            "As delivered",
+            "Under strict",
+            "Evidence",
+            "Departures and notes",
+        ],
+    );
+    for s in &s.statements {
+        let mut notes: Vec<String> = Vec::new();
+        if let Some(value) = &s.value {
+            notes.push(format!("**{value}**"));
+        }
+        if !s.departures.is_empty() {
+            notes.push(
+                s.departures
+                    .iter()
+                    .map(|id| format!("`{id}`"))
+                    .collect::<Vec<_>>()
+                    .join(", "),
+            );
+        }
+        notes.extend(s.note.clone());
+        row(
+            out,
+            &[
+                &s.id,
+                &s.feature,
+                s.level.word(),
+                s.answer.word(),
+                if strict { s.strict.word() } else { "-" },
+                &evidence(s),
+                &notes.join(". "),
+            ],
+        );
+    }
+}
+
+/// The first line of every generated file: how a stale one is known.
+pub(super) const MARK: &str = "<!-- Generated by `anyway-conformance statement`";
+
+fn mark(out: &mut String, from: &str) {
+    let _ = writeln!(
+        out,
+        "{MARK} from {from} and the departure registry. Do not edit: change the facts \
+         and generate it again. -->\n<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->\n\
+         <!-- Copyright (C) 2026 Chase Fiore -->\n"
+    );
+}
+
+/// One standard's statement.
+pub fn render(product: &ProductFacts, facts: &Facts) -> String {
+    let who = product.name.as_str();
+    let std = facts.standard;
+    let mut out = String::new();
+    mark(&mut out, &format!("`{}.toml`", std.key()));
+    let _ = writeln!(out, "# {who}: statement for {}\n", std.document());
+    let _ = writeln!(
+        out,
+        "Self-assessed: no outside body has tested or certified it. Clause numbers and \
+         statement numbers are the standard's; the words are ours. The form follows {}.\n",
+        facts.form
+    );
+    let _ = writeln!(out, "## The claim\n");
+    let _ = writeln!(
+        out,
+        "- **As delivered:** {}",
+        Claim::of(facts, product.product, Mode::Delivered).sentence(who, std)
+    );
+    let strict = product
+        .setting
+        .as_deref()
+        .ok_or_else(|| NO_SETTING.to_string())
+        .and_then(|setting| in_force(std, product.product, Mode::Strict).map(|_| setting));
+    match &strict {
+        Ok(setting) => {
+            let _ = writeln!(
+                out,
+                "- **Under `{setting} {}=strict`:** {}",
+                std.key(),
+                Claim::of(facts, product.product, Mode::Strict).sentence(who, std)
+            );
+        }
+        Err(why) => {
+            let _ = writeln!(out, "- **Under strict:** no claim: {why}.");
+        }
+    }
+    let strict = strict.is_ok();
+    let _ = writeln!(out, "- **Checked for:** {}", product.version);
+    for line in &facts.scope {
+        let _ = writeln!(out, "- {}", line.trim());
+    }
+
+    let _ = writeln!(out, "\n## Departures, shortfalls and choices");
+    departures(&mut out, std, product.product, strict);
+
+    if !facts.untied.is_empty() {
+        let _ = writeln!(out, "\nThe form has no statement for:\n");
+        for (id, why) in &facts.untied {
+            let _ = writeln!(out, "- `{id}`: {}", cell(why));
+        }
+    }
+
+    let _ = writeln!(out, "\n## Open requirements\n");
+    let mut any = false;
+    for mode in [Mode::Delivered, Mode::Strict] {
+        let open = open(facts, mode);
+        if open.is_empty() || (mode == Mode::Strict && !strict) {
+            continue;
+        }
+        any = true;
+        let list: Vec<String> = open
+            .iter()
+            .map(|s| {
+                let why = match s.answer_in(mode) {
+                    super::Answer::Yes => "no test shows it",
+                    a => a.word(),
+                };
+                format!("{} ({})", s.id, why.to_lowercase())
+            })
+            .collect();
+        let _ = writeln!(
+            out,
+            "- Requirements that bind {} and are not answered yes on evidence: {}.",
+            mode.words(),
+            list.join(", ")
+        );
+    }
+    if !any {
+        let _ = writeln!(out, "None.");
+    }
+
+    if !facts.identification.is_empty() {
+        let _ = writeln!(out, "\n## Identification\n");
+        head(&mut out, &["Item", "Answer"]);
+        for (item, answer) in &facts.identification {
+            row(&mut out, &[item, answer]);
+        }
+    }
+    let _ = writeln!(out, "\n## Statements");
+    for s in &facts.sections {
+        section(&mut out, facts, s, strict);
+    }
+    out
+}
+
+/// The product's page: a line for each standard, and the known
+/// departures of each one that has no statement yet.
+pub fn render_index(product: &ProductFacts, facts: &[Facts]) -> String {
+    let mut out = String::new();
+    mark(&mut out, "`product.toml`");
+    index(&mut out, product, facts);
+    out
+}
+
+/// The same page for a product whose facts are not at hand: no claim,
+/// and what the registry knows.
+pub fn registry_only(product: Product) -> String {
+    let mut out = String::new();
+    mark(&mut out, "no facts");
+    let nameless = ProductFacts {
+        product,
+        name: product.name().to_string(),
+        version: "the registry only".to_string(),
+        setting: None,
+    };
+    index(&mut out, &nameless, &[]);
+    out
+}
+
+fn index(out: &mut String, about: &ProductFacts, facts: &[Facts]) {
+    let (who, version, product) = (&about.name, &about.version, about.product);
+    let strict = about.setting.is_some();
+    let _ = writeln!(out, "# {who}: standards\n");
+    let _ = writeln!(
+        out,
+        "Self-assessed, for {version}. A standard without a statement has not been gone \
+         through row by row: nothing is claimed for it, and a short list of departures \
+         there is not a sign that it is met.\n"
+    );
+    head(
+        out,
+        &["Standard", "As delivered", "Under strict", "Statement"],
+    );
+    let of = |s: Standard| facts.iter().find(|f| f.standard == s);
+    // A standard is on the page when it has a statement or a row of its
+    // own (a row against one it references is told there).
+    let listed: Vec<Standard> = Standard::ALL
+        .into_iter()
+        .filter(|&s| {
+            of(s).is_some()
+                || closure(s, product)
+                    .iter()
+                    .any(|id| id.departure().standards().any(|c| c == s))
+        })
+        .collect();
+    for &s in &listed {
+        match of(s) {
+            Some(f) => row(
+                out,
+                &[
+                    s.document(),
+                    &Claim::of(f, product, Mode::Delivered).short(),
+                    &if strict {
+                        Claim::of(f, product, Mode::Strict)
+                    } else {
+                        Claim::Unavailable
+                    }
+                    .short(),
+                    &format!("[{0}.md]({0}.md)", s.key()),
+                ],
+            ),
+            None => row(out, &[s.document(), "no claim", "no claim", "none yet"]),
+        }
+    }
+    for &s in listed.iter().filter(|&&s| of(s).is_none()) {
+        let _ = writeln!(out, "\n## {}\n\nNo claim. Known so far:", s.document());
+        departures(out, s, product, strict);
+    }
+}

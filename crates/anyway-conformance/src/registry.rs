@@ -950,7 +950,9 @@ pub const DEPARTURES: &[Departure] = &[
             row(St::Ptp, PTP, "7.6.2.8", "A27", Unrated),
             row(St::Ptp, PTP, "8.2.4.3", "A29", Unrated),
         ],
-        "timeSource fixed at 0xA0; currentUtcOffsetValid taken from the NTP-kept clock",
+        "timeSource 0xA0 unless the program using the library says otherwise, also when \
+         NTP keeps the clock; currentUtcOffsetValid asks that NTP keeps it and, since phase \
+         2, that the offset is known",
         "taken from the real source",
         "Not built",
         None,
@@ -978,7 +980,7 @@ pub const DEPARTURES: &[Departure] = &[
             cl(St::Aes67, AES67, "3.19", Definition),
             cl(St::Aes67, AES67, "3.20", Definition),
         ],
-        "the grandmaster ID is an ELI-based identity, once the identity module is in",
+        "the grandmaster ID is an ELI-48 plus two octets, not an EUI-64",
         "the grandmaster ID defined as an EUI-64",
         "AES67-2023 4.0 lets the 1588-2019 basis stand",
         None,
