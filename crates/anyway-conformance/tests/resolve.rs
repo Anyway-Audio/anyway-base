@@ -491,3 +491,27 @@ fn routes_grandmaster_id_is_a_shortfall_too() {
             .applies_to(Product::Route)
     );
 }
+
+/// Route plays, sends and keeps time with Stream's library, so what the
+/// library departs in is Route's too (found while writing Route's phase,
+/// 2026-12-22). Not the unicast keep-alive: a unicast send of Route's
+/// belongs to an AES70 session of the receiver's own, which must keep it
+/// alive at least every 10 s, and ends with it.
+#[test]
+fn route_has_the_librarys_departures() {
+    for name in [
+        "aes67.domain-mismatch",
+        "aes67.rtcp",
+        "st2110-10.tsmode",
+        "sap.interval",
+        "sap.hold-cap",
+        "sap.ttl",
+        "ptp.leader-allow-list",
+        "ptp.port-states",
+        "ptp.time-source",
+    ] {
+        assert!(id(name).departure().applies_to(Product::Route), "{name}");
+    }
+    let keepalive = id("aes67.unicast-keepalive").departure();
+    assert!(!keepalive.applies_to(Product::Route));
+}

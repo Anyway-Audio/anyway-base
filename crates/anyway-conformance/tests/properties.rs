@@ -137,6 +137,13 @@ fn residual_snapshot(p: Product) -> DepartureSet {
             "mdns.conflict-hold",
             "nmos.bcp-003-01",
             "nmos.is-10",
+            "aes67.domain-mismatch",
+            "aes67.rtcp",
+            "sap.interval",
+            "sap.hold-cap",
+            "sap.ttl",
+            "ptp.port-states",
+            "ptp.time-source",
         ]),
         Product::Phone => ids(&[
             "st2110-10.ipv4-only",
@@ -233,6 +240,12 @@ fn today_snapshot(p: Product) -> DepartureSet {
                 "st2110-10.ipv4-only",
                 "mdns.conflict-hold",
                 "aes70.lock-managers",
+                "aes67.domain-mismatch",
+                "aes67.rtcp",
+                "st2110-10.tsmode",
+                "sap.interval",
+                "sap.hold-cap",
+                "sap.ttl",
                 "aes70.private-listener",
             ]);
         }

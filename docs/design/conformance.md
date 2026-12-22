@@ -234,14 +234,14 @@ Numbers in the "Was" column are the scorecard's 3.2 row labels.
 | `ptp.manufacturer-identity` | S11 | Stream, Route | 1588-2019 8.2.5.2 | 00-00-00 | An OUI or CID that the manufacturer owns | None is owned. An Administrator CID is not owned (802-2024 8.4.4.1) | none (stays residual) |
 | `ptp.profile-identifier` | S11a | Stream, Route | 1588-2019 I.3.1, I.4.1 | Reports the 2008 default profiles' identifiers (J.3.1, J.4.1) in CLOCK_DESCRIPTION | The 2019 identifiers | Not changed yet; the fix is phase 2 (added after the #157 review) | none |
 | `aes67.sync-fallback` | S13 | Stream, Route | AES67-2023 4.0 | Falls back to stream timing after 15 s without a lock | Time from PTP | Keeps playing | `--sync-failure` |
-| `aes67.domain-mismatch` | S14 | Stream | AES67-2023 8.2 (row 8.2-4, should) | Joins the stream's domain | Does not connect | Works with no set-up | none |
-| `aes67.rtcp` | S17 | Stream | AES67-2023 6.3 (6.3-11/12, should) | No RTCP | RTCP per RFC 3550 clause 6 | Not built | none |
+| `aes67.domain-mismatch` | S14 | Stream, Route | AES67-2023 8.2 (row 8.2-4, should) | Joins the stream's domain | Does not connect | Works with no set-up | none |
+| `aes67.rtcp` | S17 | Stream, Route | AES67-2023 6.3 (6.3-11/12, should) | No RTCP | RTCP per RFC 3550 clause 6 | Not built | none |
 | `aes67.unicast-keepalive` | S17 | Stream | AES67-2023 6.3 (6.3-13, should) | Sends on to a receiver that has gone | Stops within 60 s | Not built | none |
-| `st2110-10.tsmode` | S16 | Stream | ST 2110-10 8.7 (should) | Not written | Written | Older readers | `--timestamp-mode` |
+| `st2110-10.tsmode` | S16 | Stream, Route | ST 2110-10 8.7 (should) | Not written | Written | Older readers | `--timestamp-mode` |
 | `st2110-10.ipv4-only` | S19 | all | ST 2110-10 6.1 (should) | IPv4 only | IPv6 too | Not built | none |
-| `sap.interval` | S15 | Stream | RFC 2974 3.1 (SHOULD) | 1, 2, 4, 8, 16 s, then every 30 s | From the bandwidth, at least 300 s | As AES67 devices do | none |
-| `sap.hold-cap` | S15 | Stream | RFC 2974 3.2 | At most one hour | Ten intervals or one hour, whichever is greater | Sessions that have gone drop off | none |
-| `sap.ttl` | S15 | Stream | RFC 2974 (TTL rule; clause to confirm when the entry is written) | The stream's TTL | 255 | The SAP scope matches the stream's | none |
+| `sap.interval` | S15 | Stream, Route | RFC 2974 3.1 (SHOULD) | 1, 2, 4, 8, 16 s, then every 30 s | From the bandwidth, at least 300 s | As AES67 devices do | none |
+| `sap.hold-cap` | S15 | Stream, Route | RFC 2974 3.2 | At most one hour | Ten intervals or one hour, whichever is greater | Sessions that have gone drop off | none |
+| `sap.ttl` | S15 | Stream, Route | RFC 2974 (TTL rule; clause to confirm when the entry is written) | The stream's TTL | 255 | The SAP scope matches the stream's | none |
 | `mdns.conflict-hold` | S18 | Stream, Control, Route | RFC 6762 9 | Keeps the held name while it checks a conflict | As clause 9 says | No rename on a glitch | none |
 | `st2059-2.sm-tlv-off` | K3 | Clock | ST 2059-2:2021 6.12 (shall) | Off | Sent | linuxptp followers answer each one with a multicast error | `[st2059] sm_tlv` |
 | `ptp.management-filtered` | K5 | Clock | AES67-2023 A.2.3 | The firewall drops PTP management except from `PTP_MANAGERS` | Reachable | ER 1009 hardening | the list |
@@ -253,7 +253,7 @@ Numbers in the "Was" column are the scorecard's 3.2 row labels.
 |---|---|---|---|---|---|
 | `ptp.management-off` | S20 | Stream | AES67-2023 A.2.3; ST 2059-2 6.3 | No management answers | `--ptp-management off` |
 | `ptp.step-guard` | S21, R7 | Stream, Route | 1588-2019, following the master (clause to confirm); the reason is ER 1009 | Refuses a time step larger than the limit | `--ptp-max-step` |
-| `ptp.leader-allow-list` | S21 | Stream | 1588-2019 9.3 (BMCA input); 17.5 | Follows only listed grandmasters. Not `strict_ok` (revised after the #157 review): the standard's option, the acceptable master table of 17.5, filters by the sending port, not by grandmaster identity, so the list is refused under strict | allow-list flag |
+| `ptp.leader-allow-list` | S21 | Stream, Route | 1588-2019 9.3 (BMCA input); 17.5 | Follows only listed grandmasters. Not `strict_ok` (revised after the #157 review): the standard's option, the acceptable master table of 17.5, filters by the sending port, not by grandmaster identity, so the list is refused under strict | allow-list flag |
 | `st2110-10.no-traceable` | S22 | Stream | ST 2110-10 8.2 | No traceable line | `--name-grandmaster` |
 | `aes67.delay-mechanism-p2p` | S24 | Stream | AES67-2023 A.2.3 (E2E is the default) | P2P under the media profile. Whether A.2.3 allows it as an option: re-read when the entry is written | `--ptp-delay-mechanism p2p` |
 | `aes70.lock-silence-off` | C5 | Control | AES70-1-2024 26, rule 9 | Never releases a silent controller's locks | `Limits::lock_silence_ms = None` |
@@ -284,8 +284,8 @@ are built.
 | ID | Product | Standard, clause or audit row | What is missing |
 |---|---|---|---|
 | `aes67.master-ranges` | Stream, Route | AES67-2023 A.2.2 ranges (S8) | Interval ranges are fixed when serving under the AES67 profiles |
-| `ptp.port-states` | Stream | 1588-2019, audit row A2 | PRE_MASTER, UNCALIBRATED, PASSIVE |
-| `ptp.time-source` | Stream | 1588-2019, audit rows A27, A29 | timeSource fixed at 0xA0; currentUtcOffsetValid taken from the NTP-kept clock |
+| `ptp.port-states` | Stream, Route | 1588-2019, audit row A2 | PRE_MASTER, UNCALIBRATED, PASSIVE |
+| `ptp.time-source` | Stream, Route | 1588-2019, audit rows A27, A29 | timeSource fixed at 0xA0; currentUtcOffsetValid taken from the NTP-kept clock |
 | `aes67.p2p-profile` | Clock | AES67-2023 4.0 (default profile I.4) | ptp4l is rendered E2E only (K4) |
 | `aes67.gmid-eui64` | Stream, Clock, Route | AES67-2023 3.19, 3.20 (definitions) | After 2.3 the grandmaster ID is an ELI-based identity, not an EUI-64. Declared: 4.0 lets the 1588-2019 basis stand |
 | `aes70.exception-events` | Control | AES70-3-2024, rows R26, M27 | No exception notification |
@@ -397,7 +397,7 @@ CID is registered.
 |---|---|---|
 | Stream CLI (`anyway`) | `--conformance <spec>` on `ptp`, `receive`, `send` and `card` | Resolved once in `main.rs` where `cli_profile` and `profile_flags_refused` are today. The result goes into `PtpConfig` as `Resolved` |
 | Route CLI (`anyway-route run`) | `--conformance <spec>` | Pins the setting: changes over AES70 are refused while it is given |
-| Route patch file | Top-level key `conformance = "<spec>"` | Patch version 6 (`CONFORMANCE_VERSION`). Written only when it is not `anyway`, so a file without it stays at version 3, 4 or 5 and older Routes still read it (the docs/patch-file.md Frozen rule) |
+| Route, `conformance.toml` beside the patch file | `setting = "<spec>"` (12.4) | Changed 2026-12-22 (project manager) from a patch-file key, patch version 6: an older Route would refuse that patch and start silent |
 | Route page | Engine settings, "Conformance": global (Anyway / Strict); a list of standards with three states (inherit, strict, anyway); the active departures, each with its clause and an allow or deny control | Swiss style, terse. The page parses and resolves through WASM, so it shows a refusal before it sends anything. It sends through AES70 (`SetConformance`) |
 | Clock `clock.toml` | Top-level key `conformance = "<spec>"` | `timing`, `[st2059] sm_tlv` and the priority1 default come from the resolution. An explicit value that departs under strict is a parse error naming the file line and the clause |
 | Control (library) | `Limits::from(&Resolved)`, `FaceOptions::from(&Resolved)` | Library users can still build `Limits` by hand. The face reports what it was given |
@@ -574,7 +574,7 @@ The goal: a PICS or statement cannot go stale, because it is produced, not writt
 | Anyway versus strict | Run both and diff the `pmc` output and the SDP. Every field that differs maps to a registry ID. Nothing differs without one |
 | Clock | Render tests: strict gives `logAnnounceInterval 1`, `logMinDelayReqInterval 0`, priority1 128, `clockIdentity`, and the SM TLV on under strict st2059-2. CI against ptp4l with `pmc` GET |
 | Control | Strict: the device manager, subscription manager and root are lockable; lock silence is set; lightweight is on. The face tests run in both modes |
-| Route | Patch file golden test with `conformance` (version 6). Strict passes through to the engine (its `pmc` output matches Stream's strict). NMOS tags present. The page shows the refusal text from WASM |
+| Route | `conformance.toml` as 12.8 lists. Strict passes through to the engine (its `pmc` output matches Stream's strict). NMOS tags present. The page shows the refusal text from WASM |
 | Outside tools | The OCA tool (private run) and `nmos-testing` run in both modes. sdpoker runs over strict SDP |
 
 ---
@@ -589,7 +589,7 @@ No time estimates. Each phase lists what is involved.
 | 1 | Stream (new crate `anyway-conformance`) | Registry data for the 35 + 4 + 12 rows above, with clauses filled from the owned texts. Spec parser and printer. Resolver and conflict table. Identity module (2.3). The property tests in 6.1. Publish the crate. No change in behaviour |
 | 2 | Stream | `--conformance` on every command. `--aes67-defaults` as an alias. Refusals. Doctor, status and metrics. Connect the existing switches. Then the new code from section 4, in this order: AES67 master ranges; standard BMCA path; local-plan clockIdentity; SAP, TSMODE and fallback defaults; `card` and `ptp sys` under strict; mDNS conflict switch. Wire checks from 6.2 |
 | 3 | Control | Section 13. `Limits` and `FaceOptions` from `Resolved`. AnywayDevice v2 members (3.5). R74 refusal. Exception notifications. Client version reading |
-| 4 | Route | Section 12. Patch version 6 key. Pass-through to Stream and Control. Page control through WASM. Status view. NMOS tags. `Host::control_network`. The phone's device screen shows conformance |
+| 4 | Route | Section 12. `conformance.toml`. Pass-through to Stream and Control. Page control through WASM. Status view. NMOS tags. `Host::control_network`. The phone's device screen shows conformance |
 | 5 | Clock | `conformance` key in `clock.toml`. `timing`, SM TLV and priority1 defaults from the resolution. `clockIdentity` rendered. Management firewall under strict. P2P rendering |
 | 6 | all | Row data files. The statement generator and CI guards (section 5). Generate and publish the AES67 PICS and the AES70-3 statement |
 
@@ -835,7 +835,6 @@ section and sections 3 to 7 differ, this one is later and says why.
 | Where | What |
 |---|---|
 | Base | A release with `anyway-conformance` in it (0.1.0-beta.8 does not have it) |
-| Base, registry | The rows of 12.2 |
 | Stream | A release with pull request 160 |
 | Stream | **New** `PtpConfig::set_conformance(&Resolved) -> Result<(), MixedAnnexA>`: the mapping from the resolution to `profile` (`Aes67Defaults` when the four Annex A rows are off) and `election`, with the refusal of a mix. It is in the command today (`tools/anyway-cli/src/conformance.rs`, `choose`), where Route cannot use it. The command then calls it too, so the rule is written once |
 | Control | A release with section 13's AnywayDevice members |
@@ -844,20 +843,18 @@ section and sections 3 to 7 differ, this one is later and says why.
 Moving to that Stream release is a change by itself, and comes first (12.3): it changes every
 engine's clockIdentity whether or not the setting is built.
 
-### 12.2 Registry rows to correct
+### 12.2 Registry rows
 
-Route sends and receives with Stream's library, so rows that are in the library, not in the
-`anyway` command, are Route's too. Today they name Stream alone, and a statement for Route would
-leave them out. Read each against Route's code before adding it:
+Route sends, receives and keeps time with Stream's library, so rows that are in the library, not in
+the `anyway` command, are Route's too. Nine named Stream alone until 2026-12-22 and now have Route:
+`ptp.leader-allow-list` (from 131 on), `ptp.port-states`, `ptp.time-source`, `aes67.rtcp`,
+`aes67.domain-mismatch`, `st2110-10.tsmode`, `sap.interval`, `sap.hold-cap` and `sap.ttl`. No
+statement for Route may be made with a registry older than that.
 
-| Row | Why it is Route's |
-|---|---|
-| `ptp.leader-allow-list` | SetTrustedLeaders gives the list to every clock (131) |
-| `ptp.port-states`, `ptp.time-source` | the same clock |
-| `aes67.rtcp`, `aes67.unicast-keepalive` | the same sender and receiver |
-| `aes67.domain-mismatch` | `Runner` starts a clock in the domain the stream names |
-| `st2110-10.tsmode` | the same description writer; Route has no flag for it |
-| `sap.interval`, `sap.hold-cap`, `sap.ttl` | the same announcer |
+`aes67.unicast-keepalive` is **not** Route's. A unicast send belongs to an AES70 session from the
+receiver's own address, which must keep it alive at least every 10 s; it ends within a second of the
+session, which is closed after three intervals, so about 31 s after the receiver goes. The 60 s of
+AES67-2023 6.3 are met.
 
 When Route pins the Stream release with 160, add `(Product::Route, "<Route's release>")` to the
 `retired` list of `ptp.clock-identity` and `ptp.profile-identifier`. `aes67.master-ranges` stays:
@@ -913,17 +910,36 @@ the old identity are described again by Stream; no Route code is needed, and a t
 
 `anyway-route-core` gains `anyway-conformance` and a module `conformance.rs`.
 
-**Kept where.** The patch file's top-level key `conformance`, a string, as 3.1 says: **new**
-`CONFORMANCE_VERSION = 6` in `patch.rs`, handled as `LOCATION_VERSION` is (read past in an older
-version, `file_version()` gives 6 only when the key is not `anyway`, exact bytes kept once as
-`patch.toml.v<n>`). A `conformance` that does not parse is `ReadError::Contradicts` with the
-parser's words.
+**Kept where.** In a file of its own beside the patch file, `conformance.toml` (project manager,
+2026-12-22), so that going back a release never costs the audio: an older Route does not read the
+file, keeps playing, and runs `anyway`.
 
-> To settle before building: an older Route refuses a version 6 file and starts with an **empty
-> patch**, so going back a release silences a strict engine until the kept copy is put back. Pull
-> request 131 keeps its guards in a file of its own for a related reason. A `conformance.toml`
-> beside the patch would be read past by an older Route, which would then run `anyway` without
-> saying so. The approved design is the patch key.
+```toml
+# The conformance setting, kept by Anyway Route.
+version = 1
+setting = "strict,ptp.serve-hold=on"
+```
+
+Read and written as `guards.rs` does `ptp-guards.toml` (whole or not at all, at most 16 KiB read),
+with these rules:
+
+- **No file** is `anyway`. SetConformance with `anyway` writes the file all the same, so that it is
+  known to have been chosen.
+- **Unknown keys are read past** and named in the history. A `version` above 1 is read the same way:
+  it says who wrote the file, and refuses nothing.
+- **An item this version does not know** (a departure or a standard from a later registry) is left
+  out, the rest applies, and the history names it. `Spec::parse` refuses the whole text, so Base
+  needs a **new** `Spec::parse_known`, which gives the spec and the items left out. It is for the
+  file only: the command line and SetConformance still refuse, naming the nearest.
+- **A file that does not read** (not TOML, no `setting`, a global that is no level) is `anyway`, with
+  a history line and a **new** standing alert, `conformance not read` (warn), until the setting is
+  given again. It does not fail closed to strict, as the guards fail closed: strict may refuse to
+  play a stream.
+- **A start never writes the file**, so an older version that read past something does not lose it.
+- **At every start** the history says what applies, with or without a file: `conformance: <status
+  line> (from <source>)`, then the items left out. After going back a release and forward again, the
+  history shows which starts ran what. An older Route writes no such line; that is how its starts
+  are told apart.
 
 **The state.**
 
@@ -936,12 +952,13 @@ pub struct Conformance {
 }
 ```
 
-- At the start: `Setting::new()`, `apply(File, patch)`, `apply(CommandLine, flag)`. The command
+- At the start: `Setting::new()`, `apply(File, ...)`, `apply(CommandLine, flag)`. The command
   line pins it.
 - `Core::set_conformance(unix_ms, text) -> Result<(), Refused>` replaces the whole setting. It
   makes a new `Setting` with the text as its `Runtime` layer **and no file layer**: an override
   beats a global from any source, so keeping the file's would leave its overrides in force after
-  someone sets `strict`. The text is then written to the patch, where the next start reads it.
+  someone sets `strict`. The spec is then written to `conformance.toml`, where the next start
+  reads it.
 - The order: pinned by `--conformance` (a **new** `Refused::ConformancePinned`; `Pinned` is
   `--pinned`'s, with other words), parse, resolve with `flags` plus
   `ptp.leader-allow-list` when the trusted-leader list is on, then save, then take. A refusal
@@ -964,8 +981,8 @@ pub struct Conformance {
 departures. **New** `--conformance <SPEC>` on `run`. A spec that does not parse, or a refusal at
 the start, is said in the crate's words with exit status 2; `run` returns 1 for every error today,
 so it needs an error type that carries the status. Resolve before the interface is waited for, so
-that the service manager sees it at once. A patch file's setting that the flags contradict is the
-same refusal: strict is never dropped to make the engine start.
+that the service manager sees it at once. A kept setting that the flags contradict is the same
+refusal: strict is never dropped to make the engine start.
 
 ### 12.5 Step 3: what the engine does with it
 
@@ -977,6 +994,7 @@ same refusal: strict is never dropped to make the engine start.
 | `aes67.no-ptp`, `ptp.step-guard`, `ptp.leader-allow-list` | Refused at the start or at the change (12.4) |
 | `aes70.lock-managers` | `FaceOptions::from(&resolved)` in `control/mod.rs`. Read when the face is built, so a change at run time holds from the next start, and the history line says so |
 | `aes70.private-listener` | Nothing: the page keeps 8080. Residual |
+| `st2110-10.tsmode` | `send_runner.rs` asks Stream for TSMODE and TSDELAY on the `SendConfig`. Where the delay to the send is not known (a virtual card), it stays, and is shown as residual, as `anyway send --card` does |
 | everything else | Residual or a shortfall: shown, not changed |
 
 **No fallback to the stream's clock.** The refusal in Stream's command (`fallback_refused`) is not
@@ -1030,8 +1048,8 @@ setting of its own (3.6).
 
 ### 12.7 Step 5: where it is shown
 
-- **The status line**, `Resolved::status_line()` as it is: a history line at the start when a
-  setting was given, and at every change. With `anyway` and nothing given, nothing is said.
+- **The status line**, `Resolved::status_line()`: a history line at every start (12.4) and at every
+  change.
 - **The page and the phone**: a line for each engine, built in `anyway-route-core/src/view/` (a
   **new** `conformance.rs`, not `status.rs`, which is about a channel's counts), so both show the
   same words. Each ID opens its row.
@@ -1048,8 +1066,11 @@ setting of its own (3.6).
 Each written to fail first.
 
 - Core: the file, flag and run-time layers; `strict` set at run time over a file with an override
-  leaves no override; refusals change nothing; pinned, `--pinned`, `--read-only`; version 6 written
-  only when needed, and versions 3 to 5 byte for byte as before.
+  leaves no override; refusals change nothing; pinned, `--pinned`, `--read-only`; the patch
+  file is not touched by any of it.
+- The file: unknown keys, a higher `version` and an unknown item each keep the rest of the setting
+  and are said; a damaged file gives `anyway` with the alert; no start writes the file; every start
+  says what applies.
 - Core: a list set under strict is refused; strict set with a list on is refused; both taken with
   `ptp.leader-allow-list=on`.
 - Runner, with `recording_ptp`: strict gives every clock started `Aes67Defaults` and
@@ -1065,8 +1086,8 @@ Each written to fail first.
 
 ### 12.9 In what pieces
 
-1. 12.3, with the new Stream release. Release this one even if the rest waits.
-2. 12.2 in Base, and 12.1's `set_conformance` in Stream.
+1. 12.3, with the new Stream release. It ships alone (project manager, 2026-12-22).
+2. `Spec::parse_known` in Base, and 12.1's `set_conformance` in Stream, after 160 has merged.
 3. 12.4 and 12.5 together: a setting that is shown but not carried out would be false.
 4. 12.6 and 12.7.
 5. `conformance/` facts and statements (section 11), once the engine reads the setting.
@@ -1093,7 +1114,8 @@ so the numbers of 13.2 are free. Whoever merges second checks `NUMBERS.md` again
 ### 13.2 Piece 1: AnywayDevice, class version 2
 
 3.5 gives four properties. Four are raised one by one, so a controller could show the new spec
-beside the old list. **One property with all of it** is used instead, as `Clock` and
+beside the old list. **One property with all of it** is used instead
+(confirmed by the project manager, 2026-12-22), as `Clock` and
 `TrustedLeaders` are.
 
 | ID | Member | Need |
