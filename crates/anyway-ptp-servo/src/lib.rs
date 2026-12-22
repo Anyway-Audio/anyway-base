@@ -17,7 +17,7 @@
 //!   outlier gating, and an uncertainty that grows honestly in holdover.
 //! * [`AdaptiveServo`]: a bank of Kalman filters for clocks of every
 //!   class, steering from the one that has lately predicted best, so no
-//!   oscillator model is given (`anyway phc sys`'s default).
+//!   oscillator model is given. On trial: no program's default yet.
 //! * [`DelayFilter`] and [`Exchange`]: from the four timestamps of IEEE
 //!   1588-2019 11.3 to a [`Sample`], with a moving median of the path delay
 //!   as ptp4l's default `delay_filter` does, so both servos see the same

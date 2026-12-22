@@ -21,6 +21,8 @@ repository and are in
   reading's bracket that a clock's rate is about to move, as seen on a
   Raspberry Pi 5, and `Servo::expect_change` takes it. The adaptive
   servo then follows more closely for ten seconds; the others ignore it.
+  No program should take the adaptive servo as its default yet: it was
+  tuned on the runs it has been judged on.
 - **Breaking** (`anyway-ptp-servo`, settling): `ServoKind` gains
   `Adaptive` and `replay::Program` gains `Anyway`, and both enums are now
   `#[non_exhaustive]`, so a `match` on either needs a `_` arm. Later

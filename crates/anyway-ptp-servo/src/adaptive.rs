@@ -10,13 +10,12 @@
 //! away when the clock's frequency moves; told too much, it follows the
 //! reading noise as PI does. The recorded runs of a Raspberry Pi 5's
 //! system clock have both: quiet stretches, and moments when the
-//! frequency changes by tens of ppb in seconds. Replayed through two such
-//! runs, the Kalman servo with the crystal model has a p99 of 130 and
-//! 160 ns where PI has 92 and 59; this servo has 83 and 56, with a lower
-//! RMS than PI in five of the six runs. On the modelled clock it is within
-//! 4 % of a Kalman filter told the true model. See `RESULTS.md`, "The
-//! system clock", which says also what these six runs cannot show: the
-//! servo's settings were chosen on them.
+//! frequency changes by tens of ppb in seconds. This servo has a lower RMS
+//! than PI in all six of the first bench session's runs, replayed. On the
+//! modelled clock it is within 4 % of a Kalman filter told the true model.
+//! See `RESULTS.md`, "The system clock", which says also what those runs
+//! cannot show: the servo's settings were chosen on them. It is no
+//! program's default until a run it was not tuned on supports it.
 //!
 //! How (no allocation, `no_std`):
 //!
@@ -25,24 +24,31 @@
 //!   them see the same readings whatever is chosen.
 //! * Filter `i` models random-walk frequency noise of
 //!   `rwfm_min_adev_1s × 2^i` at 1 s (`q = 3 (1e9 σ)²` ppb²/s, as
-//!   [`crate::KalmanServo`]), from 10⁻¹¹ to 2 × 10⁻⁸ by default: an OCXO
-//!   to a Pi running hot.
+//!   [`crate::KalmanServo`]), from 10⁻¹¹ to 3 × 10⁻⁷ by default: from an
+//!   OCXO to ten times a Pi running hot. A clock that wanders more than
+//!   that is followed no better than by PI, and less evenly.
 //! * Each filter's one-step prediction error is averaged (exponentially,
-//!   over `select_time_s`, 32 s); the filter with the
-//!   smallest is followed. This is the textbook choice between models by
-//!   their prediction error; the clock's wander may change, and the
-//!   choice follows it within tens of seconds.
+//!   over `select_time_s`, 32 s, or 16 readings if that is longer); the
+//!   filter with the smallest is followed. This is the textbook choice
+//!   between models by their prediction error; the clock's wander may
+//!   change, and the choice follows it within tens of seconds.
 //! * Warned that the clock's rate is about to move
 //!   ([`Servo::expect_change`], from the width of a reading's bracket:
 //!   [`crate::bracket`]), it follows a filter of at least
 //!   `warned_rwfm_adev_1s` for `warned_for_s`, without waiting for the
 //!   prediction errors to show it.
-//! * The reading noise is estimated from the unsteered phase's second
-//!   differences, which wander does not reach at these intervals, so the
-//!   filters' gains do not depend on a stated noise.
-//! * A reading whose prediction error is beyond `gate_sigma` standard
-//!   deviations of the chosen filter is not used, unless
-//!   `gate_max_run` come in a row (then the clock really moved).
+//! * The reading noise is estimated from the last 128 second differences
+//!   of the unsteered phase, which wander does not reach at these
+//!   intervals, those far beyond their median left out. A stated noise
+//!   (`measurement_std_ns`) is used until there are five of them, and not
+//!   after.
+//! * A reading further from the prediction than `gate_sigma` standard
+//!   deviations is passed over. Not so when more follow on the same side:
+//!   a second, further off than the first, that a clock as wide as a
+//!   crystal can be would give (its rate has begun to move); a third, when
+//!   the three are off in proportion to time (its rate has jumped); or the
+//!   `gate_max_run`th in a row (a step). A jump or a step is taken as what
+//!   it is: the rest of what the filters know stays.
 //! * Steering: the frequency is set to cancel the chosen filter's rate
 //!   and remove its offset over `steer_intervals` intervals (1: all of it
 //!   by the next reading, as the estimate is already filtered).
@@ -52,7 +58,7 @@ use crate::math::{abs, sqrt};
 use crate::{Decision, Estimate, Sample, Servo, ServoKind, ServoState, StampSource, StepPolicy};
 
 /// The number of filters in the bank.
-pub const FILTERS: usize = 12;
+pub const FILTERS: usize = 16;
 
 /// The adaptive servo's settings.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -75,11 +81,15 @@ pub struct AdaptiveConfig {
     pub steer_intervals: f64,
     /// Readings beyond this many standard deviations are not used ...
     pub gate_sigma: f64,
-    /// ... unless this many come in a row.
+    /// ... unless this many come in a row on one side: then the reference
+    /// or the clock has really stepped. (A jump of the rate, told by
+    /// readings that move away in proportion to time, is taken after
+    /// three.)
     pub gate_max_run: u32,
     /// The reading noise to start from, one standard deviation, ns;
     /// `None` for the stamp source's (20 ns hardware and PPS, 5 µs
-    /// software). It is then estimated.
+    /// software). After five readings or so it is estimated from the
+    /// readings alone, whatever is stated here.
     pub measurement_std_ns: Option<f64>,
 }
 
@@ -93,7 +103,7 @@ impl Default for AdaptiveConfig {
             warned_for_s: 10.0,
             steer_intervals: 1.0,
             gate_sigma: 6.0,
-            gate_max_run: 3,
+            gate_max_run: 8,
             measurement_std_ns: None,
         }
     }
@@ -101,12 +111,21 @@ impl Default for AdaptiveConfig {
 
 /// The smallest reading variance it will believe, ns² (0.5 ns).
 const R_FLOOR: f64 = 0.25;
-/// Readings before the gate is used: until then the filters' variances
-/// still come from the start, not from the clock, and a reading the
-/// gate threw out would be one the frequency estimate needed (simulated
-/// at 4 per second: a start that took 2.5 s to stay within 100 ns, with
-/// three good readings passed over).
-const GATE_AFTER: u64 = 20;
+/// The filter followed until there are readings to choose by, and the one
+/// asked whether a clock could do what the filter followed finds unlikely:
+/// as wide as a crystal can be (2 × 10⁻⁸ at 1 s with the default first
+/// filter).
+const CRYSTAL: usize = 11;
+/// Second differences the reading noise is estimated from.
+const DIFFERENCES: usize = 128;
+/// Of those, before the estimate is used at all.
+const FEWEST_DIFFERENCES: usize = 5;
+/// The median of a squared standard normal value.
+const MEDIAN_SQUARE: f64 = 0.454_936;
+/// The mean of a squared standard normal value among those within 3.
+const MEAN_SQUARE_WITHIN_3: f64 = 0.973_34;
+/// The most one reading counts in the average that chooses the filter.
+const MOST_WEIGHT: f64 = 1.0 / 16.0;
 /// The frequency's variance before the first estimate, ppb² (100 ppm).
 const P11_START: f64 = 1e10;
 
@@ -149,10 +168,23 @@ impl Filter {
         self.p = [[p00.max(0.0), p01], [p01, p11.max(1e-12)]];
     }
 
-    /// The variance of the phase `t` seconds on with no reading.
-    fn variance_after(&self, t: f64) -> f64 {
+    /// The variance of the phase `t` seconds on with no reading, the clock
+    /// wandering with `q`.
+    fn variance_after(&self, t: f64, q: f64) -> f64 {
         let p = self.p;
-        p[0][0] + 2.0 * t * p[0][1] + t * t * p[1][1] + self.q * t * t * t / 3.0
+        p[0][0] + 2.0 * t * p[0][1] + t * t * p[1][1] + q * t * t * t / 3.0
+    }
+
+    /// The clock moved by `nu` from what was predicted, all at once, or
+    /// (`over_s`) as its rate jumped that long ago: the uncertainty is
+    /// widened in that direction, so that the next update takes the move
+    /// for what it is and leaves the rest of the state alone.
+    fn moved(&mut self, nu: f64, over_s: Option<f64>) {
+        let rate = over_s.map_or(0.0, |t| nu / t);
+        self.p[0][0] += nu * nu;
+        self.p[0][1] += nu * rate;
+        self.p[1][0] = self.p[0][1];
+        self.p[1][1] += rate * rate;
     }
 }
 
@@ -179,9 +211,29 @@ pub struct AdaptiveServo {
     dt1: f64,
     /// How long a warning still holds, s.
     warned_s: f64,
+    /// The squared second differences seen last, each brought to one
+    /// reading's variance, and how many there are.
+    differences: [f64; DIFFERENCES],
+    seen: usize,
+    /// The readings gated in a row, all on one side: how many, how far off
+    /// the first two were, and over what time.
     gated_run: u32,
+    run_first: [f64; 2],
+    run_s: f64,
     gated: u64,
     rejected: u64,
+}
+
+/// What the gate makes of a reading.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Verdict {
+    /// Within it.
+    Use,
+    /// An outlier, as far as can be told: not used.
+    PassOver,
+    /// The last of a run that is no outlier: a step, or (`Some`) a jump of
+    /// the rate that long ago, s.
+    Moved(Option<f64>),
 }
 
 fn sq(x: f64) -> f64 {
@@ -200,7 +252,7 @@ impl AdaptiveServo {
             freq0: current_freq_ppb,
             control: 0.0,
             filters: [Filter::default(); FILTERS],
-            chosen: FILTERS - 1,
+            chosen: CRYSTAL,
             r: Self::default_r(&cfg, source),
             count: 0,
             last_local: 0,
@@ -209,7 +261,11 @@ impl AdaptiveServo {
             u2: 0.0,
             dt1: 0.0,
             warned_s: 0.0,
+            differences: [0.0; DIFFERENCES],
+            seen: 0,
             gated_run: 0,
+            run_first: [0.0; 2],
+            run_s: 0.0,
             gated: 0,
             rejected: 0,
         };
@@ -259,12 +315,13 @@ impl AdaptiveServo {
             f.p = [[self.r, 0.0], [0.0, P11_START]];
             f.err = 0.0;
         }
-        self.chosen = FILTERS - 1;
+        self.chosen = CRYSTAL;
         self.count = 1;
         self.last_local = s.local_ns;
         self.stepped_ns = 0.0;
         self.u2 = u;
         self.dt1 = 0.0;
+        self.seen = 0;
         self.gated_run = 0;
     }
 
@@ -276,20 +333,99 @@ impl AdaptiveServo {
         }
     }
 
-    /// The reading noise from the unsteered phase's second difference:
+    /// The reading noise from the unsteered phase's second differences:
     /// for white phase noise of variance R, readings `dt1` then `dt2`
     /// apart, `u2 - u1 - (u1 - u0) dt2/dt1` has variance
     /// `R (1 + (1 + ρ)² + ρ²)`, ρ = dt2/dt1.
+    ///
+    /// Those far beyond what their median allows are left out: an outlier
+    /// is in three of them, and however large it is, it moves the median by
+    /// a few ranks only. An
+    /// estimate that outliers could raise would open the gate that keeps
+    /// them out.
     fn learn_r(&mut self, u: f64, dt2: f64) {
         if self.count < 3 || self.dt1 <= 0.0 {
             return;
         }
         let rho = dt2 / self.dt1;
         let d2 = u - self.u2 - (self.u2 - self.u1) * rho;
-        let k = 1.0 + sq(1.0 + rho) + sq(rho);
-        let obs = (d2 * d2 / k).min(25.0 * self.r);
-        let alpha = 1.0 / ((self.count - 2) as f64).clamp(1.0, 128.0);
-        self.r = ((1.0 - alpha) * self.r + alpha * obs).max(R_FLOOR);
+        let one = d2 * d2 / (1.0 + sq(1.0 + rho) + sq(rho));
+        if !one.is_finite() {
+            return;
+        }
+        self.differences[self.seen % DIFFERENCES] = one;
+        self.seen += 1;
+        if self.seen < FEWEST_DIFFERENCES {
+            return;
+        }
+        let mut held = self.differences;
+        let held = &mut held[..self.seen.min(DIFFERENCES)];
+        let (_, median, _) = held.select_nth_unstable_by(held.len() / 2, |a, b| a.total_cmp(b));
+        // The median tells which to leave out; the mean of the rest is the
+        // steadier figure.
+        let limit = 9.0 * *median / MEDIAN_SQUARE;
+        let (mut sum, mut n) = (0.0, 0.0);
+        for x in held.iter().filter(|x| **x <= limit) {
+            sum += x;
+            n += 1.0;
+        }
+        self.r = (sum / n / MEAN_SQUARE_WITHIN_3).max(R_FLOOR);
+    }
+
+    /// Whether a reading at `u`, `dt` after the last, is to be used.
+    fn judge(&mut self, u: f64, dt: f64) -> Verdict {
+        if self.count < 4 && self.seen == 0 {
+            // The second reading: there is no rate to hold it against.
+            return Verdict::Use;
+        }
+        let mut by = self.filters[self.chosen];
+        by.predict(dt);
+        let nu = u - by.theta;
+        if sq(nu) <= sq(self.cfg.gate_sigma) * (by.p[0][0] + self.r) {
+            self.gated_run = 0;
+            return Verdict::Use;
+        }
+        if self.gated_run > 0 && (nu > 0.0) != (self.run_first[0] > 0.0) {
+            // On the other side: not one move.
+            self.gated_run = 0;
+        }
+        if self.gated_run == 0 {
+            self.run_s = 0.0;
+        } else {
+            // A second one, on the same side and further off: the filter
+            // followed may be too sure of a rate that has begun to move.
+            // If a clock as wide as a crystal can be would do this, it is
+            // the clock. (Like outliers in a row are equally far off.)
+            let mut wide = self.filters[CRYSTAL.max(self.chosen)];
+            wide.predict(dt);
+            if abs(nu) > 1.25 * abs(self.run_first[0])
+                && sq(u - wide.theta) <= sq(self.cfg.gate_sigma) * (wide.p[0][0] + self.r)
+            {
+                self.gated_run = 0;
+                return Verdict::Use;
+            }
+        }
+        self.gated_run += 1;
+        self.run_s += dt;
+        match self.gated_run {
+            1 | 2 => self.run_first[self.gated_run as usize - 1] = nu,
+            3 => {
+                // Off by 1, 2 and 3 parts: the rate jumped before the
+                // first. A step, or a run of like outliers, is 1, 1, 1.
+                let [a, b] = [self.run_first[1], nu].map(|x| x / self.run_first[0]);
+                if (1.5..3.0).contains(&a) && (2.2..4.5).contains(&b) {
+                    self.gated_run = 0;
+                    return Verdict::Moved(Some(self.run_s));
+                }
+            }
+            _ => {}
+        }
+        if self.gated_run >= self.cfg.gate_max_run.max(1) {
+            self.gated_run = 0;
+            return Verdict::Moved(None);
+        }
+        self.gated += 1;
+        Verdict::PassOver
     }
 }
 
@@ -325,37 +461,24 @@ impl Servo for AdaptiveServo {
         self.u2 = u;
         self.dt1 = dt;
 
-        // The gate, on the filter followed now.
-        let g = self.cfg.gate_sigma;
-        let chosen = self.filters[self.chosen];
-        let mut c = chosen;
-        c.predict(dt);
-        let s_chosen = c.p[0][0] + self.r;
-        let far = sq(u - c.theta) > g * g * s_chosen;
-        let use_it = if self.count > GATE_AFTER && far && self.gated_run < self.cfg.gate_max_run {
-            self.gated_run += 1;
-            self.gated += 1;
-            false
-        } else {
-            self.gated_run = 0;
-            true
-        };
-
-        let alpha = (dt / self.cfg.select_time_s.max(dt)).min(1.0);
+        let verdict = self.judge(u, dt);
+        let alpha = (dt / self.cfg.select_time_s.max(dt)).min(MOST_WEIGHT);
         let r = self.r;
         let first = self.count == 2;
         for f in self.filters.iter_mut() {
             f.predict(dt);
-            if use_it {
-                let nu = u - f.theta;
-                let e = nu * nu;
-                f.err = if first {
-                    e
-                } else {
-                    (1.0 - alpha) * f.err + alpha * e
-                };
-                f.update(nu, r);
+            let nu = u - f.theta;
+            match verdict {
+                Verdict::PassOver => continue,
+                Verdict::Moved(over_s) => {
+                    // No filter foresees a jump: it says nothing of which
+                    // is the better one.
+                    f.moved(nu, over_s);
+                }
+                Verdict::Use if first => f.err = nu * nu,
+                Verdict::Use => f.err += alpha * (nu * nu - f.err),
             }
+            f.update(nu, r);
         }
         if self.count > 3 {
             let mut best = 0;
@@ -451,8 +574,11 @@ impl Servo for AdaptiveServo {
         if self.count < 2 {
             return None;
         }
+        // The clock may wander more than the filter followed says, as the
+        // choice is made on a short time: the next one's wander is stated.
+        let next = (self.chosen + 1).min(FILTERS - 1);
         Some(sqrt(
-            self.filters[self.chosen].variance_after(elapsed_s.max(0.0)),
+            self.filters[self.chosen].variance_after(elapsed_s.max(0.0), self.filters[next].q),
         ))
     }
 
@@ -606,6 +732,271 @@ mod tests {
         assert!((h + 12_345.0).abs() < 0.5, "{h}");
         assert_eq!(s.freq_ppb(), h);
         assert_eq!(s.kind(), ServoKind::Adaptive);
+    }
+
+    /// The true offsets of a clock 15 ppm fast that wanders as a Raspberry
+    /// Pi's does, read once an interval with 18 ns of noise and what
+    /// `extra` adds, under `s`.
+    fn loop_with(
+        s: &mut dyn Servo,
+        n: usize,
+        dt: f64,
+        seed: u64,
+        mut extra: impl FnMut(usize, &mut Rng) -> f64,
+    ) -> Vec<f64> {
+        let (mut clock, mut read) = (Rng::new(seed), Rng::new(seed ^ 999));
+        s.set_interval(dt);
+        let (mut theta, mut y, mut freq, mut stepped) = (300.0, 15_000.0, 0.0, 0.0);
+        let mut out = Vec::new();
+        for k in 0..n {
+            let noise = 18.0 * read.gauss() + extra(k, &mut read);
+            let d = s.sample(&Sample {
+                local_ns: (k as f64 * dt * 1e9 + stepped) as i64,
+                offset_ns: theta + noise,
+                delay_ns: None,
+                source: StampSource::Hardware,
+            });
+            theta += d.step_ns;
+            stepped += d.step_ns;
+            freq = if d.freq_ppb.is_finite() {
+                d.freq_ppb
+            } else {
+                freq
+            };
+            out.push(theta);
+            theta += (y + freq) * dt;
+            y += 1.75 * 3.0_f64.sqrt() * dt.sqrt() * clock.gauss();
+        }
+        out
+    }
+
+    fn rms(x: &[f64]) -> f64 {
+        (x.iter().map(|v| v * v).sum::<f64>() / x.len() as f64).sqrt()
+    }
+
+    /// The Kalman servo with this clock's model, to be held against.
+    fn kalman() -> crate::KalmanServo {
+        crate::KalmanServo::new(
+            crate::KalmanConfig {
+                wfm_adev_1s: 1e-9,
+                rwfm_adev_1s: 3e-9,
+                ..Default::default()
+            },
+            StampSource::Hardware,
+            0.0,
+        )
+    }
+
+    /// Outliers now and then, for good: they must not widen the gate that
+    /// keeps them out. (Before, 2 % of 1 µs gave 52 ns RMS where the Kalman
+    /// servo has 18, and of 10 µs 156.)
+    #[test]
+    fn repeated_outliers_do_not_open_the_gate() {
+        for (share, size, dt) in [
+            (0.02, 5e2, 1.0),
+            (0.02, 1e3, 1.0),
+            (0.02, 1e4, 1.0),
+            (0.05, 1e3, 0.125),
+            (0.05, 1e6, 1.0),
+        ] {
+            let mut worst: f64 = 0.0;
+            for seed in 0..4 {
+                let run = |s: &mut dyn Servo| {
+                    let o = loop_with(s, 4_000, dt, seed, |k, r| {
+                        let hit = r.chance(share);
+                        if k > 300 && hit {
+                            size
+                        } else {
+                            0.0
+                        }
+                    });
+                    rms(&o[1_000..])
+                };
+                let (a, k) = (run(&mut servo()), run(&mut kalman()));
+                worst = worst.max(a / k);
+            }
+            assert!(
+                worst < 1.3,
+                "{share} of {size} ns at {dt} s: {worst} times the Kalman servo's"
+            );
+        }
+    }
+
+    /// A few bad readings in a row are not a move of the clock, and leave
+    /// nothing behind. (Before, the fourth was taken whole: 45 µs off, and
+    /// a quarter of an hour to be back within 200 ns.)
+    #[test]
+    fn a_run_of_outliers_is_passed_over() {
+        for run in 1..=6 {
+            for (size, seed) in [5e2, 1e3, 1e4, 1e6]
+                .into_iter()
+                .flat_map(|z| [(z, 1), (z, 2), (z, 3)])
+            {
+                let mut s = servo();
+                let o = loop_with(&mut s, 2_000, 1.0, seed, |k, _| {
+                    if (1_500..1_500 + run).contains(&k) {
+                        size
+                    } else {
+                        0.0
+                    }
+                });
+                let worst = o[1_500..].iter().fold(0.0_f64, |a, x| a.max(x.abs()));
+                assert!(worst < 200.0, "{run} readings {size} ns off: {worst} ns");
+            }
+        }
+    }
+
+    /// An outlier before the servo has settled. (Before, no gate for the
+    /// first 20 readings: one of 1 ms at the fifth cost 270 to 485 µs for a
+    /// minute.)
+    #[test]
+    fn an_early_outlier_is_passed_over() {
+        for at in 3..25 {
+            for seed in 0..4 {
+                let mut s = servo();
+                let o = loop_with(
+                    &mut s,
+                    200,
+                    1.0,
+                    seed,
+                    |k, _| {
+                        if k == at {
+                            1e6
+                        } else {
+                            0.0
+                        }
+                    },
+                );
+                let worst = o[at..].iter().fold(0.0_f64, |a, x| a.max(x.abs()));
+                assert!(worst < 400.0, "at reading {at}: {worst} ns");
+            }
+        }
+    }
+
+    /// Good readings at the start are all used: a filter chosen on a few
+    /// of them is too sure of its rate to say which are good.
+    #[test]
+    fn no_good_reading_is_passed_over_at_the_start() {
+        let mut passed = 0;
+        for seed in 0..400 {
+            let mut s = servo();
+            loop_with(&mut s, 20, 0.25, seed, |_, _| 0.0);
+            passed += s.gated();
+        }
+        assert!(passed <= 4, "{passed} of 8000");
+    }
+
+    /// A real step of the reference is followed, by a slew, and leaves the
+    /// learnt rate as it was; so is a real jump of the rate.
+    #[test]
+    fn a_real_step_and_a_real_jump_of_the_rate_are_followed() {
+        let mut s = servo();
+        let o = loop_with(&mut s, 700, 1.0, 5, |k, _| if k >= 500 { 1e5 } else { 0.0 });
+        // The reading is 100 µs up for good: the clock goes 100 µs down.
+        assert!((o[530] + 1e5).abs() < 200.0, "{}", o[530]);
+        // A clock whose rate jumps by 2 ppm at once.
+        let (mut s, mut rng) = (servo(), Rng::new(3));
+        let (mut theta, mut y, mut worst_late) = (0.0, 1_000.0, 0.0_f64);
+        for i in 0..400 {
+            if i == 300 {
+                y += 2_000.0;
+            }
+            let d = s.sample(&Sample {
+                local_ns: i * 1_000_000_000,
+                offset_ns: theta + 18.0 * rng.gauss(),
+                delay_ns: None,
+                source: StampSource::Hardware,
+            });
+            theta += y + d.freq_ppb;
+            if i >= 320 {
+                worst_late = worst_late.max(theta.abs());
+            }
+        }
+        assert!(worst_late < 200.0, "{worst_late}");
+    }
+
+    /// A rate that begins to move while a quiet filter is followed: the
+    /// first reading outside the gate is passed over, the next ones are
+    /// not (with no warning given).
+    #[test]
+    fn a_rate_that_begins_to_move_is_not_taken_for_outliers() {
+        for seed in 0..8 {
+            let (mut s, mut rng) = (servo(), Rng::new(seed));
+            let (mut theta, mut y, mut worst) = (0.0, 0.0, 0.0_f64);
+            for i in 0..660 {
+                let d = s.sample(&Sample {
+                    local_ns: i * 1_000_000_000,
+                    offset_ns: theta + 18.0 * rng.gauss(),
+                    delay_ns: None,
+                    source: StampSource::Hardware,
+                });
+                if (600..606).contains(&i) {
+                    y -= 40.0;
+                }
+                theta += y + d.freq_ppb;
+                if i >= 600 {
+                    worst = worst.max(theta.abs());
+                }
+            }
+            assert!(worst < 450.0, "seed {seed}: {worst} ns");
+        }
+    }
+
+    /// The bound stated in holdover covers the error, whatever the clock's
+    /// wander: three standard deviations hold 98 % of the time or more.
+    #[test]
+    fn the_holdover_bound_holds() {
+        for (rw, wfm) in [(0.01, 0.0), (0.3, 0.3), (1.75, 0.0), (3.0, 1.0)] {
+            let (mut held, runs) = (0, 300);
+            for seed in 0..runs {
+                let (mut clock, mut read) = (Rng::new(seed), Rng::new(seed ^ 777));
+                let mut s = servo();
+                let (mut theta, mut y, mut freq) = (0.0, 0.0, 0.0);
+                let mut run = |theta: &mut f64, freq: f64| {
+                    *theta += y + freq + wfm * clock.gauss();
+                    y += rw * 3.0_f64.sqrt() * clock.gauss();
+                };
+                for k in 0..600 {
+                    if k > 0 {
+                        run(&mut theta, freq);
+                    }
+                    freq = s
+                        .sample(&Sample {
+                            local_ns: k * 1_000_000_000,
+                            offset_ns: theta + 18.0 * read.gauss(),
+                            delay_ns: None,
+                            source: StampSource::Hardware,
+                        })
+                        .freq_ppb;
+                }
+                let start = s.estimate().unwrap().offset_ns;
+                freq = s.enter_holdover();
+                for _ in 0..600 {
+                    run(&mut theta, freq);
+                }
+                if (theta - start).abs() <= 3.0 * s.uncertainty(600.0).unwrap() {
+                    held += 1;
+                }
+            }
+            assert!(
+                held * 100 >= 98 * runs,
+                "wander {rw}, {wfm}: {held} of {runs}"
+            );
+        }
+    }
+
+    /// Readings far apart: the choice of filter must not hang on one of
+    /// them. (Before, at 256 s: twice the Kalman servo's RMS.)
+    #[test]
+    fn long_intervals_are_steered_as_well_as_the_kalman_servo_does() {
+        for dt in [32.0, 64.0, 256.0] {
+            let (mut a, mut k) = (0.0, 0.0);
+            for seed in 0..6 {
+                a += rms(&loop_with(&mut servo(), 1_500, dt, seed, |_, _| 0.0)[200..]);
+                k += rms(&loop_with(&mut kalman(), 1_500, dt, seed, |_, _| 0.0)[200..]);
+            }
+            assert!(a < 1.25 * k, "{dt} s: {a} against {k}");
+        }
     }
 
     #[test]

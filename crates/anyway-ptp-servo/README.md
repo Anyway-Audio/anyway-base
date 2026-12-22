@@ -17,9 +17,10 @@ use it.
   filter that estimates its noise online, gates outliers, and gives a
   bound on its error that grows in holdover.
 - `AdaptiveServo`: a bank of two-state Kalman filters, from an OCXO's
-  wander to a hot Raspberry Pi's, steering from whichever has lately
-  predicted the readings best: no oscillator model to give. `anyway phc
-  sys`'s default.
+  wander to well beyond a hot Raspberry Pi's, steering from whichever has
+  lately predicted the readings best: no oscillator model to give. On
+  trial: no program's default yet. It takes 2.3 kB, and about 0.7 µs a
+  sample on a laptop.
 - `BracketWatch`: from the width of a reading's bracket, a warning that
   the clock's rate is about to move, for `Servo::expect_change`.
 - `PiServo`: a proportional-integral servo. It is meant to behave as
