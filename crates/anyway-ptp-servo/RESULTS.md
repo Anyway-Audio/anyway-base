@@ -270,9 +270,11 @@ a few ns of noise. They show what an episode is. The free clock's rate
 starts to move about when the bracket narrows, is about 75 ppb slower
 some six seconds later, and has come half to most of the way back a
 minute on. It is a real change, not a false step of the reading: the
-phase it leaves, over 1 µs, never comes back. It looks like a short load
-that warms the crystal; temperature and CPU clock were not recorded, so
-that is a guess.
+phase it leaves, over 1 µs, never comes back. What moves it is not known.
+Only the difference of two clocks is seen, so it may be the system
+clock's crystal (a short load that warms it would look like this) or the
+card's clock, if a program steered that; neither temperature, CPU clock
+nor the card's frequency was recorded.
 
 At one reading a second the servo sees 18 ns of noise and needs some
 seconds to be sure. The narrow bracket comes first, so it is used as a
