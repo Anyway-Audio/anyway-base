@@ -37,6 +37,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
 use crate::authority::Reach;
@@ -54,6 +55,9 @@ pub const REFUSAL_TIMEOUT: Duration = Duration::from_millis(250);
 /// The most refusals for want of a seat being written at once; past it a
 /// connection is closed unanswered.
 pub const MAX_REFUSALS: usize = 32;
+/// The most of a refused connection's request that is read and dropped
+/// so that its 503 arrives.
+pub const REFUSAL_DRAIN_BYTES: usize = 16 * 1024;
 
 /// What a listener lets in. The defaults: loopback and the local
 /// subnets, the default seats, no page (`Cors::Listed` of nothing), no
@@ -159,8 +163,23 @@ pub async fn serve<S: Service>(listener: TcpListener, options: ApiOptions, servi
             tasks.spawn(async move {
                 let mut stream = stream;
                 let answer = encode(&service.refusal(503, reason(503)), true);
-                let _ =
-                    tokio::time::timeout(REFUSAL_TIMEOUT, write_all(&mut stream, &answer)).await;
+                // Written, ended, and what the client sent is read for a
+                // moment: closed with its request unread, a socket
+                // resets, and on Windows the client then loses the
+                // answer it was just sent.
+                let farewell = async {
+                    if write_all(&mut stream, &answer).await && stream.shutdown().await.is_ok() {
+                        let mut sink = [0u8; 512];
+                        let mut read = 0;
+                        while read < REFUSAL_DRAIN_BYTES {
+                            match stream.read(&mut sink).await {
+                                Ok(0) | Err(_) => break,
+                                Ok(n) => read += n,
+                            }
+                        }
+                    }
+                };
+                let _ = tokio::time::timeout(REFUSAL_TIMEOUT, farewell).await;
                 refusing.fetch_sub(1, Ordering::Relaxed);
             });
             continue;
