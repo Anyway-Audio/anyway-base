@@ -19,8 +19,8 @@ fn pair(rng: &mut impl rand_core::CryptoRng) -> Option<()> {
     // Both ends of one channel, as the TLS library gives them.
     let exporter = [7; 32];
     let (d, p) = (device.fingerprint(), phone.fingerprint());
-    let at_device = Channel { own: d, peer: p, exporter };
-    let at_phone = Channel { own: p, peer: d, exporter };
+    let at_device = Channel::new(d, p, exporter);
+    let at_phone = Channel::new(p, d, exporter);
 
     // The phone asks; three messages cross.
     let mut approver = Approver::new();

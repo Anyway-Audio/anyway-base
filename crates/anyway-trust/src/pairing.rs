@@ -94,6 +94,7 @@ impl Purpose {
 /// 32 bytes only these two ends share (the TLS exporter, RFC 8446 7.5 and
 /// RFC 5705, or DTLS's).
 #[derive(Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Channel {
     /// This end's key.
     pub own: Fingerprint,
@@ -101,6 +102,17 @@ pub struct Channel {
     pub peer: Fingerprint,
     /// The channel's exporter.
     pub exporter: [u8; 32],
+}
+
+impl Channel {
+    /// See the fields.
+    pub fn new(own: Fingerprint, peer: Fingerprint, exporter: [u8; 32]) -> Channel {
+        Channel {
+            own,
+            peer,
+            exporter,
+        }
+    }
 }
 
 /// The exporter is not printed.
@@ -182,6 +194,7 @@ impl FromStr for Code {
 
 /// The first message, requester to approver.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Hello {
     purpose: Purpose,
     name: String,

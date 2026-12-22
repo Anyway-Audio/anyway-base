@@ -810,7 +810,8 @@ fn an_unknown_use_fails_closed_for_that_peer_only() {
     let by = r#""as": "this-machine""#;
     let file = file.replacen(by, r#""as": "robot", "arm": 2"#, 1);
     let b = PeerBook::from_json(file.as_bytes()).unwrap();
-    assert_eq!(b.peers()[0].added_by, By::Unknown);
+    assert!(matches!(b.peers()[0].added_by, By::Unknown(_)));
+    assert_eq!(b.to_json(), file);
     assert_eq!(b.role(&fp(1)), Some(Role::Admin));
 }
 
@@ -875,6 +876,18 @@ fn signatures_are_checked_last() {
     let before = b.clone();
     assert_eq!(b.rotate(&last, &chain), Err(RotationError::Signature));
     assert_eq!(b, before);
+}
+
+/// Where a peer was last seen is kept, as text, and not made up.
+#[test]
+fn the_last_address_is_kept() {
+    let mut b = PeerBook::new();
+    b.approve(peer(fp(1), control(Role::Admin))).unwrap();
+    assert!(!b.to_json().contains("last_address"));
+    let at = "192.0.2.7".parse().unwrap();
+    assert!(b.saw(&fp(1), at) && !b.saw(&fp(1), at) && !b.saw(&fp(2), at));
+    assert!(b.to_json().contains(r#""last_address": "192.0.2.7""#));
+    assert_eq!(PeerBook::from_json(b.to_json().as_bytes()), Ok(b));
 }
 
 #[test]

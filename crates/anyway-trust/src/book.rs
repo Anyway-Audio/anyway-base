@@ -10,6 +10,7 @@ use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt;
+use core::net::IpAddr;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::value::{RawValue, to_raw_value};
 
@@ -76,8 +77,7 @@ pub enum Mode {
 /// is its own claim, so who it is stands beside it, never in the text: a
 /// controller that calls itself "this computer" is still a
 /// [`By::Peer`].
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case", tag = "as")]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum By {
     /// The device's own machine: its program, or a session from it.
@@ -87,7 +87,6 @@ pub enum By {
         /// Its name, as it was then.
         name: String,
         /// Its key then.
-        #[serde(with = "hex")]
         key: Fingerprint,
     },
     /// Anyone else, as the host or the network names them.
@@ -95,16 +94,65 @@ pub enum By {
         /// An address, or the host's name for it.
         name: String,
     },
-    /// Written by a newer version.
-    #[serde(other)]
-    Unknown,
+    /// Something this version does not know, written by a newer one, and
+    /// written back as it was.
+    Unknown(Written),
+}
+
+/// What a newer version wrote, as it wrote it.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Written(String);
+
+/// [`By`], for those this version knows.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case", tag = "as", deny_unknown_fields)]
+enum KnownBy {
+    ThisMachine {},
+    Peer {
+        name: String,
+        #[serde(with = "hex")]
+        key: Fingerprint,
+    },
+    Other {
+        name: String,
+    },
+}
+
+impl Serialize for By {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        let known = match self {
+            By::ThisMachine => KnownBy::ThisMachine {},
+            By::Peer { name, key } => KnownBy::Peer {
+                name: name.clone(),
+                key: *key,
+            },
+            By::Other { name } => KnownBy::Other { name: name.clone() },
+            By::Unknown(Written(text)) => {
+                let raw = RawValue::from_string(text.clone());
+                return raw.map_err(serde::ser::Error::custom)?.serialize(s);
+            }
+        };
+        known.serialize(s)
+    }
+}
+
+impl<'de> Deserialize<'de> for By {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<By, D::Error> {
+        let raw = Box::<RawValue>::deserialize(d)?;
+        Ok(match serde_json::from_str(raw.get()) {
+            Ok(KnownBy::ThisMachine {}) => By::ThisMachine,
+            Ok(KnownBy::Peer { name, key }) => By::Peer { name, key },
+            Ok(KnownBy::Other { name }) => By::Other { name },
+            Err(_) => By::Unknown(Written(String::from(raw.get()))),
+        })
+    }
 }
 
 impl By {
     fn sound(&self) -> bool {
         match self {
             By::Peer { name, .. } | By::Other { name } => crate::name_ok(name),
-            By::ThisMachine | By::Unknown => true,
+            By::ThisMachine | By::Unknown(_) => true,
         }
     }
 }
@@ -117,7 +165,7 @@ impl fmt::Display for By {
             By::ThisMachine => f.write_str("this computer"),
             By::Peer { name, key } => write!(f, "\"{name}\" ({})", key.short()),
             By::Other { name } => write!(f, "\"{name}\""),
-            By::Unknown => f.write_str("unknown"),
+            By::Unknown(_) => f.write_str("unknown"),
         }
     }
 }
@@ -157,6 +205,9 @@ pub struct Peer {
     pub added_by: By,
     /// The keys it had before, oldest first.
     pub was: Vec<Fingerprint>,
+    /// The address it was last seen at, for the host's own use (a place
+    /// kept for it, say): never proof of anything, and not to be shown.
+    pub last_address: Option<IpAddr>,
     /// For [`Use::Unknown`], the use as it was written.
     raw: Option<String>,
 }
@@ -177,6 +228,7 @@ impl Peer {
             added,
             added_by,
             was: Vec::new(),
+            last_address: None,
             raw: None,
         }
     }
@@ -196,6 +248,8 @@ struct PeerEntry {
     added_by: By,
     #[serde(default, skip_serializing_if = "Vec::is_empty", with = "hex_list")]
     was: Vec<Fingerprint>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    last_address: Option<IpAddr>,
 }
 
 impl From<PeerEntry> for Peer {
@@ -212,6 +266,7 @@ impl From<PeerEntry> for Peer {
             added: e.added,
             added_by: e.added_by,
             was: e.was,
+            last_address: e.last_address,
             raw,
         }
     }
@@ -231,6 +286,7 @@ impl From<&Peer> for PeerEntry {
             added: p.added,
             added_by: p.added_by.clone(),
             was: p.was.clone(),
+            last_address: p.last_address,
         }
     }
 }
@@ -389,6 +445,13 @@ impl PeerBook {
             }
         }
         Ok(())
+    }
+
+    /// Notes the address `key`'s peer was seen at ([`Peer::last_address`]);
+    /// whether that is news.
+    pub fn saw(&mut self, key: &Fingerprint, at: IpAddr) -> bool {
+        let peer = self.peers.iter_mut().find(|p| p.key == *key);
+        peer.is_some_and(|p| p.last_address.replace(at) != Some(at))
     }
 
     /// Changes the role of an approved controller; whether `key` is one.

@@ -43,11 +43,7 @@ fuzz_target!(|data: &[u8]| {
     for op in data.as_chunks::<2>().0 {
         let who = usize::from(op[1] % 8);
         let (at, rt) = (Fingerprint([99; 32]), Fingerprint([who as u8; 32]));
-        let channel = |own, peer| Channel {
-            own,
-            peer,
-            exporter: [who as u8; 32],
-        };
+        let channel = |own, peer| Channel::new(own, peer, [who as u8; 32]);
         match op[0] % 5 {
             0 => {
                 let (r, hello) =
