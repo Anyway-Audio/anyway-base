@@ -185,7 +185,8 @@ impl Histogram {
 /// different values; further ones are counted together in `others`.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Tally {
-    seen: Vec<(u32, u64)>,
+    /// The value, the packets that carried it, and when the first did.
+    seen: Vec<(u32, u64, i64)>,
     pub(crate) others: u64,
 }
 
@@ -193,10 +194,15 @@ impl Tally {
     pub(crate) const MAX: usize = 16;
 
     pub(crate) fn add(&mut self, value: u32) {
-        if let Some(entry) = self.seen.iter_mut().find(|(v, _)| *v == value) {
+        self.add_at(value, 0);
+    }
+
+    /// Counts `value`, carried by a packet seen at `at_ns`.
+    pub(crate) fn add_at(&mut self, value: u32, at_ns: i64) {
+        if let Some(entry) = self.seen.iter_mut().find(|(v, ..)| *v == value) {
             entry.1 += 1;
         } else if self.seen.len() < Self::MAX {
-            self.seen.push((value, 1));
+            self.seen.push((value, 1, at_ns));
         } else {
             self.others += 1;
         }
@@ -205,7 +211,7 @@ impl Tally {
     /// The value seen most often (the first seen among equals).
     pub(crate) fn mode(&self) -> Option<u32> {
         let mut best: Option<(u32, u64)> = None;
-        for (v, n) in &self.seen {
+        for (v, n, _) in &self.seen {
             if best.is_none_or(|(_, bn)| *n > bn) {
                 best = Some((*v, *n));
             }
@@ -218,9 +224,10 @@ impl Tally {
         let mut all: Vec<Counted> = self
             .seen
             .iter()
-            .map(|(value, packets)| Counted {
+            .map(|(value, packets, first_ns)| Counted {
                 value: *value,
                 packets: *packets,
+                first_ns: *first_ns,
             })
             .collect();
         all.sort_by(|a, b| b.packets.cmp(&a.packets).then(a.value.cmp(&b.value)));
@@ -232,8 +239,8 @@ impl Tally {
             + self
                 .seen
                 .iter()
-                .filter(|(v, _)| *v != value)
-                .map(|(_, n)| n)
+                .filter(|(v, ..)| *v != value)
+                .map(|(_, n, _)| n)
                 .sum::<u64>()
     }
 }
@@ -246,6 +253,10 @@ pub struct Counted {
     pub value: u32,
     /// The packets that carried it.
     pub packets: u64,
+    /// When the first of them was seen, in nanoseconds on the capture's
+    /// clock (0 where it is not kept).
+    #[serde(default)]
+    pub first_ns: i64,
 }
 
 #[cfg(test)]

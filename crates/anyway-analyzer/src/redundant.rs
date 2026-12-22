@@ -45,6 +45,14 @@ pub(crate) struct Pair {
 }
 
 impl Pair {
+    /// The address and port of each leg.
+    pub(crate) fn places(&self) -> [(core::net::IpAddr, u16); 2] {
+        [
+            (self.first.destination, self.first.port),
+            (self.second.destination, self.second.port),
+        ]
+    }
+
     /// Pairs two streams, and takes the packets each has kept so far
     /// from the first sequence number both have kept: the earlier ones
     /// of the leg seen first have no twin to wait for.

@@ -1213,8 +1213,9 @@ fn sender_timing_does_not_pass_on_less_than_a_whole_period() {
     let s = &report.streams[0];
     assert_eq!(s.sender_timing, Some(SenderTiming::Strict));
     let v = verdict(&s.verdicts, "sender_timing");
-    assert_eq!(v.level, Level::Info, "{}", v.text);
+    assert_eq!(v.level, Level::NotMeasured, "{}", v.text);
     assert!(v.text.contains("less than one whole period"), "{}", v.text);
+    assert_eq!(report.outcome, Outcome::NotJudged);
     // A fault shows however short the capture.
     let mut capture = Capture::default();
     rtp.run(&mut capture, START, 600, |n| {
@@ -1655,7 +1656,7 @@ fn every_level_given_by_a_bound_of_the_tools_own_is_marked() {
     assert!(v.own_bound, "{}", v.text);
     assert!(v.text.contains("this tool"), "{}", v.text);
     let v = verdict(&report.streams[0].verdicts, "sender_timing");
-    assert_eq!(v.level, Level::Info, "{}", v.text);
+    assert_eq!(v.level, Level::NotMeasured, "{}", v.text);
     assert!(v.own_bound, "{}", v.text);
     // A level a clause gives is not marked.
     let (capture, _, _) = clean();
@@ -1923,11 +1924,24 @@ fn no_capture_with_a_fault_reads_good() {
     rtp.run(&mut capture, START, 6000, |_| Some(0));
     assert_eq!(analyze(&capture, &[&sdp]).outcome, Outcome::Good);
 
+    // Two legs described, both there: good, so the faults below are
+    // not caught by failing every pair.
+    let leg = second_leg();
+    let leg_sdp = leg.info().to_sdp();
+    let mut capture = Capture::default();
+    rtp.run(&mut capture, START, 6000, |_| Some(0));
+    leg.run(&mut capture, START + MS / 2, 6000, |_| Some(0));
+    assert_eq!(analyze(&capture, &[&sdp, &leg_sdp]).outcome, Outcome::Good);
+
     let mut dice = Dice(0x5eed);
-    for run in 0..400u32 {
+    for run in 0..700u32 {
         let mut capture = Capture::default();
-        let kind = dice.below(6);
+        let kind = dice.below(12);
         let at = dice.below(5000) as u32;
+        let mut given = vec![sdp.as_str()];
+        // Frames cut short leave the capture not judged: not good, and
+        // not a warning.
+        let mut not_judged = false;
         let what = match kind {
             0 => {
                 // One packet in `every` lost from `at` on, or from the start.
@@ -1982,6 +1996,100 @@ fn no_capture_with_a_fault_reads_good() {
                 );
                 format!("another source from {at} after {pause} ns")
             }
+            6 => {
+                // The stream ends early, and the capture goes on.
+                let count = 1100 + dice.below(3700) as u32;
+                rtp.run(&mut capture, START, count, |_| Some(0));
+                goes_on_to(&mut capture, 6);
+                format!("ends after {count} packets of 6 s")
+            }
+            7 => {
+                // Two legs described: the second absent, or dying.
+                given.push(&leg_sdp);
+                rtp.run(&mut capture, START, 6000, |_| Some(0));
+                let count = match dice.below(2) {
+                    0 => 0,
+                    _ => 1100 + dice.below(3700) as u32,
+                };
+                leg.run(&mut capture, START + MS / 2, count, |_| Some(0));
+                format!("second leg with {count} of 6000 packets")
+            }
+            8 => {
+                // The stream changes shape: from `at` on, one packet in
+                // `every` has six channels, or another payload type.
+                let every = 1 + dice.below(400) as u32;
+                let odd = match dice.below(2) {
+                    0 => Rtp {
+                        channels: 6,
+                        ..Rtp::default()
+                    },
+                    _ => Rtp {
+                        payload_type: 98,
+                        ..Rtp::default()
+                    },
+                };
+                let at = at.min(5999);
+                for n in 0..6000 {
+                    let shape = if n >= at && (n - at).is_multiple_of(every) {
+                        &odd
+                    } else {
+                        &rtp
+                    };
+                    shape.put(&mut capture, n, START + i64::from(n) * MS);
+                }
+                format!("1 in {every} of another shape from {at}")
+            }
+            9 => {
+                // Frames cut short by a snap length: all, or one in some.
+                rtp.run(&mut capture, START, 6000, |_| Some(0));
+                let every = 1 + dice.below(3000) as usize;
+                let length = 60 + dice.below(200) as usize;
+                for (n, (_, frame)) in capture.frames.iter_mut().enumerate() {
+                    if n % every == 0 {
+                        frame.truncate(length);
+                    }
+                }
+                not_judged = true;
+                format!("1 frame in {every} cut to {length} bytes")
+            }
+            10 => {
+                // A fault of the PTP beside a stream that is good: the
+                // leader changes, its identity is used from another
+                // address, or its time steps.
+                let (clean, _, leader) = clean();
+                capture = clean;
+                given.clear();
+                let when = START + (1 + dice.below(3) as i64) * SECOND + MS;
+                match dice.below(3) {
+                    0 => {
+                        let two = Leader {
+                            port: port(2),
+                            address: std::net::Ipv4Addr::new(192, 0, 2, 2).into(),
+                            grandmaster: clock(2),
+                            ..leader
+                        };
+                        two.run(&mut capture, START + 5 * SECOND, 5 * SECOND);
+                        "the leader changes".to_string()
+                    }
+                    1 => {
+                        let other = Leader {
+                            address: std::net::Ipv4Addr::new(192, 0, 2, 66).into(),
+                            ..leader
+                        };
+                        other.announce(&mut capture, when, 500);
+                        "the leader's identity from another address".to_string()
+                    }
+                    _ => {
+                        let stepped = Leader {
+                            capture_minus_ptp_ns: leader.capture_minus_ptp_ns
+                                - (2 + dice.below(50) as i64) * MS,
+                            ..leader
+                        };
+                        stepped.run_numbered(&mut capture, START + 5 * SECOND, 5 * SECOND, 1000);
+                        "the leader's time steps".to_string()
+                    }
+                }
+            }
             _ => {
                 // The numbering in no order from the start.
                 let count = 2 + dice.below(400) as u32;
@@ -1996,12 +2104,461 @@ fn no_capture_with_a_fault_reads_good() {
                 format!("{count} packets in no order")
             }
         };
-        let report = analyze(&capture, &[&sdp]);
-        assert!(
-            matches!(report.outcome, Outcome::Warn | Outcome::Fail),
-            "run {run} ({what}) reads {:?}:\n{report}",
-            report.outcome
-        );
-        assert!(report.worst >= Level::Warn, "run {run} ({what})");
+        let report = analyze(&capture, &given);
+        match not_judged {
+            true => assert_eq!(
+                report.outcome,
+                Outcome::NotJudged,
+                "run {run} ({what}):\n{report}"
+            ),
+            false => {
+                assert!(
+                    matches!(report.outcome, Outcome::Warn | Outcome::Fail),
+                    "run {run} ({what}) reads {:?}:\n{report}",
+                    report.outcome
+                );
+                assert!(report.worst >= Level::Warn, "run {run} ({what})");
+            }
+        }
     }
+}
+
+// The fourth review: what a judgement was not told.
+
+fn second_leg() -> Rtp {
+    Rtp {
+        source: std::net::Ipv4Addr::new(198, 51, 100, 10).into(),
+        destination: std::net::Ipv4Addr::new(239, 70, 1, 1).into(),
+        ..Rtp::default()
+    }
+}
+
+/// A leader for `seconds`, so that a capture goes on when a stream stops.
+fn leader_for(capture: &mut Capture, seconds: i64) {
+    Leader::default().run(capture, START, seconds * SECOND);
+}
+
+/// One datagram that is no stream's, `seconds` after the start: the
+/// capture goes on to there.
+fn goes_on_to(capture: &mut Capture, seconds: i64) {
+    capture.udp(
+        START + seconds * SECOND,
+        SENDER,
+        std::net::Ipv4Addr::new(192, 0, 2, 99),
+        9,
+        0,
+        &[0; 4],
+    );
+}
+
+fn capture_verdict<'a>(report: &'a Report, check: &str) -> &'a Verdict {
+    verdict(&report.capture_verdicts, check)
+}
+
+/// A description that was given and whose stream is not in the capture
+/// fails: the stream that was asked about is absent. One that was only
+/// announced in the capture (SAP tells of every stream on the network,
+/// and a capture holds the ones that reach its port) is said, and is
+/// neither a failure nor a pass.
+#[test]
+fn a_described_stream_that_is_absent_fails() {
+    let rtp = Rtp::default();
+    // Only PTP in the capture.
+    let mut capture = Capture::default();
+    leader_for(&mut capture, 5);
+    let report = analyze(&capture, &[&rtp.info().to_sdp()]);
+    assert_eq!(report.outcome, Outcome::Fail, "{report}");
+    let v = capture_verdict(&report, "described_absent");
+    assert_eq!(v.level, Level::Fail);
+    assert!(v.text.contains("239.69.1.1:5004"), "{}", v.text);
+    // Nothing at all in the capture but the description.
+    let report = analyze(&Capture::default(), &[&rtp.info().to_sdp()]);
+    assert_eq!(report.outcome, Outcome::Fail, "{report}");
+
+    // Two legs described, the second absent.
+    let mut capture = Capture::default();
+    rtp.run(&mut capture, START, 4000, |_| Some(0));
+    let report = analyze(
+        &capture,
+        &[&rtp.info().to_sdp(), &second_leg().info().to_sdp()],
+    );
+    assert_eq!(report.outcome, Outcome::Fail, "{report}");
+    let v = capture_verdict(&report, "described_absent");
+    assert!(v.text.contains("239.70.1.1:5004"), "{}", v.text);
+    assert!(!v.text.contains("239.69.1.1:5004"), "{}", v.text);
+
+    // Announced in the capture and absent: said, and not held against
+    // the stream that is there.
+    let (mut capture, _, _) = clean();
+    announce(
+        &mut capture,
+        START + 40 * MS,
+        second_leg().source,
+        &second_leg().info().to_sdp(),
+    );
+    let report = analyze(&capture, &[]);
+    let v = capture_verdict(&report, "described_absent");
+    assert_eq!(v.level, Level::NotMeasured, "{}", v.text);
+    assert!(!v.required);
+    assert_eq!(report.outcome, Outcome::Good, "{report}");
+    assert!(
+        report
+            .checks_not_made
+            .iter()
+            .any(|c| c.contains("described_absent")),
+        "{:?}",
+        report.checks_not_made
+    );
+}
+
+/// A stream that ends more than a second before the capture does: a
+/// failure when it is described or a leg of a pair, a warning when
+/// nothing says it should have gone on. One that another source takes
+/// over from did not end: that is the warning of more than one source.
+#[test]
+fn a_stream_that_ends_before_the_capture_does_is_said() {
+    let rtp = Rtp::default();
+    let sdp = rtp.info().to_sdp();
+    // Described, dies at 2 s of a 6 s capture.
+    let mut capture = Capture::default();
+    goes_on_to(&mut capture, 6);
+    rtp.run(&mut capture, START, 2000, |_| Some(0));
+    let report = analyze(&capture, &[&sdp]);
+    let v = verdict(&report.streams[0].verdicts, "ended_early");
+    assert_eq!(v.level, Level::Fail, "{}", v.text);
+    assert!(v.text.contains("4.0 s before"), "{}", v.text);
+    assert_eq!(report.outcome, Outcome::Fail);
+    // Not described: a warning.
+    let report = analyze(&capture, &[]);
+    assert_eq!(
+        level(&report.streams[0].verdicts, "ended_early"),
+        Level::Warn
+    );
+    assert_eq!(report.outcome, Outcome::Warn);
+    // It ends with the capture, or within a second of its end: no verdict.
+    let mut capture = Capture::default();
+    goes_on_to(&mut capture, 5);
+    rtp.run(&mut capture, START, 4300, |_| Some(0));
+    let report = analyze(&capture, &[&sdp]);
+    assert!(
+        report.streams[0]
+            .verdicts
+            .iter()
+            .all(|v| v.check != "ended_early"),
+        "{report}"
+    );
+    assert_eq!(report.outcome, Outcome::Good, "{report}");
+
+    // A pair, the second leg dying half way: that leg fails, described
+    // or not.
+    let mut capture = Capture::default();
+    rtp.run(&mut capture, START, 4000, |_| Some(0));
+    second_leg().run(&mut capture, START + MS / 2, 2000, |_| Some(0));
+    let report = analyze(&capture, &[]);
+    assert_eq!(report.redundant.len(), 1, "{report}");
+    let dying = report
+        .streams
+        .iter()
+        .find(|s| s.measures.packets == 2000)
+        .unwrap();
+    assert_eq!(level(&dying.verdicts, "ended_early"), Level::Fail);
+    assert_eq!(report.outcome, Outcome::Fail);
+
+    // Another source goes on at the address: the first did not "end".
+    let mut capture = Capture::default();
+    rtp.run(&mut capture, START, 2000, |_| Some(0));
+    let other = Rtp {
+        ssrc: 0x7000_0001,
+        first_sequence: 9000,
+        ..Rtp::default()
+    };
+    other.run(&mut capture, START + 2 * SECOND, 3000, |_| Some(0));
+    let report = analyze(&capture, &[&sdp]);
+    assert!(
+        report
+            .verdicts()
+            .iter()
+            .all(|(_, v)| v.check != "ended_early"),
+        "{report}"
+    );
+    assert_eq!(report.outcome, Outcome::Warn, "{report}");
+}
+
+/// Frames the capture cut short (a snap length) are not read, so what
+/// they held is not judged: the whole is "not judged", never good, and
+/// a described stream that is not seen is not said to be absent.
+#[test]
+fn frames_cut_short_leave_the_capture_not_judged() {
+    let rtp = Rtp::default();
+    let mut capture = Capture::default();
+    rtp.run(&mut capture, START, 4500, |_| Some(0));
+    for (_, frame) in &mut capture.frames {
+        frame.truncate(128);
+    }
+    for descriptions in [vec![], vec![rtp.info().to_sdp()]] {
+        let given: Vec<&str> = descriptions.iter().map(String::as_str).collect();
+        let report = analyze(&capture, &given);
+        assert_eq!(report.capture.truncated, 4500);
+        // Cut within the payload: each is read as far as its RTP
+        // header, so the stream is there and nothing reads as lost.
+        assert_eq!(report.capture.truncated_read, 4500);
+        assert_eq!(report.streams.len(), 1, "{report}");
+        let m = &report.streams[0].measures;
+        assert_eq!((m.packets, m.sequence.lost), (4500, 0));
+        assert_eq!(m.payload_lengths[0].value, 288);
+        assert_eq!(m.udp_size_max, 308);
+        assert_eq!(report.outcome, Outcome::NotJudged, "{report}");
+        let v = capture_verdict(&report, "frames_truncated");
+        assert_eq!(v.level, Level::NotMeasured);
+        assert!(v.required);
+        assert!(v.text.contains("4500"), "{}", v.text);
+        assert!(
+            report
+                .not_judged
+                .iter()
+                .any(|c| c.contains("frames_truncated")),
+            "{:?}",
+            report.not_judged
+        );
+        assert!(
+            report
+                .capture_verdicts
+                .iter()
+                .all(|v| v.level != Level::Fail),
+            "{report}"
+        );
+        let text = report.to_string();
+        assert!(text.contains("Outcome: not judged"), "{text}");
+        assert!(text.contains("frames_truncated"), "{text}");
+    }
+    // Cut within the headers: not read at all, and with a description
+    // given the stream is not said to be absent.
+    let mut headless = Capture::default();
+    rtp.run(&mut headless, START, 4500, |_| Some(0));
+    for (_, frame) in &mut headless.frames {
+        frame.truncate(40);
+    }
+    let report = analyze(&headless, &[&rtp.info().to_sdp()]);
+    assert_eq!(
+        (report.capture.truncated, report.capture.truncated_read),
+        (4500, 0)
+    );
+    assert!(report.streams.is_empty());
+    assert_eq!(report.outcome, Outcome::NotJudged, "{report}");
+    let v = capture_verdict(&report, "described_absent");
+    assert_eq!(v.level, Level::NotMeasured, "{}", v.text);
+    // A few frames cut short beside a stream that is whole: still not good.
+    let mut capture = Capture::default();
+    rtp.run(&mut capture, START, 4500, |_| Some(0));
+    let big = Rtp {
+        port: 5010,
+        ssrc: 9,
+        ..Rtp::default()
+    };
+    big.run(&mut capture, START, 10, |_| Some(0));
+    for (_, frame) in capture.frames.iter_mut().rev().take(10) {
+        frame.truncate(30);
+    }
+    let report = analyze(&capture, &[&rtp.info().to_sdp()]);
+    assert_eq!(report.outcome, Outcome::NotJudged, "{report}");
+}
+
+/// Puts `count` packets of `rtp`, every third or so in the shape of
+/// `odd` (the same stream: its numbering and timestamps go on).
+fn mixed(rtp: &Rtp, odd: &Rtp, count: u32) -> Capture {
+    let mut capture = Capture::default();
+    for n in 0..count {
+        let shape = if n >= 100 && n % 20 < 7 { odd } else { rtp };
+        shape.put(&mut capture, n, START + i64::from(n) * MS);
+    }
+    capture
+}
+
+/// The most common value does not stand for every packet: any packet
+/// unlike the description fails, with how many and when the first came.
+/// With no description a stream of two shapes fails too.
+#[test]
+fn a_packet_unlike_the_rest_fails_and_is_counted() {
+    let rtp = Rtp::default();
+    let sdp = rtp.info().to_sdp();
+    // 35 % of the packets with 6 channels.
+    let six = Rtp {
+        channels: 6,
+        ..Rtp::default()
+    };
+    let capture = mixed(&rtp, &six, 4000);
+    let report = analyze(&capture, &[&sdp]);
+    let v = verdict(&report.streams[0].verdicts, "sdp_channels");
+    assert_eq!(v.level, Level::Fail, "{}", v.text);
+    assert!(v.text.contains("1365 of 4000"), "{}", v.text);
+    assert!(v.text.contains("0.100 s"), "{}", v.text);
+    assert_eq!(report.outcome, Outcome::Fail);
+    let report = analyze(&capture, &[]);
+    let v = verdict(&report.streams[0].verdicts, "format_constant");
+    assert_eq!(v.level, Level::Fail, "{}", v.text);
+    assert!(v.text.contains("1365"), "{}", v.text);
+
+    // 35 % with payload type 98.
+    let other = Rtp {
+        payload_type: 98,
+        ..Rtp::default()
+    };
+    let capture = mixed(&rtp, &other, 4000);
+    let report = analyze(&capture, &[&sdp]);
+    let v = verdict(&report.streams[0].verdicts, "sdp_payload_type");
+    assert_eq!(v.level, Level::Fail, "{}", v.text);
+    assert!(v.text.contains("1365 of 4000"), "{}", v.text);
+    let report = analyze(&capture, &[]);
+    assert_eq!(
+        level(&report.streams[0].verdicts, "format_constant"),
+        Level::Fail
+    );
+    // One packet in 4000 is enough.
+    let mut capture = Capture::default();
+    for n in 0..4000 {
+        let shape = if n == 2500 { &other } else { &rtp };
+        shape.put(&mut capture, n, START + i64::from(n) * MS);
+    }
+    let report = analyze(&capture, &[&sdp]);
+    let v = verdict(&report.streams[0].verdicts, "sdp_payload_type");
+    assert_eq!(v.level, Level::Fail, "{}", v.text);
+    assert!(v.text.contains("1 of 4000"), "{}", v.text);
+    assert!(v.text.contains("2.500 s"), "{}", v.text);
+
+    // A packet in order whose timestamp advanced by another amount.
+    let mut capture = Capture::default();
+    let later = Rtp {
+        first_timestamp: 48,
+        ..Rtp::default()
+    };
+    for n in 0..4000 {
+        let shape = if n >= 3000 { &later } else { &rtp };
+        shape.put(&mut capture, n, START + i64::from(n) * MS);
+    }
+    let report = analyze(&capture, &[&sdp]);
+    let v = verdict(&report.streams[0].verdicts, "sdp_packet_time");
+    assert_eq!(v.level, Level::Fail, "{}", v.text);
+    assert!(v.text.contains("1 of"), "{}", v.text);
+    let report = analyze(&capture, &[]);
+    assert_eq!(
+        level(&report.streams[0].verdicts, "packet_time"),
+        Level::Fail
+    );
+}
+
+/// Thin evidence is not good: a stream whose sender timing was not
+/// measured over a whole second is not judged.
+#[test]
+fn a_stream_seen_for_less_than_a_second_is_not_judged() {
+    let rtp = Rtp::default();
+    for (count, described) in [(2, true), (8, false), (600, true), (900, false)] {
+        let mut capture = Capture::default();
+        rtp.run(&mut capture, START, count, |_| Some(0));
+        let sdp = rtp.info().to_sdp();
+        let given: Vec<&str> = if described { vec![&sdp] } else { vec![] };
+        let report = analyze(&capture, &given);
+        assert_eq!(report.streams.len(), 1, "{count}: {report}");
+        let v = verdict(&report.streams[0].verdicts, "sender_timing");
+        assert_eq!(v.level, Level::NotMeasured, "{count}: {}", v.text);
+        assert!(v.required);
+        assert_eq!(report.outcome, Outcome::NotJudged, "{count}: {report}");
+        assert!(
+            report
+                .not_judged
+                .iter()
+                .any(|c| c.contains("sender_timing")),
+            "{:?}",
+            report.not_judged
+        );
+    }
+}
+
+/// With no PTP in the capture a stream can still be good, and the
+/// report says beside the word which checks were not made, in the text
+/// and in JSON.
+#[test]
+fn good_says_which_checks_were_not_made() {
+    let rtp = Rtp::default();
+    let mut capture = Capture::default();
+    rtp.run(&mut capture, START, 4500, |_| Some(0));
+    let report = analyze(&capture, &[&rtp.info().to_sdp()]);
+    assert_eq!(report.outcome, Outcome::Good, "{report}");
+    assert!(report.not_judged.is_empty());
+    for check in ["rtp_timestamp", "sdp_ts_refclk"] {
+        assert!(
+            report.checks_not_made.iter().any(|c| c.ends_with(check)),
+            "{check}: {:?}",
+            report.checks_not_made
+        );
+    }
+    let text = report.to_string();
+    let outcome = text.lines().find(|l| l.starts_with("Outcome:")).unwrap();
+    assert!(outcome.contains("good"), "{outcome}");
+    assert!(outcome.contains("2 check(s) were not made"), "{outcome}");
+    assert!(text.contains("Checks not made:"), "{text}");
+    let json: serde_json::Value = serde_json::to_value(&report).unwrap();
+    assert_eq!(json["checks_not_made"].as_array().unwrap().len(), 2);
+    assert_eq!(json["not_judged"].as_array().unwrap().len(), 0);
+    // With a leader in the capture those two are made, and the line
+    // counts what is left.
+    let (capture, _, _) = clean();
+    let report = analyze(&capture, &[]);
+    assert_eq!(report.outcome, Outcome::Good);
+    assert!(
+        !report
+            .checks_not_made
+            .iter()
+            .any(|c| c.ends_with("rtp_timestamp") || c.ends_with("sdp_ts_refclk")),
+        "{:?}",
+        report.checks_not_made
+    );
+    assert!(
+        report.to_string().contains(&format!(
+            "Outcome: good, of the checks that were made; {} check(s) were not made",
+            report.checks_not_made.len()
+        )),
+        "{report}"
+    );
+}
+
+/// Two streams a description says are one stream sent twice, and are
+/// not (their packets differ): a failure.
+#[test]
+fn two_legs_described_as_a_pair_that_are_not_one_fail() {
+    use anyway_stream_proto::sdp::Duplicates;
+    let first = Rtp::default();
+    let second = second_leg();
+    let other = anyway_stream_proto::sdp::StreamInfo {
+        destination: v4(second.destination),
+        source: second.info().source,
+        ..first.info()
+    };
+    let pair = Duplicates::new(
+        vec!["primary".into(), "secondary".into()],
+        vec![first.info(), other],
+    )
+    .unwrap()
+    .to_sdp();
+    // The same packets: a pair.
+    let mut capture = Capture::default();
+    first.run(&mut capture, START, 4000, |_| Some(0));
+    second.run(&mut capture, START + MS / 2, 4000, |_| Some(0));
+    let report = analyze(&capture, &[&pair]);
+    assert_eq!(report.redundant.len(), 1, "{report}");
+    assert_eq!(report.outcome, Outcome::Good, "{report}");
+    // Unrelated streams on the two addresses.
+    let unrelated = Rtp {
+        fill: 0x55,
+        first_sequence: 77,
+        first_timestamp: 123_456,
+        ..second_leg()
+    };
+    let mut capture = Capture::default();
+    first.run(&mut capture, START, 4000, |_| Some(0));
+    unrelated.run(&mut capture, START + MS / 2, 4000, |_| Some(0));
+    let report = analyze(&capture, &[&pair]);
+    assert!(report.redundant.is_empty(), "{report}");
+    let v = capture_verdict(&report, "described_pair");
+    assert_eq!(v.level, Level::Fail, "{}", v.text);
+    assert_eq!(report.outcome, Outcome::Fail);
 }

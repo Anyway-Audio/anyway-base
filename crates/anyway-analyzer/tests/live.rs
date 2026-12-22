@@ -554,7 +554,7 @@ fn records_say_when_their_times_are_ptp_time_and_a_change_does_not_cut_a_window(
 }
 
 #[test]
-fn a_receiver_whose_clock_flaps_still_gets_whole_windows() {
+fn a_receiver_whose_clock_flaps_closes_its_windows_and_they_are_not_judged() {
     // On PTP time and off it every 50 ms for 25 s.
     let (writer, reader) = tap(8192);
     let mut live = LiveAnalyzer::new(reader, &[leg()], Some(SDP), plain()).unwrap();
@@ -567,13 +567,28 @@ fn a_receiver_whose_clock_flaps_still_gets_whole_windows() {
         vec![r]
     });
     let report = live.report();
-    assert_eq!(report.totals.windows, 12, "{:?}", report.totals);
+    // The windows close, and nothing is lost in them. There is too
+    // little on one clock at a time to judge the sender's timing over a
+    // whole second, so none of them is judged: not good, and no failure.
+    assert_eq!(report.last_closed.as_ref().unwrap().number, 12);
+    assert_eq!(
+        (report.totals.windows, report.totals.windows_discarded),
+        (0, 12),
+        "{:?}",
+        report.totals
+    );
     assert_eq!(report.totals.lost, 0);
     assert_eq!(report.totals.packets, 25_000);
-    // Too little on one clock at a time to pass a sender's timing on.
-    let timing = verdict(&report, "sender_timing");
-    assert_ne!(timing.level, Level::Pass, "{}", timing.text);
-    assert_ne!(timing.level, Level::Fail, "{}", timing.text);
+    assert_eq!(report.outcome, Outcome::NotJudged, "{report}");
+    assert!(
+        report
+            .last_closed
+            .as_ref()
+            .unwrap()
+            .why
+            .contains("less than a whole second"),
+        "{report}"
+    );
 }
 
 #[test]
@@ -962,6 +977,290 @@ fn a_callers_clock_that_steps_back_or_jumps_does_not_stop_the_windows() {
     assert_eq!(report.outcome, Outcome::Fail);
 }
 
+/// How serious an outcome is, for "it never goes back".
+fn rank(outcome: Outcome) -> u8 {
+    match outcome {
+        Outcome::Good => 0,
+        Outcome::NotJudged => 1,
+        Outcome::Warn => 2,
+        _ => 3,
+    }
+}
+
+/// Holds, from one poll to the next, that an outcome that was a
+/// failure stays one, that a warning never becomes less, and that
+/// nothing that was a warning, a failure or "not judged" for a reason
+/// that stands turns back to good.
+#[derive(Default)]
+struct Watch {
+    worst: Option<Outcome>,
+    seen: Vec<(i64, Outcome)>,
+}
+
+impl Watch {
+    fn poll(&mut self, at_ms: i64, report: &LiveReport) {
+        let now = report.outcome;
+        if self.seen.last().is_none_or(|(_, o)| *o != now) {
+            self.seen.push((at_ms, now));
+        }
+        if let Some(worst) = self.worst
+            && rank(worst) >= 2
+        {
+            assert!(
+                rank(now) >= rank(worst),
+                "the outcome went from {worst:?} back to {now:?}: {:?}",
+                self.seen
+            );
+        }
+        if self.worst.is_none_or(|w| rank(now) > rank(w)) {
+            self.worst = Some(now);
+        }
+    }
+}
+
+/// The reviewer's case: a silence of 7 s read good, fail, good, fail
+/// as the windows went by, so a run that ended between exited 0. The
+/// failure is shown within a poll or two of the second of silence and
+/// never taken back.
+#[test]
+fn an_outcome_that_failed_never_turns_back() {
+    let (writer, reader) = tap(16_384);
+    let mut live = LiveAnalyzer::new(reader, &[leg()], Some(SDP), options()).unwrap();
+    let mut watch = Watch::default();
+    let mut failed_at = None;
+    for ms in 0..24_000u32 {
+        if !(5000..12_000).contains(&ms) {
+            writer.push(&record(ms));
+        }
+        if ms % 50 == 49 {
+            live.poll(i64::from(ms + 1) * MS);
+            let report = live.report();
+            watch.poll(i64::from(ms + 1), &report);
+            if report.outcome == Outcome::Fail && failed_at.is_none() {
+                failed_at = Some(ms + 1);
+            }
+            if ms > 6200 {
+                assert_eq!(
+                    report.outcome,
+                    Outcome::Fail,
+                    "at {ms} ms: {:?}",
+                    watch.seen
+                );
+            }
+        }
+    }
+    assert!((6000..=6150).contains(&failed_at.unwrap()), "{failed_at:?}");
+    assert_eq!(
+        watch.seen.iter().map(|(_, o)| *o).collect::<Vec<_>>(),
+        vec![Outcome::NotJudged, Outcome::Good, Outcome::Fail],
+        "{:?}",
+        watch.seen
+    );
+}
+
+/// What happens in the window still filling when a run ends is in the
+/// outcome: a run of good windows that ends just after a change of
+/// source, a packet out of order, a tap that overflowed or a late poll
+/// is not good.
+#[test]
+fn what_the_last_part_window_showed_is_in_the_outcome() {
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Last {
+        Nothing,
+        Source,
+        Reordered,
+        Lost,
+        Overflow,
+        LatePoll,
+        Shape,
+    }
+    for last in [
+        Last::Nothing,
+        Last::Source,
+        Last::Reordered,
+        Last::Lost,
+        Last::Overflow,
+        Last::LatePoll,
+        Last::Shape,
+    ] {
+        // The run ends 0.15 s, 0.4 s and 0.9 s after: before the window
+        // closes at 6 s, and before and after what was shown has stood
+        // for the half second a late packet is waited for.
+        for end in [5450u32, 5700, 5900] {
+            let (writer, reader) = tap(512);
+            let mut live = LiveAnalyzer::new(reader, &[leg()], Some(SDP), options()).unwrap();
+            let mut watch = Watch::default();
+            for ms in 0..end {
+                let mut r = record(ms);
+                let mut send = true;
+                match last {
+                    Last::Source if ms >= 5300 => r.ssrc = 99,
+                    // Packet 5300 comes 4 ms late, after 5303.
+                    Last::Reordered if ms == 5300 => send = false,
+                    Last::Lost if ms == 5300 => send = false,
+                    Last::Shape if ms == 5300 => r.payload_len = 864,
+                    _ => {}
+                }
+                if send {
+                    writer.push(&r);
+                }
+                if last == Last::Reordered && ms == 5304 {
+                    let mut late = record(5300);
+                    late.arrival_ns += 4 * MS;
+                    writer.push(&late);
+                }
+                let away = match last {
+                    // 600 ms without a poll overflows a tap of 512.
+                    Last::Overflow => (4650..5300).contains(&ms),
+                    // 1.2 s without one is a late poll, with a tap of
+                    // 512 it overflows too.
+                    Last::LatePoll => (4100..5300).contains(&ms),
+                    _ => false,
+                };
+                if ms % 50 == 49 && !away {
+                    live.poll(i64::from(ms + 1) * MS);
+                    watch.poll(i64::from(ms + 1), &live.report());
+                }
+            }
+            let report = live.report();
+            let expected: &[Outcome] = match last {
+                Last::Nothing => &[Outcome::Good],
+                Last::Source => &[Outcome::Warn],
+                // Shown, and not yet stood long enough to be told from
+                // a packet still on its way: not judged; then what it is.
+                Last::Reordered => &[Outcome::NotJudged, Outcome::Warn],
+                Last::Lost | Last::Shape => &[Outcome::NotJudged, Outcome::Fail],
+                Last::Overflow | Last::LatePoll => &[Outcome::NotJudged],
+            };
+            assert!(
+                expected.contains(&report.outcome),
+                "{last:?}, ended at {end} ms: {:?}; {:?}\n{report}",
+                report.outcome,
+                watch.seen
+            );
+            if end >= 5900 {
+                assert_eq!(
+                    report.outcome,
+                    *expected.last().unwrap(),
+                    "{last:?} at {end}: {:?}",
+                    watch.seen
+                );
+            }
+        }
+    }
+}
+
+const PAIR_SDP: &str = "v=0\r\no=- 1 1 IN IP4 192.0.2.10\r\ns=Live\r\nt=0 0\r\na=group:DUP one two\r\n\
+m=audio 5004 RTP/AVP 97\r\nc=IN IP4 239.69.1.1/32\r\na=rtpmap:97 L24/48000/2\r\na=ptime:1\r\n\
+a=ts-refclk:ptp=IEEE1588-2008:02-00-00-FF-FE-00-00-01:110\r\na=mediaclk:direct=0\r\na=mid:one\r\n\
+m=audio 5004 RTP/AVP 97\r\nc=IN IP4 239.69.2.1/32\r\na=rtpmap:97 L24/48000/2\r\na=ptime:1\r\n\
+a=ts-refclk:ptp=IEEE1588-2008:02-00-00-FF-FE-00-00-01:110\r\na=mediaclk:direct=0\r\na=mid:two\r\n";
+
+fn second() -> LiveLeg {
+    LiveLeg {
+        destination: IpAddr::V4(Ipv4Addr::new(239, 69, 2, 1)),
+        ..leg()
+    }
+}
+
+/// Two legs that do not carry the same packets are not a pair: a
+/// failure when a description says they are one stream sent twice,
+/// and not judged when nothing says so. Never good.
+#[test]
+fn two_legs_that_are_not_a_pair_are_not_good() {
+    for (description, expected) in [(None, Outcome::NotJudged), (Some(PAIR_SDP), Outcome::Fail)] {
+        // The same packets on both: a pair, and good.
+        let (writer, reader) = tap(16_384);
+        let mut live =
+            LiveAnalyzer::new(reader, &[leg(), second()], description, options()).unwrap();
+        drive(&mut live, &writer, 0, 7000, |ms| {
+            let mut other = record(ms);
+            other.leg = 1;
+            other.arrival_ns += 300_000;
+            vec![record(ms), other]
+        });
+        let report = live.report();
+        assert_eq!(report.outcome, Outcome::Good, "{description:?}\n{report}");
+        // Another stream on the second leg.
+        let (writer, reader) = tap(16_384);
+        let mut live =
+            LiveAnalyzer::new(reader, &[leg(), second()], description, options()).unwrap();
+        drive(&mut live, &writer, 0, 7000, |ms| {
+            let mut other = record(ms);
+            other.arrival_ns += 300_000;
+            other.leg = 1;
+            other.sequence = other.sequence.wrapping_add(40_000);
+            other.payload_hash ^= 0x5555;
+            vec![record(ms), other]
+        });
+        let report = live.report();
+        assert_eq!(report.outcome, expected, "{description:?}\n{report}");
+        let closed = report.last_closed.as_ref().unwrap();
+        assert_eq!(closed.outcome, expected);
+        assert!(closed.why.contains("pair"), "{}", closed.why);
+        if description.is_none() {
+            assert!(
+                report.not_judged.iter().any(|w| w.contains("not judged")),
+                "{:?}",
+                report.not_judged
+            );
+        }
+        // The legs part in the window still open, and the run ends
+        // before it is judged: not good either.
+        let (writer, reader) = tap(16_384);
+        let mut live =
+            LiveAnalyzer::new(reader, &[leg(), second()], description, options()).unwrap();
+        let mut watch = Watch::default();
+        for ms in 0..7900u32 {
+            let mut other = record(ms);
+            other.leg = 1;
+            other.arrival_ns += 300_000;
+            if ms >= 6050 {
+                // Another stream, from the window's start: other
+                // numbers, timestamps that go on, another payload.
+                other.sequence = other.sequence.wrapping_add(40_000);
+                other.ssrc = 99;
+                other.payload_hash ^= 0x5555;
+            }
+            writer.push(&record(ms));
+            writer.push(&other);
+            if ms % 50 == 49 {
+                live.poll(i64::from(ms + 1) * MS);
+                watch.poll(i64::from(ms + 1), &live.report());
+            }
+        }
+        assert_ne!(live.report().outcome, Outcome::Good, "{:?}", watch.seen);
+    }
+}
+
+/// Good says beside the word which checks were not made: here the RTP
+/// timestamps, which nothing was said to be PTP time for.
+#[test]
+fn a_good_live_report_lists_the_checks_not_made() {
+    let (writer, reader) = tap(16_384);
+    let mut live = LiveAnalyzer::new(reader, &[leg()], Some(SDP), plain()).unwrap();
+    drive(&mut live, &writer, 0, 7000, |ms| vec![record(ms)]);
+    let report = live.report();
+    assert_eq!(report.outcome, Outcome::Good, "{report}");
+    assert!(
+        report
+            .checks_not_made
+            .iter()
+            .any(|c| c.ends_with("rtp_timestamp")),
+        "{:?}",
+        report.checks_not_made
+    );
+    let text = report.to_string();
+    let line = text.lines().next().unwrap();
+    assert!(
+        line.starts_with("Outcome: good, of the checks that were made"),
+        "{line}"
+    );
+    assert!(text.contains("Checks not made"), "{text}");
+    let json = serde_json::to_value(&report).unwrap();
+    assert!(!json["checks_not_made"].as_array().unwrap().is_empty());
+}
+
 /// A small generator of numbers, the same on every run.
 struct Dice(u64);
 
@@ -1005,19 +1304,43 @@ enum Fault {
     NoOrder,
     /// The stream stops for good.
     Dies,
+    /// One packet in this many has six channels from then on.
+    Shape(u32),
+    /// Two legs, the second with no packet ever.
+    LegAbsent,
+    /// Two legs, the second stopping for good.
+    LegDies,
+    /// Two legs, the second carrying another stream from then on.
+    LegsApart,
+}
+
+impl Fault {
+    fn two_legs(self) -> bool {
+        matches!(self, Fault::LegAbsent | Fault::LegDies | Fault::LegsApart)
+    }
 }
 
 /// Runs a 1 ms stream with `fault` put in at `at` ms, for `after` ms
-/// more, with windows of 2 s and a poll every 50 ms; the windows as
-/// they closed, and the last report.
+/// more, on one leg or on `legs` two, with windows of 2 s and a poll
+/// every 50 ms; the windows as they closed, and the last report. At
+/// every poll the outcome is held not to turn back ([`Watch`]).
 fn run_with(
     fault: Fault,
+    legs: usize,
     at: u32,
     after: u32,
     dice: &mut Dice,
 ) -> (Vec<WindowSummary>, LiveReport) {
-    let (writer, reader) = tap(16_384);
-    let mut live = LiveAnalyzer::new(reader, &[leg()], Some(SDP), options()).unwrap();
+    let (writer, reader) = tap(32_768);
+    let all = [leg(), second()];
+    let mut live = LiveAnalyzer::new(
+        reader,
+        &all[..legs],
+        Some(if legs == 2 { PAIR_SDP } else { SDP }),
+        options(),
+    )
+    .unwrap();
+    let mut watch = Watch::default();
     let mut closed: Vec<WindowSummary> = Vec::new();
     let mut caller_shift = 0i64;
     let mut n = dice.below(65_536) as u32;
@@ -1044,13 +1367,33 @@ fn run_with(
                 r.timestamp = dice.next() as u32;
             }
             (Fault::Dies, Some(_)) => send = false,
+            (Fault::Shape(every), Some(since)) if since.is_multiple_of(every) => {
+                r.payload_len = 864
+            }
             _ => {}
         }
+        // The second leg carries the same packets, 300 µs behind.
+        let mut other = r;
+        other.leg = 1;
+        other.arrival_ns += 300_000;
+        let twice = legs == 2
+            && match (fault, since) {
+                (Fault::LegAbsent, _) | (Fault::LegDies, Some(_)) => false,
+                (Fault::LegsApart, Some(_)) => {
+                    other.sequence = other.sequence.wrapping_add(40_000);
+                    other.payload_hash ^= 0x5555;
+                    true
+                }
+                _ => true,
+            };
         // A sender that is silent sends nothing and numbers nothing; one
         // whose packets are lost numbered them.
         let numbered = send || matches!(fault, Fault::Loss(_) | Fault::Burst(_));
         if send {
             writer.push(&r);
+            if twice {
+                writer.push(&other);
+            }
         }
         if numbered {
             n = n.wrapping_add(1);
@@ -1061,6 +1404,7 @@ fn run_with(
         let away = matches!((fault, since), (Fault::Away(length), Some(since)) if since < length);
         if ms % 50 == 49 && !away {
             live.poll(i64::from(ms + 1) * MS + caller_shift);
+            watch.poll(i64::from(ms + 1), &live.report());
             if let Some(window) = live.report().last_closed
                 && closed.last().is_none_or(|c| c.number != window.number)
             {
@@ -1080,9 +1424,9 @@ fn run_with(
 #[test]
 fn no_live_run_with_a_fault_reads_good() {
     let mut dice = Dice(0x11fe);
-    for run in 0..300u32 {
+    for run in 0..420u32 {
         let at = 300 + dice.below(9000) as u32;
-        let fault = match dice.below(10) {
+        let fault = match dice.below(14) {
             0 => Fault::Silence(1200 + dice.below(7000) as u32),
             1 => Fault::SilenceAndSource(1200 + dice.below(7000) as u32),
             2 => Fault::Loss(2 + dice.below(500) as u32),
@@ -1095,8 +1439,13 @@ fn no_live_run_with_a_fault_reads_good() {
             6 => Fault::Away(1200 + dice.below(9000) as u32),
             7 => Fault::CallerBack(100 + dice.below(7_200_000) as i64),
             8 => Fault::NoOrder,
-            _ => Fault::Dies,
+            9 => Fault::Dies,
+            10 => Fault::Shape(1 + dice.below(300) as u32),
+            11 => Fault::LegAbsent,
+            12 => Fault::LegDies,
+            _ => Fault::LegsApart,
         };
+        let legs = if fault.two_legs() { 2 } else { 1 };
         // Long enough for the fault to be over and its windows closed.
         let length = match fault {
             Fault::Silence(ms)
@@ -1105,20 +1454,34 @@ fn no_live_run_with_a_fault_reads_good() {
             | Fault::Away(ms) => ms,
             _ => 0,
         };
-        let after = length + 5200;
-        let (closed, report) = run_with(fault, at, after, &mut dice);
+        // Every third run ends wherever it ends, in the middle of a
+        // window and as little as 150 ms after the fault: what the
+        // part window shows must be in the outcome.
+        let whole = run % 3 != 0;
+        // A stream or a leg that stops is said to have stopped after a
+        // second with no packet (the tool's bound): a run that ends
+        // sooner has not seen it stop.
+        let least = match fault {
+            Fault::Dies | Fault::LegDies => 1150,
+            _ => 150,
+        };
+        let after = match whole {
+            true => length + 5200,
+            false => length + least + dice.below(5000) as u32,
+        };
+        let (closed, report) = run_with(fault, legs, at, after, &mut dice);
         assert_ne!(
             report.outcome,
             Outcome::Good,
-            "run {run}: {fault:?} at {at} ms reads good:\n{report}"
+            "run {run}: {fault:?} at {at} ms for {after} ms more reads good:\n{report}"
         );
         assert!(
-            closed.iter().any(|c| c.outcome != Outcome::Good),
+            !whole || closed.iter().any(|c| c.outcome != Outcome::Good),
             "run {run}: {fault:?} at {at} ms: every window reads good: {closed:?}"
         );
         // The same run with no fault is good in every window.
         if run % 10 == 0 {
-            let (closed, report) = run_with(Fault::None, at, after, &mut dice);
+            let (closed, report) = run_with(Fault::None, legs, at, length + 5200, &mut dice);
             assert_eq!(report.outcome, Outcome::Good, "run {run}:\n{report}");
             assert!(closed.len() >= 2);
             assert!(

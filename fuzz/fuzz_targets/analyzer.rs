@@ -64,8 +64,22 @@ fuzz_target!(|data: &[u8]| {
     assert_eq!(c.frames, frames);
     assert_eq!(
         c.frames,
-        c.datagrams + c.not_ip + c.not_udp + c.fragments + c.truncated + c.unknown_link
+        c.datagrams
+            + c.not_ip
+            + c.not_udp
+            + c.fragments
+            + (c.truncated - c.truncated_read)
+            + c.unknown_link
     );
+    // Good only by evidence, and never with a frame cut short.
+    if report.outcome == anyway_analyzer::Outcome::Good {
+        assert_eq!(c.truncated, 0);
+        assert!(report.not_judged.is_empty());
+        assert!(report.verdicts().iter().all(|(_, v)| {
+            v.level <= anyway_analyzer::Level::Info
+                && !(v.required && v.level == anyway_analyzer::Level::NotMeasured)
+        }));
+    }
     assert_eq!(
         c.datagrams,
         c.rtp + c.ptp + c.ptp_unreadable + c.sap + c.other_udp + c.flows_not_followed
@@ -102,6 +116,14 @@ fn live(mode: u8, mut rest: &[u8]) {
     // The caller's clock: 10 ms a poll.
     let mut now_ns: i64 = 0;
     taken += analyzer.poll(now_ns) as u64;
+    // The outcome never turns back: once a failure always one, and a
+    // warning never less.
+    let rank = |analyzer: &LiveAnalyzer| match analyzer.report().outcome {
+        anyway_analyzer::Outcome::Fail => 3,
+        anyway_analyzer::Outcome::Warn => 2,
+        _ => 0,
+    };
+    let mut worst = 0;
     while let [s1, s0, flags, q1, q0, t3, t2, t1, t0, payload_type, len, ssrc, tail @ ..] = rest {
         rest = tail;
         time_ns += i64::from(i16::from_be_bytes([*s1, *s0])) * 31_250;
@@ -137,6 +159,9 @@ fn live(mode: u8, mut rest: &[u8]) {
         if flags & 64 != 0 {
             now_ns += 10_000_000;
             taken += analyzer.poll(now_ns) as u64;
+            let now = rank(&analyzer);
+            assert!(now >= worst, "the outcome went from {worst} back to {now}");
+            worst = now;
         }
     }
     now_ns += 10_000_000;
@@ -163,6 +188,8 @@ fn live(mode: u8, mut rest: &[u8]) {
             (t.windows_failed, t.windows_warned, t.windows_discarded),
             (0, 0, 0)
         );
+        assert_eq!(worst, 0);
+        assert!(report.not_judged.is_empty());
         assert!(report
             .legs
             .iter()

@@ -77,7 +77,8 @@ mod verdict;
 #[cfg(feature = "pcap")]
 pub use capture::{CaptureError, analyze_capture, read_capture};
 pub use checks::{
-    AES67_MAX_PAYLOAD, DSCP_MEDIA, LATENCY_AHEAD_NS, LATENCY_BEHIND_NS, st2110_30_levels,
+    AES67_MAX_PAYLOAD, DSCP_MEDIA, ENDED_EARLY_NS, LATENCY_AHEAD_NS, LATENCY_BEHIND_NS,
+    st2110_30_levels,
 };
 pub use frame::{Datagram, FrameBuilder, LinkType};
 pub use ptp::PtpDomainReport;
@@ -197,6 +198,9 @@ pub struct Analyzer {
     /// Of flows dropped from the table at a described address: the
     /// packets of those that had shown no stream, and how many had.
     described_gone: BTreeMap<(IpAddr, u16), (u64, u64)>,
+    /// The addresses and ports a description says carry one stream
+    /// sent twice or more (ST 2022-7), a group each.
+    duplicated: Vec<Vec<(IpAddr, u16)>>,
     ptp: ptp::Ptp,
     pairs: Vec<Pair>,
     /// The flows not yet shown to be streams, the oldest first: the
@@ -243,6 +247,7 @@ impl Analyzer {
             described: BTreeMap::new(),
             expected: BTreeSet::new(),
             described_gone: BTreeMap::new(),
+            duplicated: Vec::new(),
             ptp: ptp::Ptp::default(),
             pairs: Vec::new(),
             unconfirmed: VecDeque::new(),
@@ -369,9 +374,18 @@ impl Analyzer {
             ..*datagram
         };
         self.seen(datagram.time_ns);
+        let port = datagram.destination_port;
+        if datagram.cut > 0 {
+            // Cut short by the capture. An RTP packet is read from its
+            // header; a PTP message or an announcement is not read.
+            self.capture.truncated += 1;
+            if port == wire_ptp::EVENT_PORT || port == wire_ptp::GENERAL_PORT || port == sap::PORT {
+                return;
+            }
+            self.capture.truncated_read += 1;
+        }
         self.capture.datagrams += 1;
         self.capture.ipv6 += u64::from(datagram.destination.is_ipv6());
-        let port = datagram.destination_port;
         if port == wire_ptp::EVENT_PORT || port == wire_ptp::GENERAL_PORT {
             self.ptp.datagram(datagram, self.capture.datagrams);
             return;
@@ -411,7 +425,7 @@ impl Analyzer {
         self.rtp_read(
             datagram,
             &packet.header,
-            packet.payload.len(),
+            packet.payload.len() + datagram.cut,
             stream::payload_hash(packet.payload),
             false,
         );
@@ -462,6 +476,7 @@ impl Analyzer {
         next.descriptions = self.descriptions.clone();
         next.described = self.described.clone();
         next.expected = self.expected.clone();
+        next.duplicated = self.duplicated.clone();
         let place = |k: &Key| (k.source, k.destination, k.port);
         for key in &self.order {
             let stream = &self.streams[key];
@@ -620,6 +635,16 @@ impl Analyzer {
     fn describe_from(&mut self, sdp_text: &str, from: &'static str) -> Result<usize, SdpError> {
         let parsed = Sdp::parse(sdp_text).inspect_err(|_| self.capture.descriptions_unread += 1)?;
         let streams: Vec<sdp::StreamInfo> = parsed.streams();
+        for legs in parsed.duplicates().into_iter().flatten() {
+            let group: Vec<(IpAddr, u16)> = legs
+                .streams()
+                .iter()
+                .map(|s| (IpAddr::V4(s.destination), s.port))
+                .collect();
+            if self.duplicated.len() < DESCRIPTIONS_MAX && !self.duplicated.contains(&group) {
+                self.duplicated.push(group);
+            }
+        }
         for info in &streams {
             let described = Described {
                 media_clock: parsed.attribute_of(info, "mediaclk").map(str::to_string),
@@ -646,12 +671,117 @@ impl Analyzer {
     /// The verdicts on the capture as a whole: what was there and is
     /// not judged stream by stream must be said here, or the report
     /// would read as if it had not been there.
-    fn capture_verdicts(&self, capture: &CaptureReport) -> Vec<Verdict> {
+    fn capture_verdicts(&self, capture: &CaptureReport, matched: &[bool]) -> Vec<Verdict> {
         let mut verdicts = Vec::new();
         let own = |mut verdict: Verdict| {
             verdict.own_bound = true;
             verdict
         };
+        if capture.truncated > 0 {
+            verdicts.push(own(Verdict::new(
+                "frames_truncated",
+                Level::NotMeasured,
+                &[],
+                format!(
+                    "{} frame(s) were cut short (by the capture's snap length, or malformed). {} of them were read as far as they were kept, an RTP packet to its header: the numbering and the timing of their streams are judged with them, and their payloads are not seen (two legs are compared by what was kept). The other {} were not read: what they held is not judged, and a stream they belong to is short of them, which reads as loss, or is not seen at all. Capture whole frames (tcpdump -s 0). With any frame cut short the whole is not judged: that is this tool's own rule.",
+                    capture.truncated,
+                    capture.truncated_read,
+                    capture.truncated - capture.truncated_read.min(capture.truncated)
+                ),
+            )
+            .required()));
+        }
+        // Described, and no stream at the address. A receiver's own
+        // legs are judged by their silence ([`live`]), and the other
+        // streams of its description are not taken by it.
+        let at_of = |d: &Described| format!("{}:{}", d.info.destination, d.info.port);
+        let absent = |from: &str| -> Vec<String> {
+            self.descriptions
+                .iter()
+                .zip(matched)
+                .filter(|(d, m)| !**m && d.from == from && self.expected.is_empty())
+                .map(|(d, _)| at_of(d))
+                .collect()
+        };
+        let list = |all: &[String]| match all.len() {
+            0..=8 => all.join(", "),
+            n => format!("{} and {} more", all[..8].join(", "), n - 8),
+        };
+        let given = absent("given");
+        if !given.is_empty() {
+            verdicts.push(own(match capture.truncated {
+                0 => Verdict::new(
+                    "described_absent",
+                    Level::Fail,
+                    &[],
+                    format!(
+                        "{} stream(s) a description was given for are not in the capture, or sent too few packets to be followed: {}. A stream that is asked about and absent fails: that is this tool's own rule.",
+                        given.len(),
+                        list(&given)
+                    ),
+                ),
+                cut => Verdict::new(
+                    "described_absent",
+                    Level::NotMeasured,
+                    &[],
+                    format!(
+                        "{} stream(s) a description was given for were not seen: {}. {cut} frame(s) were cut short and not read, and these streams may be among them, so they are not said to be absent: not judged. That is this tool's own rule.",
+                        given.len(),
+                        list(&given)
+                    ),
+                )
+                .required(),
+            }));
+        }
+        let announced = absent("sap");
+        if !announced.is_empty() {
+            verdicts.push(own(Verdict::new(
+                "described_absent",
+                Level::NotMeasured,
+                &[],
+                format!(
+                    "{} stream(s) announced in the capture (SAP) are not in it: {}. Announcements tell of every stream on the network and a capture holds those that reach its port, so this is not held against anything; give the description by hand to have its absence fail. That is this tool's own rule.",
+                    announced.len(),
+                    list(&announced)
+                ),
+            )));
+        }
+        // Described as one stream sent twice, and not one.
+        let mut apart = Vec::new();
+        for group in &self.duplicated {
+            let with_stream: Vec<&(IpAddr, u16)> = group
+                .iter()
+                .filter(|at| {
+                    self.streams.iter().any(|(k, s)| {
+                        (k.destination, k.port) == **at && s.confirmed && s.packets > 0
+                    })
+                })
+                .collect();
+            let paired = self.pairs.iter().any(|p| {
+                let legs = p.places();
+                group.contains(&legs[0]) && group.contains(&legs[1])
+            });
+            if with_stream.len() >= 2 && !paired {
+                apart.push(
+                    with_stream
+                        .iter()
+                        .map(|(a, p)| format!("{a}:{p}"))
+                        .collect::<Vec<_>>()
+                        .join(" and "),
+                );
+            }
+        }
+        if !apart.is_empty() {
+            verdicts.push(own(Verdict::new(
+                "described_pair",
+                Level::Fail,
+                &["SMPTE ST 2022-7:2019 6", "SMPTE ST 2110-10:2022 8.5"],
+                format!(
+                    "A description says these carry one stream sent twice, and the streams there do not carry the same packets (RTP headers and payloads): {}. A receiver cannot mend one from the other. That this fails is this tool's own rule.",
+                    list(&apart)
+                ),
+            )));
+        }
         if capture.left_out() {
             verdicts.push(own(Verdict::new(
                 "streams_left_out",
@@ -754,6 +884,20 @@ impl Analyzer {
         // among equals the ones with the most packets: a stream that
         // lost packets must not be the one left out.
         let mut judged: Vec<StreamReport> = Vec::with_capacity(self.order.len());
+        // The last packet of a stream at each address and port, and
+        // whose it was.
+        let mut latest: BTreeMap<(IpAddr, u16), (i64, Key)> = BTreeMap::new();
+        for key in &self.order {
+            let stream = &self.streams[key];
+            if stream.packets > 0 {
+                let entry = latest
+                    .entry((key.destination, key.port))
+                    .or_insert((stream.last_ns, *key));
+                if stream.last_ns > entry.0 {
+                    *entry = (stream.last_ns, *key);
+                }
+            }
+        }
         let most = self.options.streams_reported.min(STREAMS_REPORTED_MAX);
         for key in &self.order {
             let stream = &self.streams[key];
@@ -762,11 +906,22 @@ impl Analyzer {
                 matched[*i] = true;
                 &self.descriptions[*i]
             });
+            // Whether a stream of another source went on at this one's
+            // address and port after it.
+            let replaced = latest
+                .get(&(key.destination, key.port))
+                .is_some_and(|(last, whose)| whose != key && *last > stream.last_ns);
             judged.push(checks::stream_report(
                 stream.measures(self.clock_of(key).as_ref()),
                 described,
                 &self.ptp,
                 &options,
+                &checks::Place {
+                    first_ns: capture.first_ns,
+                    last_ns: capture.last_ns,
+                    replaced,
+                    leg: stream.pair.is_some(),
+                },
             ));
         }
         if judged.len() > most {
@@ -808,11 +963,13 @@ impl Analyzer {
             })
             .sum();
         capture.ptp_unreadable = self.ptp.unreadable;
-        let capture_verdicts = self.capture_verdicts(&capture);
+        let capture_verdicts = self.capture_verdicts(&capture, &matched);
         Report {
             schema: SCHEMA,
             worst: Level::NotMeasured,
             outcome: Outcome::NotJudged,
+            not_judged: Vec::new(),
+            checks_not_made: Vec::new(),
             capture,
             capture_verdicts,
             streams,

@@ -49,6 +49,13 @@ pub struct CaptureReport {
     pub fragments: u64,
     /// Frames cut short or malformed.
     pub truncated: u64,
+    /// Of those, the frames cut short within a UDP payload that is
+    /// not PTP's or an announcement's: they are read as far as they
+    /// were kept and counted among the datagrams, so an RTP packet's
+    /// header is read and its stream's numbering and timing are
+    /// measured with it.
+    #[serde(default)]
+    pub truncated_read: u64,
     /// Frames of a link type not read here.
     pub unknown_link: u64,
     /// RTP packets of the streams reported.
@@ -295,12 +302,26 @@ pub struct Report {
     pub schema: u32,
     /// The most serious level among every verdict.
     pub worst: Level,
-    /// What the whole comes to: good only when something was judged
-    /// and nothing failed, warned or went unjudged. A caller that wants
-    /// one answer takes this, not `worst`: a report with nothing in it
-    /// has no warning and is not good.
+    /// What the whole comes to: good only when something was judged,
+    /// nothing failed or warned, and every check the whole cannot be
+    /// good without was made. A caller that wants one answer takes
+    /// this, not `worst`: a report with nothing in it has no warning
+    /// and is not good. Good does not say every check was made: see
+    /// `checks_not_made`.
     #[serde(default = "not_judged")]
     pub outcome: Outcome,
+    /// Why the whole is not good though nothing failed: the checks it
+    /// cannot be good without that could not be made
+    /// ([`Verdict::required`](Verdict#structfield.required)), each as what it is about, a colon and
+    /// the check's name. Empty when there is none.
+    #[serde(default)]
+    pub not_judged: Vec<String>,
+    /// The other checks that could not be made, which leave the outcome
+    /// as it is and are to be read beside it: a "good" with the RTP
+    /// timestamps never held against a clock says so here. Each as what
+    /// it is about, a colon and the check's name.
+    #[serde(default)]
+    pub checks_not_made: Vec<String>,
     /// What the frames given were.
     pub capture: CaptureReport,
     /// Verdicts on the capture as a whole: streams that were there and
@@ -351,13 +372,43 @@ impl Report {
     pub(crate) fn finish(mut self) -> Report {
         let mut judgement = Judgement::new();
         let mut most = Level::NotMeasured;
-        for (_, verdict) in self.verdicts() {
-            judgement.saw(verdict.level);
+        let (mut not_judged, mut not_made) = (Vec::new(), Vec::new());
+        for (about, verdict) in self.verdicts() {
+            judgement.verdict(verdict);
             most = most.max(verdict.level);
+            if verdict.level == Level::NotMeasured {
+                let which = format!("{about}: {}", verdict.check);
+                match verdict.required {
+                    true => not_judged.push(which),
+                    false => not_made.push(which),
+                }
+            }
         }
         self.worst = most;
         self.outcome = judgement.outcome();
+        self.not_judged = not_judged;
+        self.checks_not_made = not_made;
         self
+    }
+
+    /// The line that says the outcome, with what goes beside the word:
+    /// how many checks were not made, or why it is not judged.
+    pub fn outcome_line(&self) -> String {
+        let made = match self.checks_not_made.len() {
+            0 => "every check made".to_string(),
+            n => format!("of the checks that were made; {n} check(s) were not made, listed below"),
+        };
+        match self.outcome {
+            Outcome::Good => format!("Outcome: good, {made}"),
+            Outcome::NotJudged if self.not_judged.is_empty() => {
+                "Outcome: not judged: nothing in it could be judged, which is not a pass".into()
+            }
+            Outcome::NotJudged => format!(
+                "Outcome: not judged, which is not a pass: {} could not be judged, listed below",
+                self.not_judged.len()
+            ),
+            other => format!("Outcome: {}; {made}", other.word()),
+        }
     }
 }
 
@@ -442,8 +493,8 @@ impl fmt::Display for Report {
         if skipped > 0 {
             writeln!(
                 f,
-                "  not read: {} not IP, {} not UDP, {} fragments, {} cut short, {} of an unknown link type",
-                c.not_ip, c.not_udp, c.fragments, c.truncated, c.unknown_link
+                "  not read: {} not IP, {} not UDP, {} fragments, {} cut short ({} of them read as far as they were kept), {} of an unknown link type",
+                c.not_ip, c.not_udp, c.fragments, c.truncated, c.truncated_read, c.unknown_link
             )?;
         }
         if c.flows_not_followed > 0 {
@@ -679,15 +730,19 @@ impl fmt::Display for Report {
             verdict_lines(f, &self.capture_verdicts)?;
         }
         writeln!(f)?;
-        writeln!(
-            f,
-            "Outcome: {}{}",
-            self.outcome.word(),
-            match self.outcome {
-                Outcome::NotJudged => ": nothing in it could be judged, which is not a pass",
-                _ => "",
+        writeln!(f, "{}", self.outcome_line())?;
+        if !self.not_judged.is_empty() {
+            writeln!(f, "Not judged, so the whole is not good:")?;
+            for which in &self.not_judged {
+                writeln!(f, "  {}", shown(which))?;
             }
-        )?;
+        }
+        if !self.checks_not_made.is_empty() {
+            writeln!(f, "Checks not made:")?;
+            for which in &self.checks_not_made {
+                writeln!(f, "  {}", shown(which))?;
+            }
+        }
         if !self.descriptions_unmatched.is_empty() {
             writeln!(f)?;
             writeln!(f, "Described, but not in the capture:")?;

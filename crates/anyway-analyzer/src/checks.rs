@@ -50,6 +50,41 @@ fn mode(values: &[Counted]) -> Option<u32> {
     values.first().map(|c| c.value)
 }
 
+/// How long after a stream's last packet the capture may go on before
+/// the stream is said to have ended early. This tool's own bound.
+pub const ENDED_EARLY_NS: i64 = 1_000_000_000;
+
+/// Where a stream stands in what was captured.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Place {
+    /// When the capture's first and last frames were seen.
+    pub(crate) first_ns: i64,
+    pub(crate) last_ns: i64,
+    /// A stream of another source went on at this stream's address and
+    /// port after its last packet: it did not end, it was replaced.
+    pub(crate) replaced: bool,
+    /// It is a leg of a redundant pair.
+    pub(crate) leg: bool,
+}
+
+/// The packets among `values` whose value is not as it should be, and
+/// when the first of them was seen.
+fn unlike(values: &[Counted], like: impl Fn(u32) -> bool) -> Option<(u64, i64)> {
+    let odd = values.iter().filter(|c| !like(c.value));
+    let packets: u64 = odd.clone().map(|c| c.packets).sum();
+    let first = odd.map(|c| c.first_ns).min()?;
+    Some((packets, first))
+}
+
+/// "N of M packets ..., the first T s into the capture".
+fn odd_ones(odd: (u64, i64), of: u64, place: &Place) -> String {
+    format!(
+        "{} of {of} packets, the first {:.3} s into the capture",
+        odd.0,
+        odd.1.saturating_sub(place.first_ns) as f64 / 1e9
+    )
+}
+
 fn reference(described: Option<&Described>, ptp: &Ptp, options: &Options) -> Option<TimeReference> {
     let named = described.and_then(|d| match d.info.ref_clock {
         RefClock::Ptp { domain, .. } => Some(domain),
@@ -121,6 +156,7 @@ pub(crate) fn stream_report(
     described: Option<&Described>,
     ptp: &Ptp,
     options: &Options,
+    place: &Place,
 ) -> StreamReport {
     let m = &measures;
     if m.packets == 0 {
@@ -236,14 +272,21 @@ pub(crate) fn stream_report(
             };
             Verdict::new(
                 "packet_time",
-                if steps_off > 0 { Level::Warn } else { Level::Info },
+                if steps_off > 0 { Level::Fail } else { Level::Info },
                 &["AES67-2023 7.2", "SMPTE RP 2110-25:2023 4.11.2"],
                 format!(
                     "{f} frames a packet at {rate} Hz: {}, {kind}; packets arrive {} apart on average{}.",
                     ms(pt as f64),
                     ms(m.intervals.mean_ns),
                     if steps_off > 0 {
-                        format!("; {steps_off} packet(s) in order advanced the timestamp by another amount (any warns: that bound is this tool's own)")
+                        format!(
+                            "; {} in order advanced the timestamp by another amount: samples are missing or sent twice (any fails: that bound is this tool's own)",
+                            odd_ones(
+                                unlike(&m.timestamp_steps, |v| v == f).unwrap_or((steps_off, place.first_ns)),
+                                m.timestamp_steps.iter().map(|c| c.packets).sum(),
+                                place
+                            )
+                        )
                     } else {
                         String::new()
                     }
@@ -275,11 +318,11 @@ pub(crate) fn stream_report(
             let loose = (17 * pt).min(17_000_000);
             let (class, level, words) = if t.max_ns <= pt && t.periods == 0 {
                 // Nothing wrong in what was seen, and too little seen
-                // to say the sender keeps it.
+                // to say the sender keeps it: the stream is not judged.
                 (
                     SenderTiming::Strict,
-                    Level::Info,
-                    "within 1 packet time, but over less than one whole period, which this tool takes as too short to pass on",
+                    Level::NotMeasured,
+                    "within 1 packet time, but over less than one whole period, which this tool takes as too short to judge the sender by: the stream is not judged",
                 )
             } else if t.max_ns <= pt {
                 (SenderTiming::Strict, Level::Pass, "within 1 packet time, as a sender should be")
@@ -305,15 +348,39 @@ pub(crate) fn stream_report(
                     ms(loose as f64),
                 ),
             )
-            .own_if(level == Level::Info)
+            .own_if(level == Level::NotMeasured)
+            .required()
         }
         _ => Verdict::new(
             "sender_timing",
             Level::NotMeasured,
             &timing_clauses,
-            "Needs the sampling rate and the packet time.".into(),
-        ),
+            "Needs the sampling rate and the packet time: the stream is not judged without it.".into(),
+        )
+        .required(),
     });
+
+    // A stream that stopped while the capture went on.
+    let after = place.last_ns.saturating_sub(m.last_ns);
+    if after > ENDED_EARLY_NS && !place.replaced {
+        let should = described.is_some() || place.leg;
+        v.push(Verdict::new(
+            "ended_early",
+            if should { Level::Fail } else { Level::Warn },
+            &[],
+            format!(
+                "The stream's last packet came {:.1} s before the capture's last frame: it stopped, or stopped reaching this point, {:.1} s into the capture. {} Over {:.0} s is said: that bound is this tool's own.",
+                after as f64 / 1e9,
+                m.last_ns.saturating_sub(place.first_ns) as f64 / 1e9,
+                match (described.is_some(), place.leg) {
+                    (true, _) => "It is described, so it is expected to the end: that fails.",
+                    (false, true) => "It is a leg of a redundant pair, which is expected to the end: that fails.",
+                    (false, false) => "Nothing says it should have gone on: that warns.",
+                },
+                ENDED_EARLY_NS as f64 / 1e9
+            ),
+        ));
+    }
 
     // The RTP timestamps against the reference clock.
     let time_reference = reference(described, ptp, options);
@@ -481,14 +548,31 @@ pub(crate) fn stream_report(
             m.udp_size_max
         ),
     ));
-    if m.payload_types.len() > 1 {
+    if described.is_none() && (m.payload_types.len() > 1 || m.payload_lengths.len() > 1) {
+        // With a description each packet is held against it below;
+        // with none, against the stream's own most common shape.
+        let types = mode(&m.payload_types).unwrap_or(0);
+        let lengths = payload.unwrap_or(0);
+        let mut said = Vec::new();
+        if let Some(odd) = unlike(&m.payload_types, |t| t == types) {
+            said.push(format!(
+                "{} carried another payload type than {types}",
+                odd_ones(odd, m.packets, place)
+            ));
+        }
+        if let Some(odd) = unlike(&m.payload_lengths, |l| l == lengths) {
+            said.push(format!(
+                "{} carried a payload of another length than {lengths} bytes",
+                odd_ones(odd, m.packets, place)
+            ));
+        }
         v.push(Verdict::new(
-            "payload_type_constant",
-            Level::Info,
-            &["RFC 3550 5.1", "AES67-2023 8.1"],
+            "format_constant",
+            Level::Fail,
+            &["AES67-2023 8.1", "AES67-2023 7.1", "RFC 3550 5.1"],
             format!(
-                "{} payload types in one stream. RTP lets a sender change payload type during a session; an AES67 description gives each stream one, so a receiver that follows the description plays only that one.",
-                m.payload_types.len()
+                "The stream changes shape: {}. RTP lets a sender change payload type during a session, but an AES67 stream has one payload type, one number of channels and one packet time, and a receiver plays only that. Any such packet fails: that bound is this tool's own.",
+                said.join("; ")
             ),
         ));
     }
@@ -498,31 +582,48 @@ pub(crate) fn stream_report(
     let description = described.map(|d| {
         let i = &d.info;
         let wire_pt = mode(&m.payload_types).unwrap_or(0);
+        let odd = unlike(&m.payload_types, |t| t == u32::from(i.payload_type));
         v.push(Verdict::new(
             "sdp_payload_type",
-            if wire_pt == u32::from(i.payload_type) {
-                Level::Pass
-            } else {
-                Level::Fail
-            },
+            if odd.is_none() { Level::Pass } else { Level::Fail },
             &["AES67-2023 8.4", "RFC 8866 6.6"],
-            format!("Described payload type {}; on the wire {wire_pt}.", i.payload_type),
+            match odd {
+                None => format!(
+                    "Described payload type {}; every packet carries it.",
+                    i.payload_type
+                ),
+                Some(odd) => format!(
+                    "Described payload type {}; {} carried another (most packets carry {wire_pt}). A receiver that follows the description does not play those.",
+                    i.payload_type,
+                    odd_ones(odd, m.packets, place)
+                ),
+            },
         ));
         v.push(match frames {
-            Some(f) => Verdict::new(
-                "sdp_packet_time",
-                if f == i.frames_per_packet {
-                    Level::Pass
-                } else {
-                    Level::Fail
-                },
-                &["AES67-2023 8.1"],
-                format!(
-                    "Described {} frames a packet ({}); on the wire {f}.",
-                    i.frames_per_packet,
-                    ms(i.frames_per_packet as f64 * 1e9 / f64::from(i.sample_rate.max(1)))
-                ),
-            ),
+            Some(f) => {
+                let odd = unlike(&m.timestamp_steps, |s| s == i.frames_per_packet);
+                Verdict::new(
+                    "sdp_packet_time",
+                    if odd.is_none() { Level::Pass } else { Level::Fail },
+                    &["AES67-2023 8.1"],
+                    format!(
+                        "Described {} frames a packet ({}); {}.",
+                        i.frames_per_packet,
+                        ms(i.frames_per_packet as f64 * 1e9 / f64::from(i.sample_rate.max(1))),
+                        match odd {
+                            None => "every packet in order advanced the timestamp by that".to_string(),
+                            Some(odd) => format!(
+                                "{} in order advanced the timestamp by another amount (most by {f})",
+                                odd_ones(
+                                    odd,
+                                    m.timestamp_steps.iter().map(|c| c.packets).sum(),
+                                    place
+                                )
+                            ),
+                        }
+                    ),
+                )
+            }
             None => Verdict::new(
                 "sdp_packet_time",
                 Level::NotMeasured,
@@ -550,20 +651,38 @@ pub(crate) fn stream_report(
                 "Needs 16 packets over 200 ms.".into(),
             ),
         });
+        // The payload length the description gives every packet.
+        let per_frame = i.encoding.bytes_per_sample() as u32 * frames.unwrap_or(0);
+        let odd = unlike(&m.payload_lengths, |len| {
+            len == per_frame * u32::from(i.channels)
+        });
         v.push(match (channels_wire, payload) {
             (Some(c), _) => Verdict::new(
                 "sdp_channels",
-                if c == u32::from(i.channels) {
-                    Level::Pass
-                } else {
-                    Level::Fail
-                },
+                if odd.is_none() { Level::Pass } else { Level::Fail },
                 &["AES67-2023 7.1", "RFC 3551 4.1"],
-                format!(
-                    "Described {} channel(s) of {}; the payload length holds {c}.",
-                    i.channels,
-                    i.encoding.name()
-                ),
+                match odd {
+                    None => format!(
+                        "Described {} channel(s) of {}; every packet's payload length holds {c}.",
+                        i.channels,
+                        i.encoding.name()
+                    ),
+                    Some(odd) => format!(
+                        "Described {} channel(s) of {}; {} had a payload of another length (most packets hold {c} channel(s); the lengths seen hold {}).",
+                        i.channels,
+                        i.encoding.name(),
+                        odd_ones(odd, m.packets, place),
+                        m.payload_lengths
+                            .iter()
+                            .map(|l| match per_frame {
+                                0 => "?".to_string(),
+                                p if l.value % p == 0 => (l.value / p).to_string(),
+                                _ => format!("no whole number ({} bytes)", l.value),
+                            })
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    ),
+                },
             ),
             (None, Some(len)) if i.encoding != Encoding::L20 && frames.is_some() => Verdict::new(
                 "sdp_channels",

@@ -61,6 +61,11 @@ pub const LIVE_SILENCE: &str = "live_silence";
 /// The check, of a window, that the stream's source identifier did not
 /// change on a leg.
 pub const LIVE_SOURCE: &str = "live_source_changed";
+/// The check, of a window, that two legs carry the same packets.
+pub const LIVE_PAIR: &str = "live_pair";
+/// The packets of a stream each of two legs must have had in the
+/// window still open before the legs are said not to be a pair in it.
+const PAIR_AFTER: u64 = 256;
 /// The most streams reported one by one for each leg.
 const STREAMS_A_LEG: usize = 4;
 /// The window when [`LiveOptions::window_ns`] is not over 0: 10 s.
@@ -437,9 +442,26 @@ pub struct LiveReport {
     pub window_ns: i64,
     /// What the whole comes to as of the last poll, made in one place
     /// ([`Judgement`]): good only when at least one window was judged
-    /// good, none failed or warned, none went unjudged, and no leg is
-    /// silent now. The one answer for a caller that wants one.
+    /// good, none failed or warned, every window was judged, and no
+    /// leg is silent now. The one answer for a caller that wants one.
+    /// Good does not say every check was made: `checks_not_made`.
+    ///
+    /// It never turns back: what was once shown to it stays shown, so a
+    /// failure stays a failure and a warning is never less, to the end
+    /// of the run. What the windows not yet judged show is taken as
+    /// soon as it has stood for the time a late packet is waited for
+    /// (half a second); until then the outcome is "not judged", so a
+    /// run that ends in that time is not good either.
     pub outcome: Outcome,
+    /// Why the whole is not good though nothing failed or warned, in
+    /// words. Empty when there is nothing to say.
+    #[serde(default)]
+    pub not_judged: Vec<String>,
+    /// The checks that could not be made in the last whole window
+    /// judged, which leave the outcome as it is and are to be read
+    /// beside it ([`Report::checks_not_made`]).
+    #[serde(default)]
+    pub checks_not_made: Vec<String>,
     /// The last whole window that was judged.
     pub last_window: Option<Report>,
     /// The newest window that closed, judged or not.
@@ -458,17 +480,32 @@ pub struct LiveReport {
 impl fmt::Display for LiveReport {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let t = &self.totals;
-        writeln!(
-            f,
-            "Outcome: {}{}",
-            self.outcome.word(),
-            match self.outcome {
-                Outcome::NotJudged if t.windows == 0 =>
-                    ": no whole window has been judged, which is not a pass",
-                Outcome::NotJudged => ": some windows were not judged, so the whole is not a pass",
-                _ => "",
+        let made = match self.checks_not_made.len() {
+            0 => "every check made in the last window judged".to_string(),
+            n => format!(
+                "of the checks that were made; {n} check(s) were not made in the last window judged, listed below"
+            ),
+        };
+        match self.outcome {
+            Outcome::Good => writeln!(f, "Outcome: good, {made}")?,
+            Outcome::NotJudged if t.windows == 0 && self.not_judged.is_empty() => writeln!(
+                f,
+                "Outcome: not judged: no whole window has been judged, which is not a pass"
+            )?,
+            Outcome::NotJudged => {
+                writeln!(f, "Outcome: not judged, which is not a pass:")?;
+                for why in &self.not_judged {
+                    writeln!(f, "  {why}")?;
+                }
             }
-        )?;
+            other => writeln!(f, "Outcome: {}; {made}", other.word())?,
+        }
+        if !self.checks_not_made.is_empty() {
+            writeln!(f, "Checks not made:")?;
+            for which in &self.checks_not_made {
+                writeln!(f, "  {which}")?;
+            }
+        }
         writeln!(
             f,
             "Live: {} window(s) of {:.0} s judged ({} failed, {} warned); {} packets, {} lost, {} reordered, {} duplicate; largest TS-DF {:.1} µs; longest silence {:.1} s; {} change(s) of source",
@@ -532,6 +569,9 @@ enum Unjudged {
     CallerClockBack,
     /// Nothing in it could be judged.
     Nothing,
+    /// Its two legs did not carry the same packets, and nothing says
+    /// they should.
+    NotAPair,
 }
 
 impl Unjudged {
@@ -543,7 +583,8 @@ impl Unjudged {
                 gap as f64 / 1e9
             ),
             Unjudged::CallerClockBack => "Not judged: the caller's clock went back while it was open, so how long it lasted is not known.".to_string(),
-            Unjudged::Nothing => "Not judged: nothing in it could be judged.".to_string(),
+            Unjudged::Nothing => "Not judged: nothing in it could be judged, or a check the whole cannot be good without could not be made (a stream seen for less than a whole second, say).".to_string(),
+            Unjudged::NotAPair => "Not judged: the two legs did not carry the same packets, so they are not a redundant pair, and no description says they should be.".to_string(),
         }
     }
 }
@@ -600,8 +641,9 @@ struct Closing {
 ///
 /// Nothing reads as good that was not judged: a window begins as "not
 /// judged" and is good only by the verdicts of what was seen in it
-/// ([`Judgement`]), and the whole is good only when a window was and
-/// none failed, warned or went unjudged ([`LiveReport::outcome`]).
+/// ([`Judgement`]), and the whole is good only when a window was,
+/// none failed or warned and every one was judged
+/// ([`LiveReport::outcome`]), which never turns back.
 #[derive(Debug)]
 pub struct LiveAnalyzer {
     reader: TapReader,
@@ -620,6 +662,19 @@ pub struct LiveAnalyzer {
     closing: Option<Closing>,
     /// Windows closed, judged or not.
     closed: u64,
+    /// All that the whole was ever shown: it is only added to, so the
+    /// outcome never turns back.
+    shown: Judgement,
+    /// Since when, on the caller's clock, the windows not yet judged
+    /// have shown a warning or worse, and a failure, without a break.
+    warned_since: Option<i64>,
+    failed_since: Option<i64>,
+    /// Since when two legs that both have packets of a stream in the
+    /// window filling have not been a pair in it.
+    apart_since: Option<i64>,
+    /// The windows not yet judged as of the last poll: the one being
+    /// closed, when it will be judged, and the one filling.
+    view: Option<(Option<Report>, Report)>,
     last: Option<Report>,
     last_closed: Option<WindowSummary>,
     totals: LiveTotals,
@@ -666,6 +721,11 @@ impl LiveAnalyzer {
             state: vec![LegState::default(); legs.len()],
             closing: None,
             closed: 0,
+            shown: Judgement::new(),
+            warned_since: None,
+            failed_since: None,
+            apart_since: None,
+            view: None,
             last: None,
             last_closed: None,
             totals: LiveTotals {
@@ -763,6 +823,7 @@ impl LiveAnalyzer {
     fn not_judged(&mut self, closing: &Closing, reason: Unjudged) {
         self.closed += 1;
         self.totals.windows_discarded += 1;
+        self.shown.part(Outcome::NotJudged);
         self.last_closed = Some(WindowSummary {
             number: self.closed,
             judged: false,
@@ -844,11 +905,47 @@ impl LiveAnalyzer {
                 warned.push(changed);
             }
         }
+        // The legs of a redundant pair are to carry the same packets.
+        // When they do not and a description says they are one stream
+        // sent twice, the report fails for it (`described_pair`); when
+        // nothing says so, nothing says what they are: not judged.
+        let (mut apart, mut said) = (false, false);
+        if self.legs.len() == 2 && closing.legs.iter().all(|leg| leg.stream_packets > 0) {
+            let paired = self.paired(&report);
+            said = report
+                .capture_verdicts
+                .iter()
+                .any(|v| v.check == "described_pair");
+            apart = !paired;
+            if apart && !said {
+                report.capture_verdicts.push(
+                    own(
+                        LIVE_PAIR,
+                        Level::NotMeasured,
+                        "The two legs do not carry the same packets in this window, so they are not the legs of a redundant pair (ST 2022-7), and no description says they should be: what they are to each other is not judged, and neither is the window. That is this tool's own rule.".to_string(),
+                    )
+                    .required(),
+                );
+            }
+        }
         let report = report.finish();
         if report.outcome == Outcome::NotJudged {
-            self.not_judged(&closing, Unjudged::Nothing);
+            self.not_judged(
+                &closing,
+                match apart {
+                    true => Unjudged::NotAPair,
+                    false => Unjudged::Nothing,
+                },
+            );
             return;
         }
+        if apart && said {
+            failed.push(
+                "the two legs do not carry the same packets, and are described as a pair"
+                    .to_string(),
+            );
+        }
+        self.shown.part(report.outcome);
         let sums = Sums::of(&report);
         self.closed += 1;
         let t = &mut self.totals;
@@ -880,6 +977,19 @@ impl LiveAnalyzer {
         self.last = Some(report);
     }
 
+    /// Whether the two legs are a redundant pair in `report`: their
+    /// streams carry the same packets.
+    fn paired(&self, report: &Report) -> bool {
+        let places = [
+            (self.legs[0].destination, self.legs[0].port),
+            (self.legs[1].destination, self.legs[1].port),
+        ];
+        report.redundant.iter().any(|pair| {
+            let of = |n: usize| (pair.legs[n].destination, pair.legs[n].port);
+            (of(0), of(1)) == (places[0], places[1]) || (of(0), of(1)) == (places[1], places[0])
+        })
+    }
+
     /// Moves every time kept on the caller's clock by `by`: the clock
     /// went back, and what was measured on it is kept as lengths.
     fn shift(&mut self, by: i64) {
@@ -888,6 +998,9 @@ impl LiveAnalyzer {
         if let Some(closing) = &mut self.closing {
             closing.until_ns = closing.until_ns.saturating_add(by);
         }
+        self.warned_since = self.warned_since.map(|t| t.saturating_add(by));
+        self.failed_since = self.failed_since.map(|t| t.saturating_add(by));
+        self.apart_since = self.apart_since.map(|t| t.saturating_add(by));
         for leg in &mut self.state {
             leg.heard_ns = leg.heard_ns.map(|t| t.saturating_add(by));
             leg.heard_after_ns = leg.heard_after_ns.saturating_add(by);
@@ -990,6 +1103,11 @@ impl LiveAnalyzer {
                 };
                 state.window.longest_silence_ns = state.window.longest_silence_ns.max(silence);
                 state.longest_silence_ns = state.longest_silence_ns.max(silence);
+                if silence > SILENCE_NS {
+                    // A silence that is over: shown now, not when its
+                    // window is judged.
+                    self.shown.saw(Level::Fail);
+                }
                 if state.heard_ns != Some(now_ns) {
                     state.heard_after_ns = before_ns;
                 }
@@ -1003,6 +1121,7 @@ impl LiveAnalyzer {
                     state.source_changes += 1;
                     state.window.source_changes += 1;
                     self.totals.source_changes += 1;
+                    self.shown.saw(Level::Warn);
                 }
                 state.stream_packets += seen.counted;
                 state.window.stream_packets += seen.counted;
@@ -1028,6 +1147,7 @@ impl LiveAnalyzer {
             self.totals.longest_silence_ns = self.totals.longest_silence_ns.max(silence);
         }
         if let Some(reason) = broke {
+            self.shown.unjudged();
             self.unjudged.get_or_insert(reason);
             if let Some(closing) = &mut self.closing {
                 closing.unjudged.get_or_insert(reason);
@@ -1062,13 +1182,78 @@ impl LiveAnalyzer {
                 _ => now_ns.saturating_add(self.options.window_ns),
             };
         }
+        self.look(now_ns);
         taken
+    }
+
+    /// Shows the whole what stands as of this poll, so that it stays
+    /// shown: a leg with no packet of a stream for over a second, and
+    /// what the windows not yet judged show once it has stood for the
+    /// time a late packet is waited for. Before that it may still be
+    /// taken back (a packet that looks lost comes late and is only out
+    /// of order; a flow's second packet shows it a stream), so it is
+    /// not shown yet, and [`LiveAnalyzer::report`] says "not judged"
+    /// for as long.
+    fn look(&mut self, now_ns: i64) {
+        for (n, leg) in self.legs.iter().enumerate() {
+            if self.leg(n, leg).verdict.level == Level::Fail {
+                self.shown.saw(Level::Fail);
+            }
+        }
+        let mut current = self.current.report();
+        Self::settle(&mut current, &self.legs, |n| {
+            self.state[n].window.stream_packets
+        });
+        let closing = self
+            .closing
+            .as_ref()
+            .filter(|c| c.unjudged.is_none())
+            .map(|c| c.analyzer.report());
+        let mut worst = Level::NotMeasured;
+        if self.unjudged.is_none() {
+            worst = worst.max(current.worst);
+        }
+        if let Some(closing) = &closing {
+            worst = worst.max(closing.worst);
+        }
+        let grace = GRACE_NS.min(self.options.window_ns / 4);
+        let stood = |since: &mut Option<i64>, shows: bool| match shows {
+            true => now_ns.saturating_sub(*since.get_or_insert(now_ns)) >= grace,
+            false => {
+                *since = None;
+                false
+            }
+        };
+        if stood(&mut self.warned_since, worst >= Level::Warn) {
+            self.shown.saw(Level::Warn);
+        }
+        if stood(&mut self.failed_since, worst == Level::Fail) {
+            self.shown.saw(Level::Fail);
+        }
+        // Two legs with a stream each that are not a pair. At a
+        // window's start they are not yet (a pair is looked for every
+        // 64 packets of a stream, from the packets both legs hold), so
+        // each leg must have had its packets and this too must stand
+        // before it is shown. A description that says they are a pair
+        // makes it a failure of the report's own, taken above.
+        let apart = self.legs.len() == 2
+            && self.unjudged.is_none()
+            && self
+                .state
+                .iter()
+                .all(|leg| leg.window.stream_packets >= PAIR_AFTER)
+            && !self.paired(&current);
+        if stood(&mut self.apart_since, apart) {
+            self.shown.unjudged();
+        }
+        self.view = Some((closing, current));
     }
 
     /// Records were dropped before the next one: the window they fell
     /// in is not judged, nor the one being closed (a packet late for it
     /// may be among them), and nothing is measured across the hole.
     fn dropped(&mut self) {
+        self.shown.unjudged();
         self.unjudged.get_or_insert(Unjudged::TapDropped);
         if let Some(closing) = &mut self.closing {
             closing.unjudged.get_or_insert(Unjudged::TapDropped);
@@ -1079,37 +1264,48 @@ impl LiveAnalyzer {
 
     /// The rolling report, as of the last [`LiveAnalyzer::poll`].
     pub fn report(&self) -> LiveReport {
-        let mut current = self.current.report();
-        Self::settle(&mut current, &self.legs, |n| {
-            self.state[n].window.stream_packets
-        });
+        let (closing, current) = match &self.view {
+            Some(view) => view.clone(),
+            // Not polled yet.
+            None => (None, self.current.report()),
+        };
         let mut totals = self.totals;
-        // The whole, judged in the one place: by the windows judged,
-        // the windows not judged, what already fails in the windows
-        // not yet judged, and the legs as they are now.
+        // The whole, judged in the one place: by all it was ever shown
+        // (every judged window, every window not judged, a silent leg,
+        // a change of source, and what stood in the windows not yet
+        // judged), and by what those windows show now and has not yet
+        // stood: that is not judged yet.
         let mut judgement = Judgement::new();
-        if totals.windows_good > 0 {
-            judgement.part(Outcome::Good);
-        }
-        if totals.windows_warned > 0 {
-            judgement.part(Outcome::Warn);
-        }
-        if totals.windows_failed > 0 {
-            judgement.part(Outcome::Fail);
-        }
+        judgement.all(&self.shown);
+        let mut not_judged = Vec::new();
         if totals.windows_discarded > 0 {
-            judgement.part(Outcome::NotJudged);
+            not_judged.push(format!(
+                "{} window(s) were not judged (the newest that closed says why, in `last_closed`)",
+                totals.windows_discarded
+            ));
         }
-        let closing = self
-            .closing
-            .as_ref()
-            .filter(|c| c.unjudged.is_none())
-            .map(|c| c.analyzer.report());
-        for (report, part) in [
-            (closing.as_ref(), false),
-            (Some(&current), self.unjudged.is_some()),
+        if self.unjudged.is_some() || self.closing.as_ref().is_some_and(|c| c.unjudged.is_some()) {
+            not_judged.push(
+                "a window still open will not be judged: the tap dropped records, a poll came late, or the caller's clock went back".to_string(),
+            );
+        }
+        if self.apart_since.is_some() {
+            judgement.unjudged();
+            not_judged.push(
+                "the two legs do not carry the same packets in the window still open, so they are not a redundant pair: not judged unless a description says they are one, which fails".to_string(),
+            );
+        }
+        if self.warned_since.is_some() && !matches!(self.shown.outcome(), Outcome::Fail) {
+            judgement.unjudged();
+            not_judged.push(
+                "a window still open shows a warning or a failure that has not yet stood for the half second a late packet is waited for: not judged until it has".to_string(),
+            );
+        }
+        for (report, counted) in [
+            (closing.as_ref(), true),
+            (Some(&current), self.unjudged.is_none()),
         ] {
-            let Some(report) = report.filter(|_| !part) else {
+            let Some(report) = report.filter(|_| counted) else {
                 continue;
             };
             let sums = Sums::of(report);
@@ -1118,11 +1314,10 @@ impl LiveAnalyzer {
             totals.duplicates += sums.duplicates;
             totals.discontinuities += sums.discontinuities;
             totals.ts_df_max_ns = totals.ts_df_max_ns.max(sums.ts_df_max_ns);
-            // Of a window not yet judged only a failure is taken: what
-            // is not yet measured in it says nothing.
+            // Of a window not yet judged only a failure is taken into
+            // the worst level: what is not yet measured says nothing.
             if report.worst == Level::Fail {
                 totals.worst = Level::Fail;
-                judgement.saw(Level::Fail);
             }
         }
         let legs: Vec<LegReport> = self
@@ -1137,6 +1332,14 @@ impl LiveAnalyzer {
                 judgement.saw(Level::Fail);
             }
         }
+        if judgement.outcome() == Outcome::NotJudged && totals.windows == 0 {
+            not_judged.push("no whole window has been judged yet".to_string());
+        }
+        let checks_not_made = self
+            .last
+            .as_ref()
+            .map(|window| window.checks_not_made.clone())
+            .unwrap_or_default();
         let mut not_seen = vec![
             "PTP messages: the receiver's socket gets only the stream's packets, so no leader, path delay or other host's PTP is measured; RTP timestamps are held against the receiver's own clock, and only when it is said to be PTP time.".to_string(),
             "VLAN tags: a socket does not show them.".to_string(),
@@ -1182,6 +1385,11 @@ impl LiveAnalyzer {
             schema: LIVE_SCHEMA,
             window_ns: self.options.window_ns,
             outcome: judgement.outcome(),
+            not_judged: match judgement.outcome() {
+                Outcome::NotJudged => not_judged,
+                _ => Vec::new(),
+            },
+            checks_not_made,
             last_window: self.last.clone(),
             last_closed: self.last_closed.clone(),
             current,

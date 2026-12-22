@@ -47,8 +47,10 @@ impl Level {
 
 /// What a report as a whole says, of a capture or of a stream as it is
 /// received. It is [`Outcome::Good`] only through evidence: something
-/// was judged, and nothing that was there went unjudged
-/// ([`Judgement`]).
+/// was judged, and nothing that had to be judged was left out
+/// ([`Judgement`]). Good does not say that every check was made: the
+/// checks that were not are listed beside it
+/// ([`crate::Report::checks_not_made`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
@@ -57,7 +59,8 @@ pub enum Outcome {
     /// not a pass, and not a warning.
     NotJudged,
     /// Something was judged, all of it met its requirement or was
-    /// information, and nothing went unjudged.
+    /// information, and every check that had to be made was made
+    /// ([`Verdict::required`](Verdict#structfield.required)).
     Good,
     /// The worst verdict is a warning.
     Warn,
@@ -114,6 +117,24 @@ impl Judgement {
         self.unjudged = true;
     }
 
+    /// Takes one verdict: its level, and, when the check could not be
+    /// made and the whole cannot be good without it
+    /// ([`Verdict::required`](Verdict#structfield.required)), that something went unjudged.
+    pub fn verdict(&mut self, verdict: &Verdict) {
+        self.saw(verdict.level);
+        if verdict.level == Level::NotMeasured && verdict.required {
+            self.unjudged();
+        }
+    }
+
+    /// Takes all that another judgement was shown.
+    pub fn all(&mut self, other: &Judgement) {
+        self.good |= other.good;
+        self.unjudged |= other.unjudged;
+        self.warn |= other.warn;
+        self.fail |= other.fail;
+    }
+
     /// Takes the outcome of a part (a window, say) into the whole.
     pub fn part(&mut self, outcome: Outcome) {
         match outcome {
@@ -157,6 +178,12 @@ pub struct Verdict {
     /// a figure from the clauses named: they define what is measured.
     #[serde(default)]
     pub own_bound: bool,
+    /// The whole cannot be good without this check: when it could not
+    /// be made ([`Level::NotMeasured`]) the outcome is "not judged",
+    /// whatever else passed. A check that is not required and was not
+    /// made is listed beside the outcome, and does not change it.
+    #[serde(default)]
+    pub required: bool,
 }
 
 impl Verdict {
@@ -167,7 +194,14 @@ impl Verdict {
             clauses: clauses.iter().map(|c| c.to_string()).collect(),
             text,
             own_bound: false,
+            required: false,
         }
+    }
+
+    /// Marks the check as one the whole cannot be good without.
+    pub(crate) fn required(mut self) -> Verdict {
+        self.required = true;
+        self
     }
 
     /// Marks the level as given by a bound of this tool's own when
@@ -183,10 +217,15 @@ impl Verdict {
 /// 1 ms of a step; 1.5 times the stated Sync rate; three changes of
 /// leader in ten minutes; and the rest). [`Verdict::own_bound`] is set
 /// on each, and its text says what the bound is.
-pub const OWN_BOUNDS: [&str; 15] = [
+pub const OWN_BOUNDS: [&str; 20] = [
     "streams_left_out",
     "described_traffic",
     "described_sources",
+    "described_absent",
+    "described_pair",
+    "frames_truncated",
+    "ended_early",
+    "format_constant",
     "sequence",
     "continuity",
     "rtp_timestamp",
@@ -205,9 +244,9 @@ pub const OWN_BOUNDS: [&str; 15] = [
 /// of this tool's own the others: [`Verdict::own_bound`] is set on a
 /// verdict of one of these only when its level is the tool's.
 ///
-/// - `packet_time`: WARN for any packet in order whose timestamp
+/// - `packet_time`: FAIL for any packet in order whose timestamp
 ///   advanced by another amount.
-/// - `sender_timing`: INFO, not PASS, on less than one whole period.
+/// - `sender_timing`: not judged on less than one whole period.
 /// - `ptp_announce_interval`, `ptp_sync_interval`: WARN for an interval
 ///   over twice the stated one; the share within 30 % not judged on
 ///   fewer than 10 intervals.
@@ -296,5 +335,28 @@ mod judgement_tests {
         judgement.saw(Level::Pass);
         judgement.unjudged();
         assert_eq!(judgement.outcome(), Outcome::NotJudged);
+    }
+
+    #[test]
+    fn a_required_check_that_was_not_made_keeps_the_whole_from_good() {
+        let pass = Verdict::new("a", Level::Pass, &[], String::new());
+        let not_made = Verdict::new("b", Level::NotMeasured, &[], String::new());
+        let mut judgement = Judgement::new();
+        judgement.verdict(&pass);
+        judgement.verdict(&not_made);
+        assert_eq!(judgement.outcome(), Outcome::Good);
+        judgement.verdict(&not_made.clone().required());
+        assert_eq!(judgement.outcome(), Outcome::NotJudged);
+        // A required check that was made is evidence like any other.
+        let mut judgement = Judgement::new();
+        judgement.verdict(&pass.clone().required());
+        assert_eq!(judgement.outcome(), Outcome::Good);
+        // What one judgement was shown, another takes whole.
+        let mut whole = Judgement::new();
+        whole.saw(Level::Pass);
+        let mut part = Judgement::new();
+        part.saw(Level::Fail);
+        whole.all(&part);
+        assert_eq!(whole.outcome(), Outcome::Fail);
     }
 }

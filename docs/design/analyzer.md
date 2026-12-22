@@ -189,22 +189,74 @@ packets is not the one left out.
 
 "Not seen" and "not judged" never read as a pass. The report is judged
 as a whole in one place (`Judgement`, `Report::outcome`): it begins as
-"not judged" and is `good` only when a verdict passed or informed and
-nothing warned or failed. So that this holds, whatever was in the
-capture and is not judged stream by stream is a verdict of the capture
+"not judged" and is `good` only when a verdict passed or informed,
+nothing warned or failed, and every check the whole cannot be good
+without was made. So that this holds, whatever was in the capture and
+is not judged stream by stream is a verdict of the capture
 (`capture_verdicts`), each by this tool's own judgement:
 
-| Check | WARN | FAIL |
-|---|---|---|
-| `streams_left_out` | flows not followed, streams dropped from the table or not listed, or the capture breaks off | |
-| `described_traffic` | packets to a described address that belong to no stream that was followed (other sources, numbers in no order) | such packets at a described address where no stream could be followed at all |
-| `described_sources` | more than one synchronisation source sent a stream to one described address | |
+| Check | Not made | WARN | FAIL |
+|---|---|---|---|
+| `streams_left_out` | | flows not followed, streams dropped from the table or not listed, or the capture breaks off | |
+| `described_traffic` | | packets to a described address that belong to no stream that was followed (other sources, numbers in no order) | such packets at a described address where no stream could be followed at all |
+| `described_sources` | | more than one synchronisation source sent a stream to one described address | |
+| `described_absent` | announced in the capture (SAP) and not in it: said, and held against nothing. Given, not seen, and frames were cut short: required, so the whole is not judged | | a description was given for a stream that is not in the capture |
+| `described_pair` | | | a description says two addresses carry one stream sent twice (`a=group:DUP`), streams are at both, and they do not carry the same packets |
+| `frames_truncated` | any frame cut short: required, so the whole is not judged | | |
+
+A verdict has `required`: the whole cannot be good without that check.
+A required check that could not be made (level "not measured") makes
+the outcome "not judged" and is listed in `Report::not_judged`; any
+other check that could not be made leaves the outcome alone and is
+listed in `Report::checks_not_made`, which the text prints beside the
+word: "Outcome: good, of the checks that were made; 2 check(s) were not
+made, listed below". Good so never says more than was judged: with no
+PTP in the capture a stream can be good, and the report says in the
+same line that its timestamps were held against no clock. Required
+are a stream's `sender_timing` (a stream seen for less than one whole
+second of the delay factor, or whose rate is not known, is not
+judged: two packets of a described stream are not evidence),
+`frames_truncated`, `described_absent` beside frames cut short, and
+`live_pair`.
+
+What a judgement is told, and was not before the fourth review:
+
+- A described stream that is absent fails (`described_absent`) when
+  the description was given by the caller. One that was only announced
+  in the capture does not: SAP tells of every stream on the network,
+  and a capture holds those that reach its port. A receiver's own legs
+  are judged by their silence instead ("Live").
+- A stream that ends more than 1 s before the capture's last frame
+  (`ENDED_EARLY_NS`) has the verdict `ended_early`: FAIL when it is
+  described or a leg of a pair, WARN when nothing says it should have
+  gone on. A stream another source takes over from at the same address
+  did not end: that is `described_sources`.
+- Every packet is held against the description, not the most common
+  value: any packet with another payload type (`sdp_payload_type`),
+  payload length (`sdp_channels`) or timestamp step
+  (`sdp_packet_time`, `packet_time`) fails, and the text gives how many
+  and how far into the capture the first came (`Counted::first_ns`).
+  With no description a stream of two payload types or lengths fails
+  as `format_constant`.
+- A frame the capture cut short within its UDP payload is read as far
+  as it was kept (`Datagram::cut`): an RTP packet's header is whole
+  with a snap length of 54 bytes or more, so its stream's numbering
+  and timing are measured, with the payload's true length from the UDP
+  header, and nothing reads as lost. Its payload is not seen: two legs
+  are compared by what was kept. A frame cut within its headers, a PTP
+  message or an announcement cut short is not read. With any frame cut
+  short the outcome is "not judged" (`frames_truncated`), never good;
+  a failure that shows all the same stands.
 
 A capture with no stream and no PTP has the outcome "not judged", not
 "good". A test puts a fault of a random kind, size and place into a
-described stream 400 times (loss from the start or later, a burst
+described stream 700 times (loss from the start or later, a burst
 lost, arrivals that step forward or back, another source, numbers in
-no order) and holds that none reads good.
+no order, an early end, a second described leg absent or dying, a
+change of shape midway, frames cut short, a change of leader, a
+leader's identity from another address, a step of the leader's time)
+and holds that none reads good; the same stream, alone and as two
+legs, reads good with no fault.
 
 A stream is measured in runs. A run ends where the sender restarts
 (sequence and timestamp both jump), where the capture's clock steps
@@ -259,17 +311,18 @@ for Sync without Announce). A test holds every verdict whose text says
 |---|---|---|---|---|
 | `sequence` | nothing lost, late or twice | reordered or duplicate | any packet lost | RFC 3550 A.3 and A.1 (the counting; no standard allows a loss rate, so one lost packet fails: the tool's own bound) |
 | `continuity` | one run of the stream's own (a step of the capture's clock that the leader's Syncs show is said, and is not a break of the stream's) | the sender restarted, or the clock and the timestamps parted with no Sync to say the clock stepped | | RFC 3550 5.1 (own bound) |
-| `packet_time` | (info) names the packet time and whether AES67 requires it (48 samples at 48 kHz and at 44.1 kHz, 96 at 96 kHz: 7.2.1) or recommends it (Table 2) | packets in order advance the timestamp unevenly | | AES67-2023 7.2 (7.2.1, 7.2.2) |
-| `sender_timing` | largest TS-DF within 1 packet time ("strict") over at least one whole 1 s period (info with less: too short to pass on) | within the smaller of 17 packet times and 17 ms ("loose") | beyond it | AES67-2023 7.5; method EBU Tech 3337 3.1, RP 2110-25 4.11.1; ST 2110-31 5.6 for AM824 |
+| `packet_time` | (info) names the packet time and whether AES67 requires it (48 samples at 48 kHz and at 44.1 kHz, 96 at 96 kHz: 7.2.1) or recommends it (Table 2) | | any packet in order advances the timestamp by another amount: samples missing or sent twice (own bound) | AES67-2023 7.2 (7.2.1, 7.2.2) |
+| `sender_timing` | largest TS-DF within 1 packet time ("strict") over at least one whole 1 s period (not measured with less, and the check is required: the stream is then not judged) | within the smaller of 17 packet times and 17 ms ("loose") | beyond it | AES67-2023 7.5; method EBU Tech 3337 3.1, RP 2110-25 4.11.1; ST 2110-31 5.6 for AM824 |
 | `rtp_timestamp` | mean arrival less timestamp from −1 ms to 1 s (info when nothing describes the stream) | outside that | | ST 2110-10 7.3, 7.5, 7.8; RP 2110-25 4.11.3. The two bounds are this tool's own |
 | `dscp` | 34 (AF41) on every packet | anything else | | AES67-2023 6.2, Table 1 |
 | `ttl` | (info) the value | more than one value | | RFC 8866 5.7 (own bound) |
 | `datagram_size` | within both limits | | RTP payload over 1440 bytes (AES67's "shall"), UDP size over 1460 octets, or over the description's `MAXUDP` | AES67-2023 6.3; ST 2110-10 6.3, 8.6 |
-| `payload_type_constant` | (info) one payload type, or the ones seen: RFC 3550 5.1 lets a sender change it | | | RFC 3550 5.1, AES67-2023 8.1 |
-| `sdp_payload_type` | the same | | differs | AES67-2023 8.4, RFC 8866 6.6 |
-| `sdp_packet_time` | frames in a packet as `ptime` gives | | differs | AES67-2023 8.1 |
+| `format_constant` | (only with no description, and only when it fails) | | packets of more than one payload type or payload length in one stream, with how many and when the first came (own bound) | AES67-2023 8.1 and 7.1, RFC 3550 5.1 |
+| `ended_early` | (only when it applies) | the stream's last packet came over 1 s before the capture's last frame, and nothing says it should have gone on | the same of a described stream or a leg of a pair (own bound) | |
+| `sdp_payload_type` | every packet carries it | | any packet carries another | AES67-2023 8.4, RFC 8866 6.6 |
+| `sdp_packet_time` | every packet in order advances the timestamp by the frames `ptime` gives | | any advances by another amount | AES67-2023 8.1 |
 | `sdp_sample_rate` | measured rate within 2 %, over the runs (not measured under 200 ms of them) | | beyond | AES67-2023 7.1, ST 2110-10 7.4 (own bound) |
-| `sdp_channels` | payload length is frames × channels × sample size | | differs, or not a whole number of samples | AES67-2023 7.1, RFC 3551 4.1 |
+| `sdp_channels` | every packet's payload length is frames × channels × sample size | | any packet's differs, or is not a whole number of samples | AES67-2023 7.1, RFC 3551 4.1 |
 | `sdp_ts_refclk` | names the grandmaster the capture's domain announces; or says traceable and the leader is (PTP timescale, time traceable, accuracy within 250 ns) | names another grandmaster; traceable not borne out | no `ts-refclk` | AES67-2023 8.2, ST 2110-10 8.2, RFC 7273 4 |
 | `sdp_mediaclk` | `direct=0` | (info) another offset, or not direct | no `mediaclk` | AES67-2023 8.3, ST 2110-10 8.3 and 7.3 |
 | `sdp_source` | packets come from the source filter's address | from another | | ST 2110-10 8.4, RFC 4570 3 |
@@ -385,9 +438,32 @@ no capture and no privilege.
   as a capture's is; what each leg showed in the window is made
   verdicts of that report first. `LiveReport::outcome` is the whole,
   by the same type: good only when a window was judged good, none
-  failed or warned, none went unjudged, and no leg is silent now. One
-  window not judged makes the whole "not judged": it is not a warning,
-  and it is not good.
+  failed or warned, every window was judged, and no leg is silent
+  now. One window not judged makes the whole "not judged": it is not a
+  warning, and it is not good. The checks not made in the last window
+  judged are listed beside the word (`checks_not_made`), and why a
+  whole is not judged is said in words (`not_judged`).
+- The outcome never turns back. `LiveAnalyzer` keeps one `Judgement`
+  for the run and only ever shows it more: every window's outcome when
+  it is judged; a window that will not be judged, when that is known
+  (the tap dropped records, a poll came late, the caller's clock went
+  back); a silence of over 1 s, when it is over or at the poll that
+  finds it lasting; a change of source, when it comes. So a failure
+  stays a failure to the end of the run, and a run that ends just
+  after a fault is not good. What the windows not yet judged show (a
+  packet lost or out of order, a packet of another shape) is taken
+  once it has stood for the half second a late packet is waited for;
+  until then it could still be taken back (a packet that looks lost
+  comes late), so it is not shown yet and the outcome is "not judged"
+  for as long: never good. A stream or a leg that stopped less than
+  1 s before the run ended has not been seen to stop: that bound is
+  the one that says "stopped".
+- Two legs are to carry the same packets. Where they do not in a
+  window, the window fails when a description says they are one
+  stream sent twice (`described_pair`), and is not judged when
+  nothing says so (`live_pair`, required): it is never good.
+- A window too short of one clock to measure a sender's timing over a
+  whole second (a receiver whose clock flaps) is not judged.
 - A leg is judged by the packets of a stream on it, not by any packet:
   a leg is "expected" as a described address is, so a flow there is a
   stream from its second packet that goes on from its first, and
@@ -420,13 +496,17 @@ no capture and no privilege.
   step, and windows go on from the new time. One wild value far ahead
   is a late poll and then a step back. In neither case do windows stop
   closing, and a stream that died is still said within a second.
-- A test puts a fault of a random kind, size and place into 300 runs
+- A test puts a fault of a random kind, size and place into 420 runs
   (a silence, a silence and a new source, loss from then on, a burst
   lost, a new source, a step of the packets' clock either way, a
   caller away, a caller's clock stepping back, numbers in no order, a
-  stream that dies) and holds that no run reads good and that a window
-  of each does not; and that the same runs with no fault read good in
-  every window.
+  stream that dies, packets of another shape, and on two legs a second
+  leg absent, dying, or carrying another stream), a third of them
+  ending in the middle of a window as little as 150 ms after the
+  fault, and holds that no run reads good, that a window of each whole
+  run does not, and, at every poll, that the outcome never goes from a
+  failure or a warning back to less; and that the same runs with no
+  fault read good in every window.
 - Windows keep memory bound: one `Analyzer` at a time, and one more
   while a window that has ended waits to be judged. Each stream's place
   in its numbering (the sequence state of the offline analyzer, whole),

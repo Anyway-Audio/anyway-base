@@ -249,6 +249,8 @@ pub(crate) struct Held<'a> {
 
 /// One packet after another, as a [`Run`] takes it.
 struct Step {
+    /// When this packet was seen.
+    at_ns: i64,
     /// From the last packet's arrival to this one's.
     interval: i64,
     /// The RTP timestamp's advance, and the time it says went by.
@@ -312,7 +314,7 @@ impl Run {
             return true;
         }
         if step.next {
-            self.timestamp_steps.add(step.timestamp);
+            self.timestamp_steps.add_at(step.timestamp, step.at_ns);
         }
         self.intervals.add(step.interval);
         self.histogram.add(step.interval);
@@ -463,8 +465,9 @@ impl Stream {
         let now = datagram.time_ns;
         self.packets += 1;
         self.payload_bytes += payload_len as u64;
-        self.payload_types.add(u32::from(header.payload_type));
-        self.payload_lengths.add(payload_len as u32);
+        self.payload_types
+            .add_at(u32::from(header.payload_type), now);
+        self.payload_lengths.add_at(payload_len as u32, now);
         if let Some(v) = datagram.dscp {
             self.dscp.add(u32::from(v));
         }
@@ -475,7 +478,9 @@ impl Stream {
             self.vlan.add(u32::from(v));
         }
         self.markers += u64::from(header.marker);
-        self.udp_size_max = self.udp_size_max.max(datagram.payload.len() as u32 + 8);
+        self.udp_size_max = self
+            .udp_size_max
+            .max((datagram.payload.len() + datagram.cut) as u32 + 8);
         let arrival = self.sequence.packet(header.sequence, header.timestamp, now);
         // A doubt the leader's Syncs have settled since the last packet.
         if let Some(settled) = self.doubt.as_ref().and_then(|d| d.settled(clock, now)) {
@@ -502,6 +507,7 @@ impl Stream {
                 .filter(|r| *r > 0);
             let timestamp = header.timestamp.wrapping_sub(t0);
             let step = Step {
+                at_ns: now,
                 interval: now - a0,
                 timestamp,
                 said: rate.map_or(0, |rate| {
@@ -958,6 +964,7 @@ mod tests {
             ttl: Some(16),
             vlan: None,
             payload: &[],
+            cut: 0,
         }
     }
 

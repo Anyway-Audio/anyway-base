@@ -79,8 +79,12 @@ pub struct Datagram<'a> {
     /// The VLAN id of the outermost 802.1Q tag, if the frame carried one
     /// and the capture kept it.
     pub vlan: Option<u16>,
-    /// The UDP payload.
+    /// The UDP payload: all of it, or, when the capture cut the frame
+    /// short, as much as it kept ([`Datagram::cut`]).
     pub payload: &'a [u8],
+    /// How many bytes of the UDP payload the capture did not keep (a
+    /// snap length): 0 for a whole datagram.
+    pub cut: usize,
 }
 
 impl<'a> Datagram<'a> {
@@ -103,6 +107,7 @@ impl<'a> Datagram<'a> {
             ttl: None,
             vlan: None,
             payload,
+            cut: 0,
         }
     }
 }
@@ -198,9 +203,13 @@ pub(crate) fn decode(link: LinkType, time_ns: i64, frame: &[u8]) -> Result<Datag
     let total = usize::from(u16::from_be_bytes([ip[2], ip[3]]));
     let udp = ip.get(header_len..).ok_or(Skipped::Truncated)?;
     let udp_len = usize::from(be16(udp, 4).ok_or(Skipped::Truncated)?);
-    if udp_len < 8 || udp.len() < udp_len || (total != 0 && total < header_len + udp_len) {
+    if udp_len < 8 || udp.len() < 8 || (total != 0 && total < header_len + udp_len) {
         return Err(Skipped::Truncated);
     }
+    // A frame the capture cut short within the UDP payload is read as
+    // far as it goes: its addresses, its ports and the start of its
+    // payload are whole.
+    let kept = udp_len.min(udp.len());
     Ok(Datagram {
         time_ns,
         source: IpAddr::V4(Ipv4Addr::new(ip[12], ip[13], ip[14], ip[15])),
@@ -210,7 +219,8 @@ pub(crate) fn decode(link: LinkType, time_ns: i64, frame: &[u8]) -> Result<Datag
         dscp: Some(ip[1] >> 2),
         ttl: Some(ip[8]),
         vlan,
-        payload: &udp[8..udp_len],
+        payload: &udp[8..kept],
+        cut: udp_len - kept,
     })
 }
 
@@ -224,18 +234,22 @@ fn decode_v6(time_ns: i64, vlan: Option<u16>, ip: &[u8]) -> Result<Datagram<'_>,
     let fixed = ip.get(..40).ok_or(Skipped::Truncated)?;
     let payload_len = usize::from(u16::from_be_bytes([fixed[4], fixed[5]]));
     // A payload length of 0 is a jumbogram's (RFC 2675): not read here.
+    if payload_len == 0 {
+        return Err(Skipped::Truncated);
+    }
+    // As much of the payload as the capture kept.
     let mut rest = ip
-        .get(40..40 + payload_len)
-        .filter(|_| payload_len != 0)
+        .get(40..(40 + payload_len).min(ip.len()))
         .ok_or(Skipped::Truncated)?;
     let mut next = fixed[6];
     for _ in 0..V6_EXTENSIONS_MAX {
         match next {
             17 => {
                 let udp_len = usize::from(be16(rest, 4).ok_or(Skipped::Truncated)?);
-                if udp_len < 8 || rest.len() < udp_len {
+                if udp_len < 8 || rest.len() < 8 {
                     return Err(Skipped::Truncated);
                 }
+                let kept = udp_len.min(rest.len());
                 let address = |at: usize| {
                     let mut octets = [0u8; 16];
                     octets.copy_from_slice(&fixed[at..at + 16]);
@@ -251,7 +265,8 @@ fn decode_v6(time_ns: i64, vlan: Option<u16>, ip: &[u8]) -> Result<Datagram<'_>,
                     dscp: Some(((fixed[0] & 0x0f) << 4 | fixed[1] >> 4) >> 2),
                     ttl: Some(fixed[7]),
                     vlan,
-                    payload: &rest[8..udp_len],
+                    payload: &rest[8..kept],
+                    cut: udp_len - kept,
                 });
             }
             // Hop-by-hop options, routing, destination options: the
@@ -454,12 +469,23 @@ mod tests {
             decode(LinkType::Ethernet, 0, &fragment),
             Err(Skipped::Fragment)
         );
+        // Cut within the headers it is not read; cut within the UDP
+        // payload it is read as far as it goes, and says how much is
+        // missing.
+        let headers = 14 + 20 + 8;
         for cut in 0..frame.len() {
-            assert!(
-                decode(LinkType::Ethernet, 0, &frame[..cut]).is_err(),
-                "cut at {cut}"
-            );
+            let read = decode(LinkType::Ethernet, 0, &frame[..cut]);
+            match cut < headers {
+                true => assert_eq!(read, Err(Skipped::Truncated), "cut at {cut}"),
+                false => {
+                    let d = read.unwrap();
+                    assert_eq!(d.payload, &b"abcdef"[..cut - headers], "cut at {cut}");
+                    assert_eq!(d.cut, frame.len() - cut);
+                    assert_eq!(d.destination_port, 5004);
+                }
+            }
         }
+        assert_eq!(decode(LinkType::Ethernet, 0, &frame).unwrap().cut, 0);
     }
 
     fn builder_v6() -> FrameBuilder {
@@ -492,11 +518,18 @@ mod tests {
             null.extend_from_slice(ip);
             assert_eq!(decode(LinkType::Null, 0, &null).unwrap().payload, b"hello");
         }
+        // The Ethernet header, a VLAN tag, the IPv6 header and UDP's.
+        let headers = 14 + 4 + 40 + 8;
         for cut in 0..frame.len() {
-            assert!(
-                decode(LinkType::Ethernet, 0, &frame[..cut]).is_err(),
-                "cut at {cut}"
-            );
+            let read = decode(LinkType::Ethernet, 0, &frame[..cut]);
+            match cut < headers {
+                true => assert!(read.is_err(), "cut at {cut}"),
+                false => {
+                    let d = read.unwrap();
+                    assert_eq!(d.payload, &b"hello"[..cut - headers], "cut at {cut}");
+                    assert_eq!(d.cut, frame.len() - cut);
+                }
+            }
         }
     }
 

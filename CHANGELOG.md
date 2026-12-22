@@ -46,6 +46,20 @@ repository and are in
   report gives 256 streams at most one by one; a report that leaves a
   stream out is never a pass; and every level a bound of the tool's
   own gives is marked (`OWN_BOUNDS_IN_PART`).
+  From its fourth review: a verdict says whether the whole can be
+  good without its check (`Verdict::required`), and the report lists
+  what was not judged (`not_judged`) and, beside "good", the checks
+  that were not made (`checks_not_made`); a stream seen for less than
+  a whole second is not judged; a described stream that is absent
+  fails (`described_absent`), and one that ends over 1 s before the
+  capture does (`ended_early`); every packet is held against the
+  description, so one packet of another payload type, length or
+  timestamp step fails with its count and time (`format_constant`
+  with no description); two addresses described as one stream sent
+  twice that do not carry the same packets fail (`described_pair`);
+  a frame cut short within its payload is read to its RTP header
+  (`Datagram::cut`) and any frame cut short leaves the whole not
+  judged (`frames_truncated`).
   From its third review: a flow is a stream when its packets go
   further on in one numbering, not when each is the next, so a stream
   that loses every other packet from its first is reported with its
@@ -77,7 +91,15 @@ repository and are in
   caller's clock that goes back, leaves its window not judged and is
   counted (`late_polls`, `caller_clock_back`), and windows go on; and
   `LiveReport::outcome` is the whole, made by `Judgement`: one window
-  not judged keeps it from being good. PTP path delay is kept
+  not judged keeps it from being good. From its fourth review: the
+  outcome never turns back (one `Judgement` for the run, shown every
+  judged window, every window that will not be judged, a silence and
+  a change of source when they happen, and what stands for half a
+  second in the windows not yet judged), so a run that ends just
+  after a fault is not good; two legs that do not carry the same
+  packets fail when described as a pair and are otherwise not judged
+  (`live_pair`); `LiveReport` has `not_judged` and `checks_not_made`.
+  PTP path delay is kept
   as a series for each requester, with a new verdict,
   `ptp_path_delay_jumps`. A measurement of senders that send 2 or 4
   packets a wake (`tests/burst_capture.rs`; the answer is in the
