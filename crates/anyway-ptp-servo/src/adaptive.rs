@@ -89,9 +89,7 @@ pub struct AdaptiveConfig {
     /// Readings beyond this many standard deviations are not used ...
     pub gate_sigma: f64,
     /// ... unless this many come in a row on one side: then the reference
-    /// or the clock has really stepped. (A jump of the rate, told by
-    /// readings that move away in proportion to time, is taken after
-    /// three.)
+    /// or the clock has really stepped, or its rate has jumped.
     pub gate_max_run: u32,
     /// The reading noise to start from, one standard deviation, ns;
     /// `None` for the stamp source's (20 ns hardware and PPS, 5 µs
@@ -392,7 +390,7 @@ impl AdaptiveServo {
     fn learn_tick(&mut self, offset_ns: f64) {
         let apart = abs(offset_ns - self.last_offset);
         self.last_offset = offset_ns;
-        if self.count % DIFFERENCES as u64 == 0 {
+        if self.count.is_multiple_of(DIFFERENCES as u64) {
             self.tick = [f64::INFINITY, self.tick[0]];
         }
         if apart > 0.0 {
@@ -996,8 +994,8 @@ mod tests {
 
     /// Stamps with a coarse tick give the same offset again and again: the
     /// second differences are mostly 0, and the noise is the tick's, not
-    /// none. (Before, half the readings were gated, and the error was twice
-    /// the Kalman servo's or more.)
+    /// none. (Before, with ticks of 40 ns, a thousand readings a run were
+    /// passed over, and the error was twice as great.)
     #[test]
     fn coarse_stamps_are_not_taken_for_perfect_ones() {
         for (tick, dt) in [(8.0, 0.125), (40.0, 1.0), (1_000.0, 0.125), (1_000.0, 1.0)] {

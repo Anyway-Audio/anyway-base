@@ -28,9 +28,12 @@ the product:
 | [`anyway-dns`](crates/anyway-dns) | DNS and multicast DNS messages, a DNS-SD browser and responder (RFC 1035, RFC 6762, RFC 6763). The `std` feature adds a socket driver. | `alloc` | frozen |
 | [`anyway-stream-proto`](crates/anyway-stream-proto) | AES67 wire formats: RTP, linear PCM, SDP, SAP, RTSP answers and PTPv2 messages, with PTP clock quality and management messages. | `alloc` | frozen |
 | [`anyway-ptp-servo`](crates/anyway-ptp-servo) | PTP clock servos (a PI and a Kalman filter) behind one trait. The `std` feature adds a simulator, log replay and the `anyway-servo` tool. | nothing (no `alloc`) | settling |
+| [`anyway-conformance`](crates/anyway-conformance) | The conformance switch: the registry of departures from the standards (clause numbers only), the setting's parser and printer, the resolver, the PTP parameter constraints, and clockIdentity from the IEEE 802 local address plan. | nothing (no `alloc`) | settling |
+| [`anyway-clock-discipline`](crates/anyway-clock-discipline) | The system clock kept in step with a reference (a PHC, a PTP follower, NTP, a PPS) through an `anyway-ptp-servo` servo; TAI − UTC and the leap-second table; on Linux, `clock_adjtime`. | `std` for everything, for now | settling |
+| [`anyway-link-core`](crates/anyway-link-core) | Audio links between two sites over a private network or a VPN: which addresses may be used, the handshake and its messages, requests for lost packets, the held delay, and stopping a stream the line cannot carry. | `alloc` | settling |
 
-The names on crates.io are the names they have always had. Only the
-`repository` link changed: up to `0.1.0-beta.7` these three were released
+The first three have the names on crates.io they have always had. Only the
+`repository` link changed: up to `0.1.0-beta.7` they were released
 from Anyway Stream's repository, and their history came here with them
 (see "History").
 

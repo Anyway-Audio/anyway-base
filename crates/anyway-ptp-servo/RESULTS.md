@@ -274,11 +274,48 @@ A third session watched for an hour with nothing steering either clock
 and logged the machine. It had four episodes, and in each the CPU ran at
 2.4 GHz for five seconds, raised by the `ondemand` governor, against 1.5
 the rest of the time; there was no such stretch without one. So the
-narrow bracket is the CPU's clock: the card is read faster. The rate that
-moves some seconds later looks like the heat of it reaching the crystal,
-which is not shown yet. Neither a servo nor the card's clock (its
+narrow bracket is the CPU's clock: the card is read faster. The next
+paragraphs say what moves the rate. Neither a servo nor the card's clock (its
 adjustment stood still) has a part in it. The first two sessions had no
 such log, so that their episodes are the same is inferred.
+
+A fourth (the same Pi 5, an hour, nothing steering) made them on purpose.
+The CPU was held at 1.5 GHz, and every three minutes one of four things
+was done for five seconds, in turn, five times each. The change of the
+rate is its mean from 4 to 8 s after the start against the 30 s before;
+the first round is left out, for the reason below.
+
+| Done for 5 s | bracket | rate, ppb: median (all four) | sensor |
+|---|---:|---:|---:|
+| nothing | within 18 ns | −3 (−15 to +3) | |
+| CPU at 2.4 GHz, no load | −56 to −74 ns | −75 (−84 to −64) | about +1.2 °C |
+| one core busy at 1.5 GHz | within 18 ns | −46 (−49 to −11) | about +1 °C |
+| both | −55 to −56 ns | −175 (−196 to −150) | about +4.3 °C |
+
+- **Shown:** the CPU's clock makes the narrow bracket, every time, and
+  load alone never does. Raising the clock moves the rate, and so does
+  load with the clock held still, so the rate's change is not made by the
+  clock alone. No narrow bracket came at another time.
+- **Points to heat, not shown to be it:** the rate goes on falling for
+  the five seconds, is half back some 12 to 20 s after the start, and the
+  order of the four is the order of the sensor's rise. Both together do
+  more than the sum (−175 against −121), as power would: a busy core
+  takes more at the higher clock and voltage. A change of the supply with
+  the load would have the same order, and nothing measured the crystal's
+  temperature. One board, and the four always came in the same order.
+- So the warning misses a change that comes from load alone.
+
+**The first round is left out** because the clock was still being moved
+by the time daemon the test had just stopped. Its report gives −5,860 ppb
+for the first "nothing" and −390 for the first "2.4 GHz". For the 120 s
+before the first event the rate falls by one exponential, from 64.6 ppm
+too high, with a time constant of 63.4 s, and 5 ppb RMS remain about it;
+the sensor stays at 41 °C. That is how the kernel works off a phase
+correction, by 1/64 of what remains each second (64 s), and it adds up to
+4.1 ms. That the daemon had asked for it is inferred: its log was not
+kept. At the first four events 9,700, 570, 33 and 2 ppb of it were left.
+With the fitted curve taken away the first round agrees with the others:
+−7, −82, −39 and −169.
 
 At one reading a second the servo sees 18 ns of noise and needs some
 seconds to be sure. The narrow bracket comes first, so it is used as a

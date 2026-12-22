@@ -69,6 +69,9 @@ jobs:
           cargo clippy --workspace --all-targets --all-features -- -D warnings
       - name: Tests
         run: cargo test --workspace -- $CI_LONG_SKIPS
+      # The feature is off in the workspace's run: it needs `std`.
+      - name: Conformance statement generator
+        run: cargo test -p anyway-conformance --features statement
       # The exhaustive check of the float to L24 conversion
       # (anyway-stream-proto's pcm), in release: about 11 s.
       - name: PCM, every 32-bit float pattern
@@ -117,6 +120,9 @@ jobs:
         run: cargo clippy --workspace --all-targets --all-features -- -D warnings
       - name: Tests
         run: cargo test --workspace -- $CI_LONG_SKIPS
+      # The feature is off in the workspace's run: it needs `std`.
+      - name: Conformance statement generator
+        run: cargo test -p anyway-conformance --features statement
       # XNU's IP_PKTINFO, joins and IP_MULTICAST_IF by address, on lo0 only.
       - name: mDNS drivers on loopback
         if: ${{ !cancelled() }}
@@ -146,6 +152,9 @@ jobs:
         run: cargo clippy --workspace --all-targets --all-features -- -D warnings
       - name: Tests
         run: cargo test --workspace -- $CI_LONG_SKIPS
+      # The feature is off in the workspace's run: it needs `std`.
+      - name: Conformance statement generator
+        run: cargo test -p anyway-conformance --features statement
       - name: mDNS drivers on loopback
         if: ${{ !cancelled() }}
         env:
@@ -187,7 +196,7 @@ jobs:
         env:
           SECONDS_EACH: ${{ github.event_name == 'pull_request' && '10' || '60' }}
         run: |
-          for target in rtp sdp sap ptp rtsp dns_wire dns_message pcm_decode; do
+          for target in rtp sdp sap ptp rtsp dns_wire dns_message pcm_decode link; do
             mkdir -p "$RUNNER_TEMP/corpus/$target"
             cargo +nightly-2026-12-01 fuzz run "$target" "$RUNNER_TEMP/corpus/$target" "corpus/$target" -- -max_total_time="$SECONDS_EACH"
           done

@@ -27,14 +27,14 @@ semver-features = ["std"]
 # for the same (`IP_PKTINFO` read with `WSARecvMsg`, and
 # `SIO_UDP_CONNRESET` off).
 [dependencies]
-socket2 = { version = "0.5", features = ["all"], optional = true }
+socket2 = { version = "0.6", features = ["all"], optional = true }
 if-addrs = { version = "0.16", optional = true }
 
 [target.'cfg(unix)'.dependencies]
 libc = { version = "0.2", optional = true }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", optional = true, features = [
+windows-sys = { version = "0.101", optional = true, features = [
     "Win32_Foundation",
     "Win32_Networking_WinSock",
     "Win32_System_IO",

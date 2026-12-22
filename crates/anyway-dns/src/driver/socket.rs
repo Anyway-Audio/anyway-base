@@ -166,7 +166,7 @@ impl SocketPlan {
         }
         socket.set_multicast_loop_v4(self.multicast_loop)?;
         socket.set_multicast_ttl_v4(self.multicast_ttl)?;
-        socket.set_ttl(self.unicast_ttl)?;
+        socket.set_ttl_v4(self.unicast_ttl)?;
         if self.packet_info {
             sys::enable_packet_info(&SockRef::from(&socket))?;
         }

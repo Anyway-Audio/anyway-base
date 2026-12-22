@@ -111,3 +111,19 @@ match desk.local crates/anyway-stream-proto/tests/dns_reexport.rs 1 -- synthetic
 # The commercial-enquiry address, owner-approved on 2026-12-17 (also on anyway.audio).
 match licensing@anyway.audio COMMERCIAL.md 2 -- the commercial-licensing contact address, owner-approved
 
+# Links between sites: which private addresses may be used is the subject here.
+match 10.0.0.1 crates/anyway-link-core/src/address.rs 2 -- the edges of the address blocks a link allows or refuses, in the test of that rule
+match 100.100.1.2 crates/anyway-link-core/src/address.rs 1 -- the edges of the address blocks a link allows or refuses, in the test of that rule
+match 100.127.255.255 crates/anyway-link-core/src/address.rs 1 -- the edges of the address blocks a link allows or refuses, in the test of that rule
+match 10.255.255.255 crates/anyway-link-core/src/address.rs 1 -- the edges of the address blocks a link allows or refuses, in the test of that rule
+match 172.31.255.255 crates/anyway-link-core/src/address.rs 1 -- the edges of the address blocks a link allows or refuses, in the test of that rule
+match 192.168.255.255 crates/anyway-link-core/src/address.rs 1 -- the edges of the address blocks a link allows or refuses, in the test of that rule
+match fc00::1 crates/anyway-link-core/src/address.rs 1 -- the edges of the address blocks a link allows or refuses, in the test of that rule
+match fcff:ffff:ffff:ffff:ffff:ffff:ffff:ffff crates/anyway-link-core/src/address.rs 1 -- the edges of the address blocks a link allows or refuses, in the test of that rule
+match fd00:: crates/anyway-link-core/src/address.rs 1 -- the edges of the address blocks a link allows or refuses, in the test of that rule
+match fdff:ffff:ffff:ffff:ffff:ffff:ffff:ffff crates/anyway-link-core/src/address.rs 1 -- the edges of the address blocks a link allows or refuses, in the test of that rule
+match fe80:: crates/anyway-link-core/src/address.rs 1 -- the edges of the address blocks a link allows or refuses, in the test of that rule
+match febf:ffff:ffff:ffff:ffff:ffff:ffff:ffff crates/anyway-link-core/src/address.rs 1 -- the edges of the address blocks a link allows or refuses, in the test of that rule
+match fe80::1%2 crates/anyway-link-core/src/address.rs 3 -- link-local addresses made up for the test that their zone counts
+match fe80::1%3 crates/anyway-link-core/src/address.rs 1 -- link-local addresses made up for the test that their zone counts
+match fe80::1 crates/anyway-link-core/src/address.rs 2 -- link-local addresses made up for the test that their zone counts

@@ -367,7 +367,8 @@ pub enum ResponderError {
     /// The host name has no labels, or its first label cannot take the
     /// `-N` a rename adds.
     BadHostName,
-    /// An instance name that is empty, longer than 63 bytes, or already
+    /// An instance name that is empty, longer than 63 bytes, holds an
+    /// ASCII control character (RFC 6763 §4.1.1), or is already
     /// registered here for the same type.
     BadInstance,
     /// TXT data longer than [`ResponderLimits::max_txt_len`], or too
@@ -1502,6 +1503,10 @@ impl Responder {
             None => return Err(ResponderError::TooManyServices),
         };
         if spec.instance.is_empty() || spec.instance.len() > MAX_LABEL {
+            return Err(ResponderError::BadInstance);
+        }
+        // RFC 6763 §4.1.1: any text, but no ASCII control characters.
+        if spec.instance.bytes().any(|b| b < 0x20 || b == 0x7f) {
             return Err(ResponderError::BadInstance);
         }
         let type_name = spec.service.instance_parent().clone();
@@ -2736,6 +2741,8 @@ impl Responder {
         // §6.7: the ID and the questions repeated, as a DNS server would.
         let mut reply = Message::response();
         reply.id = query.id;
+        // §18.14: no compression inside SRV data for such a resolver.
+        reply.legacy = true;
         reply.recursion_desired = query.recursion_desired;
         reply.questions = query.questions.clone();
         let (mut messages, oversized) = Self::pack(&reply, answers, additionals, LEGACY_MESSAGE);
