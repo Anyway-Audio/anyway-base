@@ -35,6 +35,22 @@ repository and are in
   every statement of the standard's form (`statement::forms`) answered,
   on evidence that is there to look at. Off by default, so the
   library stays `no_std` with no dependencies.
+- New crate `anyway-clock-discipline` (settling): the system-clock
+  discipline of Anyway Stream's `anyway phc sys` and of Anyway Clock's
+  NTP daemon. Written in Anyway Stream's pull request 156 and brought
+  here before it merged there. It gains a `std` feature (on by default)
+  that holds all of it for now.
+  Since that pull request, from an independent review of it:
+  `SysSync::set_interval` keeps the holdover delay to the same number of
+  readings (with NTP's settings, holdover comes at the third missed poll
+  at any poll interval; it was the fourth, and as few as two or as many
+  as 48 once the interval had changed); `reading_with` passes over a
+  reading near a leap second for a reference on UTC as it does for one
+  on TAI; `SysConfig`, `SysStatus`, `SysState`, `sys::Method`,
+  `OffsetSource`, `Action` and `Tuning` are `#[non_exhaustive]`; no type
+  of `libc` is in the API. `publish = false` until its first publish.
+- `anyway-ptp-servo`: `sim` gains what the NTP poll tests need (from
+  the same pull request); additions only.
 
 ## 0.1.0-beta.8
 

@@ -26,3 +26,4 @@ homepage = "https://anyway.audio"
 # workspace's version, never `=` (README.md, "Versions and stability").
 [workspace.dependencies]
 anyway-dns = { path = "crates/anyway-dns", version = "0.1.0-beta.8", default-features = false }
+anyway-ptp-servo = { path = "crates/anyway-ptp-servo", version = "0.1.0-beta.8", default-features = false }
