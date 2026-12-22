@@ -23,8 +23,9 @@ use anyway_ptp_servo::{Sample, Servo, ServoKind, ServoState, StampSource, StepPo
 use crate::utc_offset::UtcOffset;
 use crate::{make_servo_tuned, Action, Oscillator, Recent, Timescale, Tuning};
 
-/// How a reading was made.
+/// How a reading was made. More may come.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Method {
     /// `PTP_SYS_OFFSET_PRECISE`: the card latched both clocks together.
     Precise,
@@ -102,8 +103,10 @@ pub fn system_minus_phc(r: &Reading, timescale: Timescale, utc_offset: &UtcOffse
     r.sys_ns - phc_utc
 }
 
-/// How it runs.
+/// How it runs. Start from [`SysConfig::default`] or [`SysConfig::ntp`]
+/// and set the fields that differ (more may come).
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct SysConfig {
     /// TAI − UTC and its source (used when the PHC keeps TAI).
     pub utc_offset: UtcOffset,
@@ -122,7 +125,8 @@ pub struct SysConfig {
     pub locked_within_ns: f64,
     /// See [`SysConfig::locked_within_ns`].
     pub locked_count: usize,
-    /// Readings failing for this long, s: holdover.
+    /// Readings failing for this long, counted from the first that failed,
+    /// s: holdover. [`SysSync::set_interval`] changes it in proportion.
     pub holdover_after_s: f64,
     /// How the readings are stamped, for the servo's starting
     /// measurement noise: hardware (a PHC read against the system clock,
@@ -160,8 +164,9 @@ impl SysConfig {
     /// system clock's own timescale (UTC), software stamps, the servo set
     /// for NTP's polls ([`Tuning::Ntp`]), a step only on the first
     /// decision and only past 125 ms (NTP's step threshold, RFC 5905
-    /// section 11.2.3 `STEPT`), locked within 1 ms, and holdover after
-    /// three polls without an answer.
+    /// section 11.2.3 `STEPT`), locked within 1 ms, and holdover at the
+    /// third poll in a row without an answer, whatever the interval
+    /// becomes ([`SysSync::set_interval`]).
     pub fn ntp(poll_s: f64) -> SysConfig {
         let d = SysConfig::default();
         SysConfig {
@@ -173,7 +178,9 @@ impl SysConfig {
             },
             interval_s: poll_s,
             locked_within_ns: 1_000_000.0,
-            holdover_after_s: 3.0 * poll_s,
+            // The third is two polls after the first; half a poll of
+            // slack for when it is noticed.
+            holdover_after_s: 1.5 * poll_s,
             source: StampSource::Software,
             tuning: Tuning::Ntp,
             ..d
@@ -361,9 +368,10 @@ impl SysSync {
     /// (`utc_offset`; see [`crate::utc_offset::LeapTable::at_tai`]). The
     /// system clock is never stepped for a leap second here: the kernel
     /// inserts or deletes it, armed beforehand. A reading where the figure
-    /// changed, or `near_leap` (within a second or two of a leap second's
+    /// changed (of a PHC on TAI; on UTC the figure is not used), or
+    /// `near_leap` (within a second or two of a leap second's
     /// edge, where the two clocks' readings may straddle it), is passed
-    /// over, so that the servo never sees the second.
+    /// over on either timescale, so that the servo never sees the second.
     pub fn reading_with(
         &mut self,
         r: Reading,
@@ -372,7 +380,7 @@ impl SysSync {
     ) -> Vec<Action> {
         let changed = utc_offset.seconds != self.cfg.utc_offset.seconds;
         self.cfg.utc_offset = utc_offset;
-        if (changed || near_leap) && self.cfg.timescale == Timescale::Tai {
+        if near_leap || (changed && self.cfg.timescale == Timescale::Tai) {
             self.passed_over += 1;
             return Vec::new();
         }
@@ -402,7 +410,12 @@ impl SysSync {
     }
 
     /// The time between readings changed (NTP's poll interval, say), s.
+    /// [`SysConfig::holdover_after_s`] keeps to the same number of
+    /// readings.
     pub fn set_interval(&mut self, interval_s: f64) {
+        if self.cfg.interval_s > 0.0 && interval_s > 0.0 {
+            self.cfg.holdover_after_s *= interval_s / self.cfg.interval_s;
+        }
         self.cfg.interval_s = interval_s;
         self.servo.set_interval(interval_s);
     }
@@ -432,6 +445,62 @@ impl SysSync {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn ntp_reading(at_s: f64, offset_ns: i64) -> Reading {
+        let sys_ns = 1_797_900_000_000_000_000 + (at_s * 1e9) as i64;
+        Reading {
+            sys_ns,
+            phc_ns: sys_ns - offset_ns,
+            window_ns: 0,
+            method: Method::Ntp,
+        }
+    }
+
+    #[test]
+    fn holdover_comes_at_the_third_missed_poll_at_any_interval() {
+        for (first, then) in [(64.0, 64.0), (64.0, 1024.0), (1024.0, 64.0), (64.0, 16.0)] {
+            let mut sync = SysSync::new(SysConfig::ntp(first), 0.0);
+            sync.set_interval(then);
+            for i in 0..4 {
+                sync.reading(ntp_reading(f64::from(i) * then, 1_000));
+            }
+            let missed: Vec<bool> = (4..8)
+                .map(|i| {
+                    sync.failed(f64::from(i) * then);
+                    sync.status().state == SysState::Holdover
+                })
+                .collect();
+            assert_eq!(missed, [false, false, true, true], "{first} to {then}");
+        }
+        // The default's figure is kept until the interval changes.
+        let mut sync = SysSync::new(SysConfig::default(), 0.0);
+        sync.set_interval(1.0);
+        assert_eq!(sync.cfg.holdover_after_s, 3.0);
+    }
+
+    #[test]
+    fn a_reading_near_a_leap_second_is_passed_over_on_utc_too() {
+        let mut sync = SysSync::new(SysConfig::ntp(64.0), 0.0);
+        for i in 0..8 {
+            sync.reading(ntp_reading(f64::from(i) * 64.0, 0));
+        }
+        let before = sync.status().freq_ppb;
+        // One clock has the leap second, the other not yet.
+        let a = sync.reading_with(
+            ntp_reading(8.0 * 64.0, 1_000_000_000),
+            UtcOffset::built_in(),
+            true,
+        );
+        assert!(a.is_empty(), "{a:?}");
+        assert_eq!(sync.status().passed_over, 1);
+        assert_eq!(sync.status().freq_ppb, before);
+        // A new TAI - UTC figure means nothing to a UTC reference.
+        let mut later = UtcOffset::built_in();
+        later.seconds += 1;
+        assert!(!sync
+            .reading_with(ntp_reading(9.0 * 64.0, 0), later, false)
+            .is_empty());
+    }
 
     #[test]
     fn the_narrowest_bracket_is_taken_at_its_middle() {

@@ -19,6 +19,14 @@ To be released as `0.1.0-beta.8`, the first release from this repository.
   NTP daemon. Written in Anyway Stream's pull request 156 and brought
   here before it merged there. It gains a `std` feature (on by default)
   that holds all of it for now.
+  Since that pull request, from an independent review of it:
+  `SysSync::set_interval` keeps the holdover delay to the same number of
+  readings (with NTP's settings, holdover comes at the third missed poll
+  at any poll interval; it was the fourth, and as few as two or as many
+  as 48 once the interval had changed); `reading_with` passes over a
+  reading near a leap second for a reference on UTC as it does for one
+  on TAI; `SysConfig`, `sys::Method`, `Action` and `Tuning` are
+  `#[non_exhaustive]`; no type of `libc` is in the API.
 - `anyway-ptp-servo`: `sim` gains what the NTP poll tests need (from
   the same pull request); additions only.
 - The three crates are released from this repository

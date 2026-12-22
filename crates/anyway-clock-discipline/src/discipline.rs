@@ -22,6 +22,7 @@ pub enum Timescale {
 
 /// What a core asks of the clock it steers.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub enum Action {
     /// Add this many nanoseconds to the clock.
     Step(i64),
@@ -179,6 +180,7 @@ impl Default for Oscillator {
 /// What the samples are like, for the Kalman servo's settings beyond the
 /// oscillator model.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Tuning {
     /// Samples at PTP's or a PHC's rate (1/128 s to a few seconds): the
     /// servo crate's defaults, as tuned and recorded in its RESULTS.md.

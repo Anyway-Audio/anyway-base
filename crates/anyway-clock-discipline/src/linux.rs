@@ -77,7 +77,7 @@ impl SystemClock {
     /// only while its PLL is on, so with the PLL already off a slew an
     /// NTP daemon left (systemd-timesyncd uses the kernel's PLL) would go
     /// on moving the clock, at up to 500 ppm, for minutes after the start.
-    /// The two calls are [`take_over_calls`]. Returns the offset that was
+    /// The two calls are `take_over_calls`. Returns the offset that was
     /// still being slewed, ns.
     pub fn take_over(&self, keep_leap: bool) -> io::Result<i64> {
         let now = Self::read()?;
@@ -121,7 +121,7 @@ impl SystemClock {
 /// with the PLL on (`ADJ_STATUS | ADJ_OFFSET`, `STA_PLL` set, offset 0),
 /// then the status alone, [`taken_over_status`]. See
 /// [`SystemClock::take_over`].
-pub fn take_over_calls(status: libc::c_int, keep_leap: bool) -> [libc::timex; 2] {
+fn take_over_calls(status: libc::c_int, keep_leap: bool) -> [libc::timex; 2] {
     // SAFETY: an all-zero timex is valid.
     let mut cancel: libc::timex = unsafe { std::mem::zeroed() };
     cancel.modes = libc::ADJ_STATUS | libc::ADJ_OFFSET;
