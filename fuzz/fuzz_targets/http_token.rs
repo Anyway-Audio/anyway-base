@@ -39,7 +39,7 @@ fn ask(token: &Unverified, keys: &KeySet) {
     assert!(token.verify(keys).is_none());
     let claims = token.claimed();
     assert!(!claims.good_at(claims.expires));
-    let _ = claims.is_for(["node-1.studio.example", "stage.local", ""]);
+    let _ = claims.is_for(["node-1.studio.example", "stage.example", ""]);
     for api in ["connection", "node", ""] {
         // A base path can be read at most, and a path that can be used
         // can only be so by a claim that opens the base path too.

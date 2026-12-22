@@ -457,25 +457,25 @@ mod tests {
 
     #[test]
     fn audiences() {
-        let name = "node-7.studio.example.com";
+        let name = "node-7.studio.example";
         for (entry, want) in [
-            ("node-7.studio.example.com", true),
-            ("https://node-7.studio.example.com", true),
-            ("HTTPS://Node-7.Studio.Example.com.", true),
-            ("http://node-7.studio.example.com", true),
-            ("https://node-*.studio.example.com", true),
-            ("*.example.com", true),
-            ("*.studio.example.com", true),
+            ("node-7.studio.example", true),
+            ("https://node-7.studio.example", true),
+            ("HTTPS://Node-7.Studio.Example.", true),
+            ("http://node-7.studio.example", true),
+            ("https://node-*.studio.example", true),
+            ("*.example", true),
+            ("*.studio.example", true),
             ("*", true),
-            ("node-*.example.com", false),
-            ("*.node-7.studio.example.com", false),
-            ("example.com", false),
-            ("studio.example.com", false),
-            ("https://node-7.studio.example.com:443", false),
-            ("https://node-7.studio.example.com/", false),
-            ("https://a@node-7.studio.example.com", false),
-            ("ftp://node-7.studio.example.com", false),
-            ("node-7.studio.example.com.evil.example", false),
+            ("node-*.example", false),
+            ("*.node-7.studio.example", false),
+            ("example", false),
+            ("studio.example", false),
+            ("https://node-7.studio.example:443", false),
+            ("https://node-7.studio.example/", false),
+            ("https://a@node-7.studio.example", false),
+            ("ftp://node-7.studio.example", false),
+            ("node-7.studio.example.evil.example", false),
             ("", false),
             (".", false),
         ] {

@@ -135,10 +135,10 @@ mod tests {
     #[test]
     fn a_certificate_is_made_for_names_only() {
         let now = SystemTime::now();
-        let made = SelfMade::new(&["stage-1.local", "Stage-1.example"], now).unwrap();
+        let made = SelfMade::new(&["stage-1.example", "Desk.example"], now).unwrap();
         assert!(made.identity().is_ok());
         assert_eq!(made.fingerprint().len(), 32 * 3 - 1);
-        let other = SelfMade::new(&["stage-1.local"], now).unwrap();
+        let other = SelfMade::new(&["stage-1.example"], now).unwrap();
         assert_ne!(made.key(), other.key());
         for bad in [
             "192.0.2.1",
@@ -150,18 +150,18 @@ mod tests {
             "a/b",
         ] {
             assert_eq!(
-                SelfMade::new(&["a.local", bad], now).err(),
+                SelfMade::new(&["a.example", bad], now).err(),
                 Some(TlsError::BadName),
                 "{bad}"
             );
         }
         assert!(SelfMade::new(&[], now).is_err());
-        assert!(SelfMade::new(&["a.local"; MAX_NAMES + 1], now).is_err());
+        assert!(SelfMade::new(&["a.example"; MAX_NAMES + 1], now).is_err());
     }
 
     #[test]
     fn its_key_is_in_no_debug() {
-        let made = SelfMade::new(&["a.local"], SystemTime::now()).unwrap();
+        let made = SelfMade::new(&["a.example"], SystemTime::now()).unwrap();
         let shown = format!("{made:?} {:?}", made.identity().unwrap());
         // Eight bytes of it, as Debug or as hexadecimal would show them.
         for part in made.key().windows(8) {

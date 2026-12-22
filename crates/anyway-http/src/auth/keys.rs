@@ -507,8 +507,8 @@ mod tests {
             assert_eq!(at(bad), Err(BadServer), "{bad}");
         }
         let found = AuthServer::new("https://auth.example").unwrap();
-        let found = found.found_at("as-1.local", 5010).unwrap();
-        assert_eq!(Ok(found.metadata), url("as-1.local", 5010, known));
+        let found = found.found_at("as-1.example", 5010).unwrap();
+        assert_eq!(Ok(found.metadata), url("as-1.example", 5010, known));
     }
 
     #[test]
