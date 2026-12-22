@@ -1300,8 +1300,44 @@ fn the_path_delay_is_a_series_and_a_level_that_moves_is_a_jump() {
 
 #[test]
 fn peer_delay_exchanges_give_a_series_for_each_requester() {
+    let report = peer_delay_exchanges(
+        Leader::default(),
+        FOLLOWER_ADDRESS.into(),
+        LEADER_ADDRESS.into(),
+        ptp::PDELAY_MULTICAST.into(),
+    );
+    assert_eq!(report.capture.ipv6, 0);
+}
+
+/// The same over IPv6: link-local senders to FF02::6B (IEEE 1588-2019
+/// Annex D), beside a leader on FF0E::181.
+#[test]
+fn peer_delay_over_ipv6_gives_the_same_series() {
+    let leader = Leader {
+        address: "fe80::1".parse().unwrap(),
+        ..Leader::default()
+    };
+    let report = peer_delay_exchanges(
+        leader,
+        "fe80::20".parse().unwrap(),
+        "fe80::1".parse().unwrap(),
+        "ff02::6b".parse().unwrap(),
+    );
+    assert_eq!(report.capture.ipv6, report.capture.datagrams);
+    // The leader's own Delay_Req exchanges, over IPv6, are a series too.
+    assert!(report.ptp[0].path_delays.iter().any(|d| d.mechanism
+        == anyway_analyzer::ptp::DelayMechanism::EndToEnd
+        && d.delay.spread.count > 0));
+}
+
+fn peer_delay_exchanges(
+    leader: Leader,
+    requester_address: std::net::IpAddr,
+    responder_address: std::net::IpAddr,
+    group: std::net::IpAddr,
+) -> Report {
     let mut capture = Capture::default();
-    Leader::default().run(&mut capture, START, 5 * SECOND);
+    leader.run(&mut capture, START, 5 * SECOND);
     let requester = port(0x30);
     let responder = port(0x31);
     for n in 0..20u16 {
@@ -1322,8 +1358,8 @@ fn peer_delay_exchanges_give_a_series_for_each_requester() {
         let request = ptp::write(&header(requester, 0), &Message::PdelayReq { origin_ns: 0 });
         capture.udp(
             asked,
-            FOLLOWER_ADDRESS,
-            ptp::PDELAY_MULTICAST,
+            requester_address,
+            group,
             ptp::EVENT_PORT,
             46,
             &request.expect("a body"),
@@ -1337,8 +1373,8 @@ fn peer_delay_exchanges_give_a_series_for_each_requester() {
         );
         capture.udp(
             asked + 50_000 + 2 * link,
-            LEADER_ADDRESS,
-            ptp::PDELAY_MULTICAST,
+            responder_address,
+            group,
             ptp::EVENT_PORT,
             46,
             &response.expect("a body"),
@@ -1366,4 +1402,5 @@ fn peer_delay_exchanges_give_a_series_for_each_requester() {
         (2_000, 9_000)
     );
     assert_eq!(level(&p.verdicts, "ptp_path_delay_jumps"), Level::Warn);
+    report
 }
