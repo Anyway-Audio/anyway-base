@@ -46,16 +46,36 @@ peer filter (local subnets) is what stands before it.
 A program of one listener and nothing else, x86-64 Linux, `opt-level =
 "z"`, LTO, one codegen unit, `panic = "abort"`, stripped (rustc 1.100.1):
 
-| Features | Bytes | More than before |
+| Features | Bytes | Added |
 |---|---:|---:|
-| `tokio` | 470,992 | |
-| `tls` | 1,305,264 | 834,272 |
-| `tls`, `self-signed` | 1,359,824 | 54,560 |
-| `auth` (has `tls`) | 1,585,416 | 280,152 over `tls` |
-| all | 1,636,088 | 1,165,096 over `tokio` |
+| `tokio` | 471,024 | |
+| `tls` | 1,305,008 | 833,984 |
+| `tls`, `self-signed` | 1,359,376 | 54,368 over `tls` |
+| `auth` (has `tls`) | 1,585,544 | 280,536 over `tls` |
+| all | 1,636,152 | 1,165,128 over `tokio` |
 
 Memory for each connection, and a 32-bit or ARM device: not measured.
 
 ## Tested with other people's tools
 
-(to come)
+The example `https`, in a network namespace, with an RSA 2048 and an ECDSA
+P-256 certificate under an intermediate authority made for the run, OCSP
+responses stapled, HSTS on:
+
+- testssl.sh 3.2.2, every check: no fault in the server; grade A+ by its
+  own rating. What it marks is the throwaway certificates' short life, no
+  CAA record, and no security headers on the example's JSON.
+- AMWA NMOS Testing Tool 017b7d8, suite BCP-003-01 (testssl.sh 3.0.7): of
+  9 tests 8 pass, none fails, and test_02 (ciphers) says "Not
+  Implemented", its word for a SHOULD: the eight CBC and DHE suites.
+- Chromium, a self-made certificate: refused with
+  `ERR_CERT_AUTHORITY_INVALID`; served when told to ignore that.
+
+testssl.sh found that rustls agreed keys on P-384 with every browser it
+imitates. That costs a second round trip and the dearest arithmetic of
+the three curves, so the crate offers X25519 and P-256 only. A client that
+allows only P-384 cannot connect. rustls's own client on ring begins with
+P-384 and now needs the second round trip.
+
+Not tried: the tool's authorization tests (they need a whole NMOS node),
+a real authorization server, Firefox, Safari and phones.

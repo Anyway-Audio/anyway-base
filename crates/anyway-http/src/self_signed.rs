@@ -6,8 +6,7 @@
 //!
 //! **What it is worth.** The connection is private from who only listens.
 //! It does not say who the device is: a browser shows a full-page warning
-//! the first time (Chrome: "Your connection is not private",
-//! `ERR_CERT_AUTHORITY_INVALID`), and somebody in between can show a
+//! the first time (Chromium: `ERR_CERT_AUTHORITY_INVALID`), and somebody in between can show a
 //! certificate of their own and get the same warning. Only a person who
 //! compares the [fingerprint](SelfMade::fingerprint) with the one the
 //! device shows by another way knows the difference. A WebSocket or a
