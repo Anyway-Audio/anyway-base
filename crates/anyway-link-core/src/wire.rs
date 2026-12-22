@@ -19,8 +19,10 @@ use core::fmt;
 
 /// The first four bytes of every message of the link's own.
 const MAGIC: [u8; 4] = [10, b'A', b'W', b'L'];
-/// The version of these messages. Another is refused.
-pub const VERSION: u8 = 1;
+/// The version of these messages. One of another version is not read, so two
+/// ends of different versions don't hear each other: both need the same.
+/// Raised with every change to what is written (a test holds it to that).
+pub const VERSION: u8 = 2;
 const HEADER: usize = 6;
 
 /// The size of every [`Message::Hello`]: as large as the largest answer to
@@ -726,6 +728,22 @@ mod tests {
             assert_eq!(Message::read(&out[..length]), Some(message));
             assert_eq!(classify(&out[..length]), Datagram::Link);
         }
+    }
+
+    /// What the messages of this version look like, as one number. If this
+    /// fails, what is written changed: raise [`VERSION`], and put the number
+    /// it says here with it.
+    #[test]
+    fn what_is_written_belongs_to_its_version() {
+        let mut hash = 0xcbf2_9ce4_8422_2325u64;
+        for message in all() {
+            let mut out = [0; MAX_BYTES];
+            let length = message.write(&mut out);
+            for byte in &out[..length] {
+                hash = (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3);
+            }
+        }
+        assert_eq!((VERSION, hash), (2, 0x46e4_28e8_fbba_2099), "{hash:#x}");
     }
 
     #[test]
