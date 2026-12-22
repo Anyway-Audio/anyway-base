@@ -1,0 +1,79 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 Chase Fiore
+
+# cargo-fuzz targets for every parser of network input in this
+# repository. Its own workspace: it is not a member of the repository's,
+# and has a lockfile of its own.
+[package]
+name = "anyway-base-fuzz"
+version = "0.0.0"
+edition = "2021"
+license = "AGPL-3.0-or-later"
+publish = false
+description = "Fuzz targets for the parsers of network input in anyway-stream-proto and anyway-dns. Not published."
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+anyway-stream-proto = { path = "../crates/anyway-stream-proto" }
+anyway-dns = { path = "../crates/anyway-dns" }
+
+[workspace]
+
+[[bin]]
+name = "rtp"
+path = "fuzz_targets/rtp.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "sdp"
+path = "fuzz_targets/sdp.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "sap"
+path = "fuzz_targets/sap.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ptp"
+path = "fuzz_targets/ptp.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "rtsp"
+path = "fuzz_targets/rtsp.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "dns_wire"
+path = "fuzz_targets/dns_wire.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "dns_message"
+path = "fuzz_targets/dns_message.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "pcm_decode"
+path = "fuzz_targets/pcm_decode.rs"
+test = false
+doc = false
+bench = false

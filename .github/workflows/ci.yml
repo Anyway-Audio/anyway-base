@@ -1,0 +1,425 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 Chase Fiore
+
+# What CONTRIBUTING.md asks for. The same gates as the product
+# repositories (Anyway Stream, Control, Route, Clock), for the crates they
+# share: format, lints, tests, documentation, builds with no standard
+# library and for WebAssembly, the dependency audit, the minimum Rust
+# version, the privacy and licence scans, the semver check, the fuzz
+# targets, and one gate only this repository has: no crate here depends
+# on a product.
+name: CI
+
+# Two suites. A pull request runs the short one: every job and every
+# required check, with the longest test left out (CI_LONG_SKIPS below).
+# A push to main, the nightly run and a run by hand run the full one.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "23 4 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# By event too, so that the nightly run and a push to main do not cancel
+# each other.
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  # The test a pull request leaves out, as test-harness arguments (empty
+  # in the full suite): anyway-dns's responder at its worst-case memory,
+  # 442 s in a debug build on the Linux runners and 706 s on macOS when it
+  # ran in Anyway Stream's CI.
+  CI_LONG_SKIPS: ${{ github.event_name == 'pull_request' && '--skip worst_case_memory_at_large_configurations' || '' }}
+
+jobs:
+  linux:
+    name: Linux
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable branch
+        with:
+          toolchain: stable
+          components: rustfmt, clippy
+          # A target with no standard library (a Cortex-M4F) and the
+          # browser's: every crate here must build for both.
+          targets: thumbv7em-none-eabihf, wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - name: Format
+        run: cargo fmt --all --check
+      - name: Lints
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      # Everything off (the libraries: some tests and the anyway-servo
+      # tool need `std`), then everything on.
+      - name: Lints, no default features and every feature
+        run: |
+          cargo clippy --workspace --lib --no-default-features -- -D warnings
+          cargo clippy --workspace --all-targets --all-features -- -D warnings
+      - name: Tests
+        run: cargo test --workspace -- $CI_LONG_SKIPS
+      # The exhaustive check of the float to L24 conversion
+      # (anyway-stream-proto's pcm), in release: about 11 s.
+      - name: PCM, every 32-bit float pattern
+        run: cargo test -p anyway-stream-proto --release --lib -- --ignored --exact pcm::tests::f32_every_pattern
+      # anyway-dns's socket driver, on loopback only: 239.255.83.x and
+      # ports 47300 and up, never 224.0.0.251 or 5353, time to live 0.
+      # With ANYWAY_STREAM_MDNS_TESTS=1 the tests fail, not skip, if
+      # loopback multicast does not work here. (The variable keeps the
+      # name it had in Anyway Stream.)
+      - name: mDNS drivers on loopback
+        env:
+          ANYWAY_STREAM_MDNS_TESTS: "1"
+        run: cargo test -p anyway-dns --features test-hooks --test driver_loopback -- --include-ignored --nocapture
+      # A Cortex-M4F target has no `std`, so a `std` use in any crate (or
+      # in a dependency it gains) fails the build. Then the browser's
+      # target, which the routing page's module is built for.
+      - name: Every crate builds without the standard library, and for WebAssembly
+        run: |
+          cargo build --workspace --lib --no-default-features --target thumbv7em-none-eabihf
+          cargo build --workspace --lib --no-default-features --target wasm32-unknown-unknown
+      - name: Docs
+        run: |
+          cargo doc --workspace --no-deps
+          cargo doc --workspace --no-deps --all-features
+        env:
+          RUSTDOCFLAGS: -D warnings
+
+  macos:
+    name: macOS
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable branch
+        with:
+          toolchain: stable
+          components: clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - name: Lints
+        run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+      - name: Tests
+        run: cargo test --workspace -- $CI_LONG_SKIPS
+      # XNU's IP_PKTINFO, joins and IP_MULTICAST_IF by address, on lo0 only.
+      - name: mDNS drivers on loopback
+        if: ${{ !cancelled() }}
+        env:
+          ANYWAY_STREAM_MDNS_TESTS: "1"
+        run: cargo test -p anyway-dns --features test-hooks --test driver_loopback -- --include-ignored --nocapture
+
+  windows:
+    name: Windows
+    runs-on: windows-latest
+    timeout-minutes: 45
+    # Every step in bash, which GitHub runs as `bash --noprofile --norc -e
+    # -o pipefail`, so a command that fails fails its step.
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable branch
+        with:
+          toolchain: stable
+          components: clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - name: Lints
+        run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+      - name: Tests
+        run: cargo test --workspace -- $CI_LONG_SKIPS
+      - name: mDNS drivers on loopback
+        if: ${{ !cancelled() }}
+        env:
+          ANYWAY_STREAM_MDNS_TESTS: "1"
+        run: cargo test -p anyway-dns --features test-hooks --test driver_loopback -- --include-ignored --nocapture
+
+  # A cargo-fuzz target for each parser of network input (fuzz/README.md),
+  # built and run on the seed corpus: 60 s each in the full suite, 10 s
+  # each on a pull request (fuzz-nightly.yml runs 300 s each nightly).
+  # Nightly Rust and cargo-fuzz are installed with rustup and cargo (no
+  # third-party action). Memory in a fuzz run only: nothing touches the
+  # network.
+  fuzz:
+    name: Fuzz targets (${{ github.event_name == 'pull_request' && '10' || '60' }} s each)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      # A dated nightly, so a new nightly cannot break or change the build. To
+      # update: pick a date that has a nightly (look at
+      # https://static.rust-lang.org/dist/<date>/channel-rust-nightly.toml)
+      # and change it in every place below, in both workflow files.
+      - name: Nightly toolchain and cargo-fuzz
+        run: |
+          rustup toolchain install nightly-2026-12-01 --profile minimal
+          cargo install cargo-fuzz --version 0.13.2 --locked
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: fuzz
+      - name: Build every target
+        working-directory: fuzz
+        run: cargo +nightly-2026-12-01 fuzz build
+      # Each runs on a scratch copy of its seeds, so the checked-in corpus
+      # stays the seeds. A crash fails the step and prints its input.
+      - name: Run each target
+        working-directory: fuzz
+        env:
+          SECONDS_EACH: ${{ github.event_name == 'pull_request' && '10' || '60' }}
+        run: |
+          for target in rtp sdp sap ptp rtsp dns_wire dns_message pcm_decode; do
+            mkdir -p "$RUNNER_TEMP/corpus/$target"
+            cargo +nightly-2026-12-01 fuzz run "$target" "$RUNNER_TEMP/corpus/$target" "corpus/$target" -- -max_total_time="$SECONDS_EACH"
+          done
+      - name: The crashing inputs, if any
+        if: ${{ failure() }}
+        working-directory: fuzz
+        run: |
+          for f in artifacts/*/*; do
+            [ -f "$f" ] && { echo "::group::$f"; xxd "$f" | head -50; echo "::endgroup::"; }
+          done
+          true
+
+  sign-off:
+    name: Commits are signed off
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Every commit of the pull request carries Signed-off-by
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+          OPENER: ${{ github.event.pull_request.user.login }}
+        run: |
+          missing=0
+          for commit in $(git rev-list --no-merges "$BASE..$HEAD"); do
+            # Dependabot cannot sign off. Its commits are exempt only in a
+            # pull request Dependabot itself opened, and only when the
+            # commit's author is Dependabot.
+            if [ "$OPENER" = "dependabot[bot]" ] && [ "$(git show -s --format=%ae "$commit")" = "49699333+dependabot[bot]@users.noreply.github.com" ]; then
+              continue
+            fi
+            if ! git show -s --format=%B "$commit" | grep -q '^Signed-off-by: .\+ <.\+>$'; then
+              echo "::error::no Signed-off-by line: $(git show -s --format='%h %s' "$commit")"
+              missing=1
+            fi
+          done
+          if [ "$missing" = 1 ]; then
+            echo "Sign commits off with 'git commit -s' (see CONTRIBUTING.md)."
+            exit 1
+          fi
+
+  # A reminder and a record, not proof of identity: whoever opened a pull
+  # request, and each author of its commits, should have signed the
+  # Contributor Licence Agreement (CLA.md) by adding a line to
+  # CLA-SIGNATURES. Only pull requests opened by the maintainer or by
+  # Dependabot (GitHub's record of the opener, not a commit's email
+  # address) are exempt. The check script comes from the base branch, so a
+  # pull request cannot change it; CLA-SIGNATURES comes from the pull
+  # request, where a new contributor signs. pull_request only (never
+  # pull_request_target): the token is read-only and no code of the pull
+  # request runs. Not a required check until the owner adds it.
+  cla:
+    name: CLA signatures
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          persist-credentials: false
+      - name: Every commit author is in CLA-SIGNATURES (a reminder, not proof)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          CLA_PR_OPENER: ${{ github.event.pull_request.user.login }}
+        run: |
+          gh api "repos/$REPO/pulls/$PR/commits" --paginate \
+            --jq '.[] | [.sha, (.author.login // "")] | @tsv' > "$RUNNER_TEMP/authors.tsv"
+          # The pull request's CLA-SIGNATURES, read as data only.
+          git fetch --no-tags --depth=1 origin "+refs/pull/$PR/head:refs/remotes/pr/head"
+          if [ "$(git rev-parse refs/remotes/pr/head)" != "$HEAD_SHA" ]; then
+            echo "::error::the pull request moved while this ran; run it again"
+            exit 1
+          fi
+          git show refs/remotes/pr/head:CLA-SIGNATURES > "$RUNNER_TEMP/cla-signatures"
+          CLA_SIGNATURES="$RUNNER_TEMP/cla-signatures" \
+            CLA_BASE_SIGNATURES="$GITHUB_WORKSPACE/CLA-SIGNATURES" \
+            bash scripts/check-cla.sh < "$RUNNER_TEMP/authors.tsv"
+
+  # No private network detail (private addresses, MACs and clock
+  # identities that are not synthetic, home folders, mail addresses) in the
+  # tracked files or in any crate `cargo publish` would upload. Generic
+  # patterns only here: the private deny-list is never in CI. And the
+  # other checks of the tree that need no build.
+  privacy:
+    name: Privacy scan and licence notices
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable branch
+        with:
+          toolchain: stable
+      # The scan is Python 3.11 or later (the runner's python3), standard
+      # library only; cargo lists the packaged crates' files.
+      - name: The scan's own tests
+        run: scripts/test-privacy-scan.sh
+      - name: Tracked files and packaged crates
+        run: scripts/privacy-scan.sh
+      - name: Every source file carries the licence header
+        run: scripts/check-licence-notice.sh
+      - name: The CLA check's own tests
+        run: scripts/check-cla.sh --self-test
+      - name: Every packaged crate holds LICENSE and README.md
+        run: scripts/check-packages.sh
+      - name: Every deprecation names its replacement
+        run: scripts/check-deprecations.sh
+      # The one rule of this repository: the products depend on it, never
+      # the other way round. Also that every published crate says how
+      # settled its API is, and that they can be put in a publish order.
+      - name: No crate here depends on a product
+        run: |
+          python3 -I scripts/workspace-crates.py self-test
+          python3 -I scripts/workspace-crates.py direction
+          python3 -I scripts/workspace-crates.py order
+
+  # Every crate builds on the rust-version the workspace declares, 1.95,
+  # with every feature and every target. Cargo.lock is first re-resolved
+  # to the newest versions that declare a rust-version of 1.95 or older,
+  # so the check is of what a user on 1.95 would get. The job name carries
+  # no version, so that a raise leaves the ruleset's required check as it
+  # is.
+  msrv:
+    name: MSRV
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable branch
+        with:
+          toolchain: "1.95"
+          targets: thumbv7em-none-eabihf, wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - name: The Rust-version policy
+        run: scripts/check-msrv.sh
+      - name: Dependencies a 1.95 user would get
+        run: CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS=fallback cargo update
+      # `+` overrides rust-toolchain.toml's `stable`.
+      - name: The workspace on 1.95, every feature and target
+        run: |
+          cargo +1.95 check --workspace --all-targets --all-features
+          cargo +1.95 check --workspace --lib --no-default-features
+      - name: The workspace on 1.95, without the standard library and for WebAssembly
+        run: |
+          cargo +1.95 check --workspace --lib --no-default-features --target thumbv7em-none-eabihf
+          cargo +1.95 check --workspace --lib --no-default-features --target wasm32-unknown-unknown
+
+  # cargo-deny against deny.toml: advisories (RustSec: a vulnerability, an
+  # unmaintained or unsound crate, a yanked version), licences (deny.toml's
+  # list, read against every crate in Cargo.lock), bans (duplicate
+  # versions warn) and sources (crates.io only). Blocking. A new advisory
+  # can turn it red with no change here.
+  deny:
+    name: Dependency audit (cargo-deny)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable branch
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - name: cargo-deny 0.22.3
+        run: cargo install --locked cargo-deny@0.22.3
+      # The fuzz targets' workspace is not audited, as in the product
+      # repositories: it is never published or shipped, and libfuzzer-sys
+      # carries a licence (NCSA) that deny.toml does not list.
+      - name: This workspace
+        run: cargo deny --locked check
+
+  # cargo-semver-checks against the last version of each published crate
+  # on crates.io (scripts/semver-report.sh). BLOCKING for the crates whose
+  # manifest says `stability = "frozen"`: the dependents take them by a
+  # caret range, which is only safe while no release breaks them. A
+  # "settling" crate's break is a warning. A check that could not run
+  # fails the job, so a broken tool is never read as "nothing found". The
+  # run's summary has a row for each crate. The job name carries no crate
+  # name, so a crate that becomes frozen leaves the ruleset as it is.
+  semver:
+    name: Semver
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable branch
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - name: cargo-semver-checks 0.52.0
+        run: cargo install --locked cargo-semver-checks@0.52.0
+      - name: Breaking changes against crates.io
+        run: scripts/semver-report.sh
+
+  # The four products' main branches, built against this tree's crates
+  # (scripts/check-downstream.sh): what a release of this commit would do
+  # to them. Not on a pull request (it would triple the run): on main,
+  # nightly and by hand, and RELEASING.md asks for a green one before a
+  # release. Not a required check: a product's own main can be red for
+  # its own reasons. Fedora, for the headers Anyway Stream's and Anyway
+  # Route's sound code builds against.
+  downstream:
+    name: Products build against this tree (${{ matrix.product }})
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    # Pinned by digest (the tag is for people; the digest is what is pulled).
+    container: fedora:45@sha256:a7d72ba2745b100a3351087472e5ee7b2450af7cf331e7673007e3817612839c
+    strategy:
+      fail-fast: false
+      matrix:
+        product: [anyway-stream, anyway-control, anyway-route, anyway-clock]
+    steps:
+      - name: Packages
+        run: dnf install -y --setopt=install_weak_deps=False git curl gcc tar python3 pkgconf-pkg-config alsa-lib-devel
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          path: base
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: Anyway-Audio/${{ matrix.product }}
+          persist-credentials: false
+          path: product
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable branch
+        with:
+          toolchain: stable
+      - name: The product's main, on this tree's crates
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE/base"
+          git config --global --add safe.directory "$GITHUB_WORKSPACE/product"
+          base/scripts/check-downstream.sh product

@@ -1,26 +1,27 @@
 [package]
 name = "anyway-dns"
 description = "DNS and multicast DNS messages, browser and responder for DNS-SD (RFC 1035, RFC 6762, RFC 6763): no I/O and no_std with alloc by default; the std feature adds a socket driver."
-edition.workspace = true
+# 2021, as it came from Anyway Stream (see the workspace manifest).
+edition = "2021"
 license.workspace = true
-# Its own version line, released only when it changes: Anyway Stream and
-# Anyway Control both pin it, and one build may hold both. 0.1.0-beta.3
-# reads interface flags with getifaddrs on iOS too (no API change);
-# 0.1.0-beta.4 changes no source, only its manifest: Rust 1.95, if-addrs
-# 0.16 and windows-sys 0.61 (no API change).
-version = "0.1.0-beta.4"
-rust-version = "1.95"
+version.workspace = true
+rust-version.workspace = true
 repository.workspace = true
 homepage.workspace = true
 keywords = ["dns", "mdns", "dns-sd", "zeroconf", "no-std"]
 categories = ["network-programming", "parser-implementations", "no-std"]
 readme = "README.md"
 
+# How settled the API is (README.md, "Versions and stability"); read by
+# scripts/workspace-crates.py for the semver check and the release.
+[package.metadata.anyway]
+stability = "frozen"
+semver-features = ["std"]
+
 # Nothing by default: the codec and the state machines need only `alloc`
 # and build for targets with no standard library (CI builds them for
 # thumbv7em-none-eabihf). The socket driver (`driver`) needs the
-# standard library and these, all already pinned the same way by the
-# `anyway-stream` crate: socket2 for the socket options it offers, if-addrs
+# standard library and these: socket2 for the socket options it offers, if-addrs
 # to list interfaces, libc for the options socket2 does not offer
 # (`IP_PKTINFO`, `IP_MULTICAST_IF` by index), and on Windows windows-sys
 # for the same (`IP_PKTINFO` read with `WSARecvMsg`, and

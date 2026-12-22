@@ -1,0 +1,84 @@
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+<!-- Copyright (C) 2026 Chase Fiore -->
+
+# Fuzz targets
+
+[cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz) (libFuzzer) targets
+for every parser of network input in this repository. A workspace of its
+own, not published; it uses only the public API of `anyway-stream-proto`
+and `anyway-dns`.
+
+The targets for what interprets those messages statefully (the AM824
+reader, the receiver, the ordinary clock's management and peer delay
+handling, the description server) are in Anyway Stream's repository,
+with the code they test.
+
+## Run
+
+```sh
+rustup toolchain install nightly-2026-12-01 --profile minimal
+cargo install cargo-fuzz --version 0.13.2 --locked
+cd fuzz
+cargo +nightly-2026-12-01 fuzz build                       # every target
+cargo +nightly-2026-12-01 fuzz run sdp -- -max_total_time=60
+```
+
+`cargo fuzz run` adds what it finds to `corpus/<target>/`; to keep the
+checked-in seeds as they are, name a scratch directory first:
+`cargo +nightly-2026-12-01 fuzz run sdp /some/scratch/sdp corpus/sdp`.
+Nothing here touches the network: inputs are bytes in memory. CI runs
+each target for 10 s on a pull request and 60 s on main (job "Fuzz
+targets"), and the workflow "Fuzz nightly"
+(`.github/workflows/fuzz-nightly.yml`) runs each for 5 minutes every
+night. Its results are in that workflow's run log, one job per target;
+the corpus is carried between nights in the Actions cache
+(`fuzz-corpus-<target>-*`); a crash fails the job, is printed as a hex
+dump in the log, and is kept as the artifact `fuzz-crash-<target>` for
+14 days.
+
+## Targets
+
+Each must never panic, overflow or allocate without bound. Where the
+crate has a writer, a successful parse is also written and parsed again,
+and the two values must be equal.
+
+| Target | Entry point | Round trip |
+| --- | --- | --- |
+| `rtp` | `rtp::RtpPacket::parse` | header `write` |
+| `sdp` | `sdp::Sdp::parse`, then `streams`, `left_out`, `groups`, `duplicates`, `include_sources` | each `StreamInfo::to_sdp` |
+| `sap` | `sap::SapPacket::parse` | `sap::write` (IPv4 origins) |
+| `ptp` | `ptp::parse` | `ptp::write` (not `Message::Other`) |
+| `rtsp` | `rtsp::Response::parse` | none (no writer) |
+| `pcm_decode` | `pcm::Encoding::whole_frames` and `decode_f32_counted`, any encoding, channel count and payload | `encode_f32_counted` |
+| `dns_wire` | `dns::Message::parse_counting_skipped` (anyway-dns `wire`) | `Message::write` |
+| `dns_message` | `anyway_dns::Message::parse` | `Message::write` |
+
+A new parser gets its target, its seeds and its row here in the pull
+request that adds it, and its name in the lists of
+`.github/workflows/ci.yml` and `fuzz-nightly.yml`.
+
+## Seeds
+
+`corpus/<target>/` holds the crates' own unit-test examples
+(documentation addresses and made-up clock identities, as in the tests):
+the Dante, RAVENNA and DUP descriptions of `anyway-stream-proto`'s SDP
+tests and `tests/hostile.rs`, the RTSP responses of `rtsp.rs`'s tests,
+and the DNS-SD answer and EDNS query of `wire.rs`'s tests. Binary seeds
+are written by the crates' own writers. No capture of a real network is
+used. To make them again:
+`cargo +nightly-2026-12-01 run --example make_seeds -- corpus`.
+
+### Grown corpora
+
+Besides those hand-written seeds, `corpus/<target>/` holds the corpora
+that campaigns grew while these targets were in Anyway Stream's
+repository, reduced with libFuzzer's `-merge=1` (what `cargo fuzz cmin`
+runs) so that each file adds coverage; files are named by the SHA-1 of
+their content. They are mutations of the seeds above, so they hold only
+the seeds' made-up addresses, and each was checked with
+`scripts/privacy-scan.sh` (a mutation that made a private-looking
+address was dropped). To stay small the `sdp` corpus keeps only files of
+at most 1 KiB. Do not commit what a run adds as it is: run with a
+scratch directory first (see Run), merge it with `cargo fuzz cmin
+<target>`, drop files over 1 KiB for `sdp`, and run the scan before
+adding any.

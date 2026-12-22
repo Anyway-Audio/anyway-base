@@ -1,0 +1,75 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 Chase Fiore
+
+# cargo-deny's configuration (`cargo deny check`), for this workspace
+# (not fuzz/'s, which is never published). CI runs it with a pinned
+# cargo-deny; see CONTRIBUTING.md.
+
+[graph]
+# The systems the crates are built for: Linux, macOS, Windows, a
+# microcontroller and the browser. Every feature, so anyway-dns's socket
+# driver and the test hooks are in the graph too.
+targets = [
+    "x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-gnu",
+    "aarch64-apple-darwin",
+    "x86_64-apple-darwin",
+    "x86_64-pc-windows-msvc",
+    "thumbv7em-none-eabihf",
+    "wasm32-unknown-unknown",
+]
+all-features = true
+
+[advisories]
+# A vulnerability fails the check (the default); so do unmaintained and
+# unsound crates anywhere in the graph, and a yanked version.
+unmaintained = "all"
+unsound = "all"
+yanked = "deny"
+# Each ignored advisory needs its id, a reason and an issue.
+ignore = []
+
+[licenses]
+# Every licence in Cargo.lock, each one that code under AGPL-3.0-or-later
+# (this project's licence) may be combined with: permissive licences. A
+# crate under "A OR B" passes when one of them is here. Never
+# GPL-2.0-only, LGPL-2.1-only or a licence that forbids combination with
+# the GPL family (e.g. Apache-1.1, BSD-4-Clause, SSPL); never a
+# "commercial use" restriction. A new licence is added here only after it
+# is read.
+allow = [
+    "AGPL-3.0-or-later",  # this project's own crates
+    "Apache-2.0",         # with MIT in most crates
+    "MIT",                # many, alone or as one choice
+]
+confidence-threshold = 0.93
+
+[bans]
+# Two versions of one crate are said, not failed.
+multiple-versions = "warn"
+wildcards = "deny"
+# The workspace's own path dependencies all carry a version, so wildcards
+# here would mean a crate from elsewhere.
+allow-wildcard-paths = false
+# The one rule of this repository, a second time (the first is
+# scripts/workspace-crates.py direction): no product crate in the graph.
+deny = [
+    { crate = "anyway-stream", reason = "the base depends on no product" },
+    { crate = "anyway-stream-audio", reason = "the base depends on no product" },
+    { crate = "anyway-card-bridge", reason = "the base depends on no product" },
+    { crate = "anyway-control-model", reason = "the base depends on no product" },
+    { crate = "anyway-control-ocp1", reason = "the base depends on no product" },
+    { crate = "anyway-control-device", reason = "the base depends on no product" },
+    { crate = "anyway-control-client", reason = "the base depends on no product" },
+    { crate = "anyway-control-net", reason = "the base depends on no product" },
+    { crate = "anyway-route-core", reason = "the base depends on no product" },
+    { crate = "anyway-route", reason = "the base depends on no product" },
+    { crate = "anyway-clock-core", reason = "the base depends on no product" },
+]
+
+[sources]
+# crates.io only: no other registry, no git.
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

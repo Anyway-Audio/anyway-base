@@ -1,0 +1,113 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 Chase Fiore
+
+# What scripts/privacy-scan.sh may find and pass. One entry per line:
+#   path PATH -- reason                skip the file at PATH (exact path)
+#   match TOKEN GLOB COUNT -- reason   TOKEN occurs exactly COUNT times in
+#                                      the files GLOB matches
+# GLOB is a shell pattern on the path from the repository's top (`*`
+# crosses `/`); TOKEN is written as the scan reports it. A count that is
+# not met exactly, more or fewer, is a finding: a new occurrence of an
+# allowed token fails until its entry is updated. Each entry needs its
+# reason. Prefer a documentation address (192.0.2.0/24, 198.51.100.0/24,
+# 203.0.113.0/24, 2001:db8::/32) or example.com in new text over a new
+# entry here.
+
+# This list: its tokens are the ones allowed.
+path scripts/privacy-allowlist.txt -- this list: its tokens are the ones allowed
+
+# The cases planted for the scan's own test, file by file: a new file in
+# the fixtures folder is scanned until it is listed here.
+path scripts/privacy-scan-fixtures/allow-count-high.txt -- planted case for scripts/test-privacy-scan.sh
+path scripts/privacy-scan-fixtures/allow-match.txt -- planted case for scripts/test-privacy-scan.sh
+path scripts/privacy-scan-fixtures/allow-no-reason.txt -- planted case for scripts/test-privacy-scan.sh
+path scripts/privacy-scan-fixtures/clean/allowed.txt -- planted case for scripts/test-privacy-scan.sh
+path scripts/privacy-scan-fixtures/deny/denylist.txt -- planted case for scripts/test-privacy-scan.sh
+path scripts/privacy-scan-fixtures/deny/planted.txt -- planted case for scripts/test-privacy-scan.sh
+path scripts/privacy-scan-fixtures/found/eui-bytes.txt -- planted case for scripts/test-privacy-scan.sh
+path scripts/privacy-scan-fixtures/found/eui-dash.txt -- planted case for scripts/test-privacy-scan.sh
+path scripts/privacy-scan-fixtures/found/eui-hex.txt -- planted case for scripts/test-privacy-scan.sh
+path scripts/privacy-scan-fixtures/found/eui-ptp4l.txt -- planted case for scripts/test-privacy-scan.sh
+path scripts/privacy-scan-fixtures/found/home-linux.txt -- planted case for scripts/test-privacy-scan.sh
+path scripts/privacy-scan-fixtures/found/home-mac.txt -- planted case for scripts/test-privacy-scan.sh
+path scripts/privacy-scan-fixtures/found/home-windows-escaped.txt -- planted case for scripts/test-privacy-scan.sh
+path scripts/privacy-scan-fixtures/found/home-windows.txt -- planted case for scripts/test-privacy-scan.sh
+path scripts/privacy-scan-fixtures/found/host-home.txt -- planted case for scripts/test-privacy-scan.sh
+path scripts/privacy-scan-fixtures/found/host-internal.txt -- planted case for scripts/test-privacy-scan.sh
+path scripts/privacy-scan-fixtures/found/host-lan.txt -- planted case for scripts/test-privacy-scan.sh
+path scripts/privacy-scan-fixtures/found/host-local.txt -- planted case for scripts/test-privacy-scan.sh
+path scripts/privacy-scan-fixtures/found/ipv4-172.txt -- planted case for scripts/test-privacy-scan.sh
+path scripts/privacy-scan-fixtures/found/ipv4-cgnat.txt -- planted case for scripts/test-privacy-scan.sh
+path scripts/privacy-scan-fixtures/found/ipv4-home.txt -- planted case for scripts/test-privacy-scan.sh
+path scripts/privacy-scan-fixtures/found/ipv4-link-local.txt -- planted case for scripts/test-privacy-scan.sh
+path scripts/privacy-scan-fixtures/found/ipv4-rust.txt -- planted case for scripts/test-privacy-scan.sh
+path scripts/privacy-scan-fixtures/found/ipv4-ten.txt -- planted case for scripts/test-privacy-scan.sh
+path scripts/privacy-scan-fixtures/found/ipv6-link-local.txt -- planted case for scripts/test-privacy-scan.sh
+path scripts/privacy-scan-fixtures/found/ipv6-rust.txt -- planted case for scripts/test-privacy-scan.sh
+path scripts/privacy-scan-fixtures/found/ipv6-ula.txt -- planted case for scripts/test-privacy-scan.sh
+path scripts/privacy-scan-fixtures/found/mac-colon.txt -- planted case for scripts/test-privacy-scan.sh
+path scripts/privacy-scan-fixtures/found/mac-dash.txt -- planted case for scripts/test-privacy-scan.sh
+path scripts/privacy-scan-fixtures/found/mail.txt -- planted case for scripts/test-privacy-scan.sh
+
+# Addresses a test depends on being private or link-local, and the planted
+# cases written by the scan's test.
+match 10.20.30.40 scripts/test-privacy-scan.sh 3 -- planted case the scan's own test writes and expects
+match 192.168.1.50 scripts/test-privacy-scan.sh 2 -- planted case the scan's own test appends and expects
+match jane.doe@mailhost.net scripts/test-privacy-scan.sh 1 -- planted case the scan's own test expects
+
+# Multicast DNS host names (.local) in anyway-dns and the RAVENNA
+# browser: synthetic names in tests and docs. Real machines' names are
+# for the private deny-list.
+match host-2.local crates/anyway-dns/README.md 1 -- example host name in the documentation of the responder's naming rule
+match mdns-host.local crates/anyway-dns/README.md 1 -- example host name in the documentation of the responder's naming rule
+match -mdns.local crates/anyway-dns/README.md 1 -- example host name in the documentation of the responder's naming rule
+match amp-1.local crates/anyway-dns/src/driver.rs 1 -- synthetic host name in the unit tests or the naming rule's docs
+match amp-1-mdns.local crates/anyway-dns/src/driver.rs 1 -- synthetic host name in the unit tests or the naming rule's docs
+match desk-mdns-2.local crates/anyway-dns/src/driver.rs 1 -- synthetic host name in the unit tests or the naming rule's docs
+match desk-mdns.local crates/anyway-dns/src/driver.rs 2 -- synthetic host name in the unit tests or the naming rule's docs
+match mdns-host.local crates/anyway-dns/src/driver.rs 4 -- synthetic host name in the unit tests or the naming rule's docs
+match my-box-mdns.local crates/anyway-dns/src/driver.rs 1 -- synthetic host name in the unit tests or the naming rule's docs
+match rack-mdns.local crates/anyway-dns/src/driver.rs 1 -- synthetic host name in the unit tests or the naming rule's docs
+match a.local crates/anyway-dns/src/message.rs 4 -- synthetic host name in the unit tests or the naming rule's docs
+match example.local crates/anyway-dns/src/message.rs 16 -- synthetic host name in the unit tests or the naming rule's docs
+match myprinter.local crates/anyway-dns/src/message.rs 2 -- synthetic host name in the unit tests or the naming rule's docs
+match next.example.local crates/anyway-dns/src/message.rs 2 -- synthetic host name in the unit tests or the naming rule's docs
+match other.local crates/anyway-dns/src/message.rs 1 -- synthetic host name in the unit tests or the naming rule's docs
+match p.local crates/anyway-dns/src/message.rs 8 -- synthetic host name in the unit tests or the naming rule's docs
+match x.local crates/anyway-dns/src/message.rs 1 -- synthetic host name in the unit tests or the naming rule's docs
+match desk.local crates/anyway-dns/src/name.rs 3 -- synthetic host name in the unit tests or the naming rule's docs
+match -2.local crates/anyway-dns/src/responder.rs 1 -- synthetic host name in the unit tests or the naming rule's docs
+match amp-1-2.local crates/anyway-dns/src/responder.rs 1 -- synthetic host name in the unit tests or the naming rule's docs
+match amp-1-3.local crates/anyway-dns/src/responder.rs 1 -- synthetic host name in the unit tests or the naming rule's docs
+match amp-1.local crates/anyway-dns/src/responder.rs 2 -- synthetic host name in the unit tests or the naming rule's docs
+match console.local crates/anyway-dns/src/wire.rs 1 -- synthetic host name in the unit tests or the naming rule's docs
+match desk.local crates/anyway-dns/src/wire.rs 3 -- synthetic host name in the unit tests or the naming rule's docs
+match amp-1.local crates/anyway-dns/tests/browser_limits.rs 14 -- synthetic host name in a loopback or in-memory test
+match fake.local crates/anyway-dns/tests/browser_limits.rs 2 -- synthetic host name in a loopback or in-memory test
+match amp-1.local crates/anyway-dns/tests/browser.rs 44 -- synthetic host name in a loopback or in-memory test
+match alpha-test.local crates/anyway-dns/tests/driver_loopback.rs 7 -- synthetic host name in a loopback or in-memory test
+match beta-test.local crates/anyway-dns/tests/driver_loopback.rs 7 -- synthetic host name in a loopback or in-memory test
+match delta-test.local crates/anyway-dns/tests/driver_loopback.rs 1 -- synthetic host name in a loopback or in-memory test
+match gamma-test.local crates/anyway-dns/tests/driver_loopback.rs 2 -- synthetic host name in a loopback or in-memory test
+match anyway-system-test-a.local crates/anyway-dns/tests/driver_system.rs 1 -- a host name the by-hand system test registers on loopback
+match anyway-system-test-b.local crates/anyway-dns/tests/driver_system.rs 1 -- a host name the by-hand system test registers on loopback
+match anyway-system-test-c.local crates/anyway-dns/tests/driver_system.rs 1 -- a host name the by-hand system test registers on loopback
+match anyway-system-test-d.local crates/anyway-dns/tests/driver_system.rs 1 -- a host name a by-hand system test gives its driver on the interface named to it (nothing is registered under it)
+match anyway-system-test-e.local crates/anyway-dns/tests/driver_system.rs 1 -- a host name a by-hand system test registers on the interface named to it
+match anyway-system-test-f.local crates/anyway-dns/tests/driver_system.rs 1 -- a host name a by-hand system test gives its browsing driver on the interface named to it
+match example.local crates/anyway-dns/tests/hostile.rs 2 -- synthetic host name in a loopback or in-memory test
+match amp-1.local crates/anyway-dns/tests/responder_fuzz.rs 4 -- synthetic host name in a loopback or in-memory test
+match amp-9.local crates/anyway-dns/tests/responder_fuzz.rs 1 -- synthetic host name in a loopback or in-memory test
+match h.local crates/anyway-dns/tests/responder_fuzz.rs 1 -- synthetic host name in a loopback or in-memory test
+match amp-1-2.local crates/anyway-dns/tests/responder.rs 3 -- synthetic host name in a loopback or in-memory test
+match amp-1-3.local crates/anyway-dns/tests/responder.rs 2 -- synthetic host name in a loopback or in-memory test
+match amp-1.local crates/anyway-dns/tests/responder.rs 37 -- synthetic host name in a loopback or in-memory test
+match amp-7.local crates/anyway-dns/tests/responder.rs 1 -- synthetic host name in a loopback or in-memory test
+match amp-9.local crates/anyway-dns/tests/responder.rs 10 -- synthetic host name in a loopback or in-memory test
+match evil.local crates/anyway-dns/tests/responder.rs 1 -- synthetic host name in a loopback or in-memory test
+match x.local crates/anyway-dns/tests/responder.rs 2 -- synthetic host name in a loopback or in-memory test
+match desk.local crates/anyway-stream-proto/tests/dns_reexport.rs 1 -- synthetic host name in a loopback or in-memory test
+
+# The commercial-enquiry address, owner-approved on 2026-12-17 (also on anyway.audio).
+match licensing@anyway.audio COMMERCIAL.md 2 -- the commercial-licensing contact address, owner-approved
+

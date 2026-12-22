@@ -1,0 +1,28 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 Chase Fiore
+
+# Anyway Base: the crates every Anyway product shares. One workspace, one
+# version, one release (RELEASING.md). No crate here may depend on a crate
+# of a product repository (scripts/check-dependency-direction.sh).
+[workspace]
+resolver = "2"
+members = ["crates/*"]
+# The fuzz targets are a workspace of their own, with their own lockfile.
+exclude = ["fuzz"]
+
+[workspace.package]
+# No `edition` here: each crate names its own. A crate written here uses
+# 2024; the three that came from Anyway Stream keep 2021 until they are
+# moved to 2024 in one change of their own (README.md, "What comes next").
+license = "AGPL-3.0-or-later"
+# One version line for every crate here: the next release. Raised only by
+# the release change (RELEASING.md).
+version = "0.1.0-beta.8"
+rust-version = "1.95"
+repository = "https://github.com/Anyway-Audio/anyway-base"
+homepage = "https://anyway.audio"
+
+# The workspace's own crates, for each other: a caret requirement on the
+# workspace's version, never `=` (README.md, "Versions and stability").
+[workspace.dependencies]
+anyway-dns = { path = "crates/anyway-dns", version = "0.1.0-beta.8", default-features = false }

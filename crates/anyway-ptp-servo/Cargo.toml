@@ -1,17 +1,21 @@
 [package]
 name = "anyway-ptp-servo"
 description = "PTP clock servos (a PI like linuxptp's and a Kalman filter) behind one trait, with a simulator and a replay harness for linuxptp logs. No I/O."
-edition.workspace = true
+# 2021, as it came from Anyway Stream (see the workspace manifest).
+edition = "2021"
 license.workspace = true
 version.workspace = true
 rust-version.workspace = true
 repository.workspace = true
 homepage.workspace = true
-keywords.workspace = true
-categories.workspace = true
-# Published, before anyway-stream: anyway-stream's phc_tools (`anyway phc`)
-# use its servos.
+keywords = ["aes67", "audio", "aoip", "ptp", "rtp"]
+categories = ["multimedia::audio", "network-programming"]
 readme = "README.md"
+
+# How settled the API is (README.md, "Versions and stability"); read by
+# scripts/workspace-crates.py for the semver check and the release.
+[package.metadata.anyway]
+stability = "settling"
 
 [features]
 default = ["std"]
