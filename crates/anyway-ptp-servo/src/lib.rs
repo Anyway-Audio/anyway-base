@@ -278,10 +278,11 @@ pub trait Servo {
     }
     /// The next sample's offset comes from a filter of the caller's (a PTP
     /// follower's line through many Syncs, say) that knows the reference's
-    /// rate too. A servo that can takes both as they are and does not filter
-    /// them again: it follows a change of the rate at once, and has nothing
-    /// to learn after a [`Servo::reset`]. Holds for the next sample alone.
-    /// By default nothing.
+    /// rate too. A servo that can starts from both as they are, with nothing
+    /// to learn after a [`Servo::reset`], and takes them so again when they
+    /// are further from its model than their errors explain: a step, or a
+    /// reference being slewed. Holds for the next sample alone. By default
+    /// nothing.
     fn set_filtered(&mut self, filtered: Filtered) {
         let _ = filtered;
     }

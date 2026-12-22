@@ -147,10 +147,20 @@ const QUIET_SHARE: f64 = 0.5;
 const QUIET_SAMPLES: f64 = 16.0;
 /// The CUSUM's slack, in standard deviations.
 const CUSUM_SLACK: f64 = 0.5;
-/// A filtered sample ([`Servo::set_filtered`]) more than so many of its own
-/// standard deviations off is steered out in so many intervals.
-const FILTERED_NEWS: f64 = 2.0;
+/// A filtered sample ([`Servo::set_filtered`]) more than so many standard
+/// deviations from the state is news: it and the next few, up to
+/// [`FILTERED_TAKEN`], are taken as they are. In simulations with a PTP
+/// follower fewer deviations made a steady clock less smooth, and more
+/// followed a slewed leader later.
+const FILTERED_NEWS: f64 = 6.0;
+const FILTERED_TAKEN: u32 = 8;
+/// While they are, an offset more than so many of its own standard
+/// deviations is steered out in so many intervals.
+const FILTERED_FAR: f64 = 2.0;
 const FILTERED_STEER_INTERVALS: f64 = 1.5;
+/// A filter's output hardly changes from one sample to the next, being of
+/// mostly the same measurements, so each rate counts for one in so many.
+const FILTERED_SHARED: f64 = 16.0;
 
 /// The Kalman servo. See the module documentation.
 #[derive(Clone, Debug)]
@@ -182,6 +192,12 @@ pub struct KalmanServo {
     told: Option<f64>,
     /// See [`Servo::set_filtered`].
     filtered: Option<Filtered>,
+    /// Filtered samples still to be taken as they are.
+    news_for: u32,
+    /// The errors stated of the last sample's offset, ns, and rate, ppb, if
+    /// it was a filtered one: they are the same way off for many samples in
+    /// a row, so the filter cannot average them away, nor see them.
+    stated: (f64, f64),
     gated: u64,
     rejected: u64,
     /// The measurement variance it started from, ns²: the floor of the
@@ -220,6 +236,8 @@ impl KalmanServo {
             share: 1.0,
             told: None,
             filtered: None,
+            news_for: 0,
+            stated: (0.0, 0.0),
             gated: 0,
             rejected: 0,
             r_config: Self::default_r(&cfg, source),
@@ -302,6 +320,23 @@ impl KalmanServo {
         self.p = [[p00.max(0.0), p01], [p01, p11.max(1e-12)]];
     }
 
+    /// Whether a filtered sample says something the state does not hold: the
+    /// first one, or an offset or a rate further from it than their errors
+    /// explain. While it does not, the state is the better of the two, being
+    /// of many samples: taking each as it is made the clock 10 to 45 times
+    /// less steady from one second to the next.
+    fn is_news(&self, s: &Sample, f: &Filtered) -> bool {
+        let dt = (s.local_ns.saturating_sub(self.last_local) as f64 - self.stepped_ns) * 1e-9;
+        if !self.started || dt <= 0.0 {
+            return true;
+        }
+        let (offset, freq) = (sq(f.offset_std_ns), sq(f.freq_std_ppb));
+        let moved = s.offset_ns - (self.theta + self.omega * dt);
+        let turned = self.freq - f.freq_ppb - self.omega;
+        sq(moved) > sq(FILTERED_NEWS) * (offset + self.p[0][0] + self.r)
+            || sq(turned) > sq(FILTERED_NEWS) * (freq + self.p[1][1])
+    }
+
     /// Takes a sample that is filtered already, and the rate that comes with
     /// it, as the state.
     fn take(&mut self, s: &Sample, f: Filtered) -> Decision {
@@ -330,7 +365,7 @@ impl KalmanServo {
         // while the reference's rate goes on changing, the rate given is
         // always a little behind, and the offset it leaves is in
         // proportion to the time taken to steer it out.
-        let intervals = if abs(self.theta) > FILTERED_NEWS * offset {
+        let intervals = if abs(self.theta) > FILTERED_FAR * offset {
             FILTERED_STEER_INTERVALS.min(self.cfg.steer_intervals)
         } else {
             self.cfg.steer_intervals
@@ -373,6 +408,20 @@ impl KalmanServo {
             self.stepped_ns = step_ns;
         }
         self.steer(state, step_ns, intervals)
+    }
+
+    /// The rate error measured by itself: `rate`, ppb, of variance `var`.
+    fn update_rate(&mut self, rate: f64, var: f64) {
+        let nu = rate - self.omega;
+        let p = self.p;
+        let s = p[1][1] + var;
+        let (k0, k1) = (p[0][1] / s, p[1][1] / s);
+        self.theta += k0 * nu;
+        self.omega += k1 * nu;
+        self.p = [
+            [(p[0][0] - k0 * p[0][1]).max(0.0), p[0][1] * (1.0 - k1)],
+            [p[0][1] * (1.0 - k1), (p[1][1] * (1.0 - k1)).max(1e-12)],
+        ];
     }
 
     fn start(&mut self, s: &Sample) {
@@ -427,8 +476,18 @@ impl Servo for KalmanServo {
             self.r_config = Self::default_r(&self.cfg, s.source);
             self.r = self.first_r();
         }
+        let mut fuse = None;
+        self.stated = (0.0, 0.0);
         if let Some(filtered) = self.filtered.take() {
-            return self.take(s, filtered);
+            self.stated = (filtered.offset_std_ns, filtered.freq_std_ppb);
+            if self.is_news(s, &filtered) {
+                self.news_for = FILTERED_TAKEN;
+            }
+            if self.news_for > 0 {
+                self.news_for -= 1;
+                return self.take(s, filtered);
+            }
+            fuse = Some(filtered);
         }
         if !self.started {
             self.start(s);
@@ -453,6 +512,10 @@ impl Servo for KalmanServo {
         let dt = dt_ns * 1e-9;
         self.predict(dt);
         self.count += 1;
+        if let Some(f) = fuse {
+            let var = FILTERED_SHARED * sq(f.freq_std_ppb);
+            self.update_rate(self.freq - f.freq_ppb, var);
+        }
 
         let z = s.offset_ns;
         let nu = z - self.theta;
@@ -569,6 +632,7 @@ impl Servo for KalmanServo {
 
     fn reset(&mut self) {
         self.filtered = None;
+        self.news_for = 0;
         self.started = false;
         self.count = 0;
         self.q_scale = 1.0;
@@ -605,8 +669,8 @@ impl Servo for KalmanServo {
         Some(Estimate {
             offset_ns: self.theta,
             freq_error_ppb: self.omega,
-            offset_std_ns: Some(sqrt(self.p[0][0])),
-            freq_std_ppb: Some(sqrt(self.p[1][1])),
+            offset_std_ns: Some(sqrt(self.p[0][0]).max(self.stated.0)),
+            freq_std_ppb: Some(sqrt(self.p[1][1]).max(self.stated.1)),
         })
     }
 
@@ -620,7 +684,10 @@ impl Servo for KalmanServo {
         // The frequency's variance: the filter's, or the estimate's own
         // scatter if that is larger.
         let p11 = p[1][1].max(self.y_var);
-        Some(sqrt(p[0][0] + 2.0 * t * p[0][1] + t * t * p11 + q[0][0]))
+        let own = p[0][0] + 2.0 * t * p[0][1] + t * t * p11;
+        // No better than the filtered sample it was of.
+        let stated = self.stated.0 + t * self.stated.1;
+        Some(sqrt(own.max(sq(stated)) + q[0][0]))
     }
 
     fn kind(&self) -> ServoKind {
@@ -704,6 +771,32 @@ mod tests {
         assert!(slewed[7].abs() < 1_000.0, "{slewed:?}");
     }
 
+    /// A filter's output wavers slowly; while it does by no more than its
+    /// errors, the clock does not go after each sample.
+    #[test]
+    fn a_filtered_reference_that_wavers_is_smoothed() {
+        let mut k = KalmanServo::new(KalmanConfig::default(), StampSource::Software, 0.0);
+        let mut theta = 0.0;
+        let (mut last, mut clock, mut reference) = (0.0, 0.0f64, 0.0f64);
+        for i in 0..400i64 {
+            let wavers = |i: i64| 400.0 * (i as f64 * 0.9).sin();
+            k.set_filtered(filtered(50.0 * (i as f64 * 0.9).cos()));
+            let d = k.sample(&Sample {
+                local_ns: i * 1_000_000_000,
+                offset_ns: theta - wavers(i),
+                delay_ns: None,
+                source: StampSource::Software,
+            });
+            theta += d.freq_ppb;
+            if i > 100 {
+                clock = clock.max((theta - last).abs());
+                reference = reference.max((wavers(i + 1) - wavers(i)).abs());
+            }
+            last = theta;
+        }
+        assert!(clock < reference / 5.0, "{clock} {reference}");
+    }
+
     /// A large offset is a step at once, and the frequency stays.
     #[test]
     fn a_filtered_step_is_taken_at_once() {
@@ -746,11 +839,12 @@ mod tests {
         k.set_filtered(filtered(f64::NAN));
         assert_eq!(k.sample(&sample(0)).state, ServoState::Unlocked);
         k.set_filtered(filtered(5_000.0));
-        assert!((k.sample(&sample(1)).freq_ppb - 5_000.0).abs() < 1.0);
-        assert!(k.filtered.is_none());
-        k.set_filtered(filtered(5_000.0));
         k.reset();
-        assert_eq!(k.sample(&sample(2)).state, ServoState::Unlocked);
+        assert_eq!(k.sample(&sample(1)).state, ServoState::Unlocked);
+        k.reset();
+        k.set_filtered(filtered(5_000.0));
+        assert!((k.sample(&sample(2)).freq_ppb - 5_000.0).abs() < 1.0);
+        assert!(k.filtered.is_none());
     }
 
     /// A clock `freq_err_ppb` fast, measured every `dt_s` with white
