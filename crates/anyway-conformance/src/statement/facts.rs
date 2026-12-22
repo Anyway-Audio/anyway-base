@@ -14,6 +14,7 @@ use toml::{Table, Value};
 use crate::registry::{Id, Kind, Status};
 use crate::standard::{Product, Standard};
 
+use super::forms::{self, NotApplicable};
 use super::render::{Mode, closure, in_force};
 
 /// How strongly a statement binds.
@@ -80,14 +81,36 @@ impl Answer {
 /// What an answer rests on: `kind:text` in the facts.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Evidence {
-    /// A test function's name, in the product's repository (checked).
+    /// `test:name`: a `#[test]` in the product's repository that is not
+    /// ignored (checked).
     Test(String),
-    /// A step's name in the product's CI workflows (checked).
+    /// `ci-test:name in step`: an ignored `#[test]` that a CI step runs
+    /// (checked: the step's command names its file and `--ignored`, and
+    /// no filter leaves it out).
+    CiTest {
+        /// The test.
+        test: String,
+        /// The step's name.
+        step: String,
+    },
+    /// `ci:step`: a CI step that is no Rust test, by its name (checked).
     Ci(String),
-    /// A test in Anyway Base, `crate name` (not checked here).
-    Base(String),
-    /// A recorded run on hardware.
-    Hardware(String),
+    /// `base:crate name`: a `#[test]` of a crate of Anyway Base, in the
+    /// release this generator is of (checked).
+    Base {
+        /// The crate.
+        krate: String,
+        /// The test.
+        test: String,
+    },
+    /// `hardware:path#heading what`: a run on hardware, recorded under
+    /// that heading (checked), and what it was.
+    Hardware {
+        /// The record: a document and a heading's anchor.
+        record: String,
+        /// What was run.
+        what: String,
+    },
     /// A document's path, in the product's repository (checked).
     Doc(String),
     /// A source file's path (checked): the code does it, and nothing
@@ -104,9 +127,29 @@ impl Evidence {
         }
         Some(match kind {
             "test" => Evidence::Test(rest),
+            "ci-test" => {
+                let (test, step) = rest.split_once(" in ")?;
+                Evidence::CiTest {
+                    test: test.trim().to_string(),
+                    step: step.trim().to_string(),
+                }
+            }
             "ci" => Evidence::Ci(rest),
-            "base" => Evidence::Base(rest),
-            "hardware" => Evidence::Hardware(rest),
+            "base" => {
+                let (krate, test) = rest.split_once(' ')?;
+                Evidence::Base {
+                    krate: krate.to_string(),
+                    test: test.trim().to_string(),
+                }
+            }
+            "hardware" => {
+                let (record, what) = rest.split_once(' ')?;
+                record.split_once('#')?;
+                Evidence::Hardware {
+                    record: record.to_string(),
+                    what: what.trim().to_string(),
+                }
+            }
             "doc" => Evidence::Doc(rest),
             "code" => Evidence::Code(rest),
             _ => return None,
@@ -159,6 +202,16 @@ impl Statement {
     }
 }
 
+/// A part of the standard that a device may leave out: claimed only when
+/// one statement is answered yes.
+#[derive(Clone, Debug)]
+pub struct Optional {
+    /// The statement that asks for it.
+    pub statement: String,
+    /// What it is, in our own words: `the media profile of Annex A`.
+    pub name: String,
+}
+
 /// A section of the form.
 #[derive(Clone, Debug)]
 pub struct Section {
@@ -203,6 +256,8 @@ pub struct Facts {
     /// Departures the form has no statement for (one from a definition,
     /// say), and why none fits.
     pub untied: Vec<(Id, String)>,
+    /// The parts that may be left out, and are said to be when they are.
+    pub optional: Vec<Optional>,
     /// The sections.
     pub sections: Vec<Section>,
 }
@@ -387,6 +442,15 @@ impl Facts {
             identification.push((i.text("item")?, i.text("answer")?));
             i.finish()?;
         }
+        let mut optional = Vec::new();
+        for row in r.tables("optional")? {
+            let mut o = Reader::new(row, format!("{name}: optional"));
+            optional.push(Optional {
+                statement: o.text("statement")?,
+                name: o.text("name")?,
+            });
+            o.finish()?;
+        }
         let mut untied = Vec::new();
         for row in r.tables("untied")? {
             let mut u = Reader::new(row, format!("{name}: untied"));
@@ -420,6 +484,7 @@ impl Facts {
             scope: r.texts("scope")?,
             identification,
             untied,
+            optional,
             sections,
         };
         r.finish()?;
@@ -458,14 +523,24 @@ impl Facts {
         }
         for section in &self.sections {
             if let Some(id) = &section.applies_if
-                && self.statement(id).is_none()
+                && !self.optional.iter().any(|o| o.statement == *id)
             {
                 out.push(format!(
-                    "{key} {}: applies_if names `{id}`, which is not a statement",
+                    "{key} {}: applies_if names `{id}`, and no [[optional]] part does, so \
+                     leaving it out would not be said",
                     section.clause
                 ));
             }
         }
+        for o in &self.optional {
+            if self.statement(&o.statement).is_none() {
+                out.push(format!(
+                    "{key} optional: `{}` is not a statement",
+                    o.statement
+                ));
+            }
+        }
+        self.against_the_form(&mut out);
         for s in self.statements() {
             let at = format!("{key} {}", s.id);
             if !seen.insert(&s.id) {
@@ -491,6 +566,44 @@ impl Facts {
             }
         }
         out
+    }
+
+    /// The statements the form asks and the facts do not answer; `None`
+    /// when no form is written down for the standard.
+    pub fn unanswered(&self) -> Option<Vec<&'static str>> {
+        let form = forms::form(self.standard)?;
+        Some(
+            form.iter()
+                .map(|(id, ..)| *id)
+                .filter(|id| self.statement(id).is_none())
+                .collect(),
+        )
+    }
+
+    /// Numbers, levels and "not applicable", against the form.
+    fn against_the_form(&self, out: &mut Vec<String>) {
+        let key = self.standard.key();
+        let form = forms::form(self.standard);
+        for s in self.statements() {
+            let na = s.answer == Answer::NotApplicable || s.strict == Answer::NotApplicable;
+            if na && s.note.is_none() {
+                out.push(format!("{key} {}: n/a needs a note saying why", s.id));
+            }
+            let Some(form) = form else { continue };
+            match form.iter().find(|(id, ..)| *id == s.id) {
+                None => out.push(format!("{key} {}: the form has no such statement", s.id)),
+                Some((_, level, _)) if *level != s.level => out.push(format!(
+                    "{key} {}: the form's level is {}, not {}",
+                    s.id,
+                    level.word(),
+                    s.level.word()
+                )),
+                Some((_, _, NotApplicable::No)) if na => {
+                    out.push(format!("{key} {}: the form does not take n/a here", s.id))
+                }
+                Some(_) => {}
+            }
+        }
     }
 
     fn consistent(&self, product: Product, s: &Statement, at: &str, out: &mut Vec<String>) {

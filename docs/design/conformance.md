@@ -817,7 +817,13 @@ Built in the crate behind the feature `statement`, as section 5 plans, with thes
   live registry row against the standard is named by a statement. A yes is refused where a named
   departure is in force, in either mode. A departure the form has no statement for (one
   from a definition) is listed apart, with the reason (`[[untied]]`).
-- **Guard 2** looks names up by text: test functions, CI step names, files. It does not run
+- **The form.** `statement::forms` holds the numbers, levels and "not applicable" of a
+  standard's own form (AES67-2023 Annex G: 163 statements), and "conforms to" needs every one
+  answered. Added after the review of Base pull request 9: a facts file with one n/a and one
+  invented record got the word for 26 pairs of a product and a standard. A standard with no form
+  there never gets it.
+- **Guard 2** looks names up by text: a `#[test]` that is not ignored, an ignored one with the CI
+  step that runs it, a test in Base, a heading in a record, a file. It does not run
   `cargo test -- --list`, so a test compiled out on every platform still counts.
 - **Guards 3 and 4** (every switch exists; `DEPARTURES_HANDLED`) are not built.
 - **Guard 5** is `--check`, or `statement::Job::check` from a product's own test.

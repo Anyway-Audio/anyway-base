@@ -46,13 +46,21 @@ cargo run --features statement -- statement \
   answer as delivered and under strict, its evidence and the departures
   it touches. `tests/statement/facts` is an example.
 - The wording is the generator's. "Implements ..., with these departures"
-  unless no departure, residual or shortfall is in force and every
-  requirement is answered yes on evidence; only then "conforms to". A
-  standard with no facts gets no claim.
+  unless no departure, residual or shortfall is in force, every
+  statement of the standard's own form is answered, and every
+  requirement is answered yes on evidence; only then "conforms to". The
+  forms are in `statement::forms`, numbers only: AES67-2023's today. A
+  standard with no form there never gets the word, and one with no facts
+  gets no claim. A part that may be left out (`[[optional]]`) is said to
+  be when it is.
 - It refuses facts that contradict the registry: a yes where a departure
-  is in force, a departure no statement names, a retired one, a test, CI
-  step or file named as evidence that is not there. A test counts as
-  evidence by its name; that it tests the statement is for review.
+  is in force, a departure no statement names, a retired one, an n/a with
+  no reason or where the form takes none, a level that is not the form's.
+- Evidence has to be there to look at: `test:` is a `#[test]` that is not
+  ignored; `ci-test:NAME in STEP` an ignored one that the step runs;
+  `base:CRATE NAME` a test of a crate of this repository; `hardware:` the
+  heading of a record in the product's documents. That a test shows what
+  the statement says is for review.
 - `--check` fails when a committed statement is not what the facts and
   the registry give now. A product's own test can do the same with
   `statement::Job::check`.

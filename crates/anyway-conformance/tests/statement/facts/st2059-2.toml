@@ -7,6 +7,10 @@ scope = ["**Left out:** everything, since this is an example."]
 item = "Supplier"
 answer = "Example | with a bar"
 
+[[optional]]
+statement = "6.12-1"
+name = "the extra part"
+
 [[section]]
 clause = "6"
 title = "The profile"

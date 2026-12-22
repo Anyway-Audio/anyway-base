@@ -95,8 +95,9 @@ pub(super) fn in_force(
 /// What may be said, in one mode.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Claim {
-    /// "conforms to": nothing departs, and every requirement was answered
-    /// yes on evidence.
+    /// "conforms to": nothing departs, every statement of the standard's
+    /// form is answered, and every requirement was answered yes on
+    /// evidence.
     Conforms,
     /// "implements ..., with": this many departures in force and this
     /// many requirements open.
@@ -105,6 +106,9 @@ pub enum Claim {
         departures: usize,
         /// Requirements that are open or rest on code alone.
         open: usize,
+        /// Statements of the form that nobody has answered; `None` when
+        /// no form is written down for the standard.
+        unanswered: Option<usize>,
     },
     /// Nothing may be claimed: the mode cannot be had.
     Unavailable,
@@ -117,10 +121,15 @@ impl Claim {
             return Claim::Unavailable;
         };
         let (departures, open) = (on.len(), open(facts, mode).len());
-        if departures == 0 && open == 0 && facts.statements().next().is_some() {
+        let unanswered = facts.unanswered().map(|ids| ids.len());
+        if departures == 0 && open == 0 && unanswered == Some(0) {
             Claim::Conforms
         } else {
-            Claim::Implements { departures, open }
+            Claim::Implements {
+                departures,
+                open,
+                unanswered,
+            }
         }
     }
 
@@ -130,16 +139,27 @@ impl Claim {
         let what = standard.document();
         match self {
             Claim::Conforms => format!("{who} conforms to {what}."),
-            Claim::Implements { departures, open } => {
-                let open_ones = count(open, "open requirement");
-                let with = match (departures, open) {
-                    (0, _) => format!("with {open_ones}, listed below"),
-                    (n, 0) => format!("with these departures: the {n} in force below"),
-                    (n, _) => {
-                        format!("with these departures: the {n} in force below, and {open_ones}")
-                    }
-                };
-                format!("{who} implements {what}, {with}.")
+            Claim::Implements {
+                departures,
+                open,
+                unanswered,
+            } => {
+                let mut with = Vec::new();
+                if departures > 0 {
+                    with.push(format!("these departures: the {departures} in force below"));
+                }
+                if open > 0 {
+                    with.push(count(open, "open requirement"));
+                }
+                match unanswered {
+                    Some(0) => {}
+                    Some(n) => with.push(format!(
+                        "{} of the standard's form not answered",
+                        count(n, "statement")
+                    )),
+                    None => with.push("no list here of all the standard asks".to_string()),
+                }
+                format!("{who} implements {what}, with {}.", with.join(", and "))
             }
             Claim::Unavailable => format!("{who} makes no claim for {what}."),
         }
@@ -148,7 +168,9 @@ impl Claim {
     fn short(self) -> String {
         match self {
             Claim::Conforms => "conforms".to_string(),
-            Claim::Implements { departures, open } => format!(
+            Claim::Implements {
+                departures, open, ..
+            } => format!(
                 "implements, with {} and {}",
                 count(departures, "departure"),
                 count(open, "open requirement")
@@ -323,9 +345,10 @@ fn evidence(s: &Statement) -> String {
         .iter()
         .map(|e| match e {
             Evidence::Test(t) => format!("test `{t}`"),
+            Evidence::CiTest { test, step } => format!("test `{test}` (CI step \"{step}\")"),
             Evidence::Ci(t) => format!("CI step \"{t}\""),
-            Evidence::Base(t) => format!("Anyway Base test `{t}`"),
-            Evidence::Hardware(t) => format!("hardware: {t}"),
+            Evidence::Base { krate, test } => format!("test `{test}` (Anyway Base, `{krate}`)"),
+            Evidence::Hardware { record, what } => format!("hardware: {what} (`{record}`)"),
             Evidence::Doc(t) => format!("`{t}`"),
             Evidence::Code(t) => format!("code `{t}`"),
         })
@@ -453,6 +476,28 @@ pub fn render(product: &ProductFacts, facts: &Facts) -> String {
         }
     }
     let strict = strict.is_ok();
+    for o in &facts.optional {
+        let claimed = |mode| {
+            facts
+                .statement(&o.statement)
+                .is_some_and(|s| s.answer_in(mode) == super::Answer::Yes)
+        };
+        let words = match (claimed(Mode::Delivered), claimed(Mode::Strict) && strict) {
+            (true, true) => continue,
+            (true, false) if !strict => continue,
+            (false, false) => "Not claimed",
+            (false, true) => "Claimed only under strict",
+            (true, false) => "Not claimed under strict",
+        };
+        let _ = writeln!(
+            out,
+            "- **{words}:** {}. Statement {} is not answered yes.",
+            o.name, o.statement
+        );
+    }
+    if let Some(missing) = facts.unanswered().filter(|m| !m.is_empty()) {
+        let _ = writeln!(out, "- **Not answered here:** {}.", missing.join(", "));
+    }
     let _ = writeln!(out, "- **Checked for:** {}", product.version);
     for line in &facts.scope {
         let _ = writeln!(out, "- {}", line.trim());

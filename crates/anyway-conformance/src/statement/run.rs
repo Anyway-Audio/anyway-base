@@ -4,7 +4,7 @@
 //! Reading the facts, writing the statements, and the check CI runs.
 
 use std::borrow::ToOwned;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::format;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -12,26 +12,27 @@ use std::string::String;
 use std::vec::Vec;
 
 use super::facts::{Evidence, Facts, ProductFacts};
+use super::names::{self, Test};
 use super::render::{MARK, render, render_index};
 
-/// The product repository the evidence is looked up in: the names of its
-/// Rust functions and of its workflows' steps.
+/// The repository the evidence is looked up in: its tests, the steps of
+/// its workflows, and its files.
 #[derive(Debug)]
 pub struct Sources {
     root: PathBuf,
-    functions: BTreeSet<String>,
-    steps: BTreeSet<String>,
+    tests: BTreeMap<String, Vec<Test>>,
+    steps: BTreeMap<String, String>,
 }
 
 impl Sources {
     /// Reads every `.rs` file and every workflow under `root`, but for
-    /// `target` and hidden directories (`.github` apart). By text: a
-    /// function in a comment counts, and one a macro makes does not.
+    /// `target` and hidden directories (`.github` apart). By text: see
+    /// the module `names`.
     pub fn read(root: &Path) -> Result<Sources, String> {
         let mut out = Sources {
             root: root.to_owned(),
-            functions: BTreeSet::new(),
-            steps: BTreeSet::new(),
+            tests: BTreeMap::new(),
+            steps: BTreeMap::new(),
         };
         let mut dirs = Vec::from([root.to_owned()]);
         while let Some(dir) = dirs.pop() {
@@ -50,51 +51,113 @@ impl Sources {
                         dirs.push(path);
                     }
                 } else if kind.is_file() && name.ends_with(".rs") {
-                    out.functions_in(&text(&path)?);
+                    names::tests_in(&text(&path)?, name.trim_end_matches(".rs"), &mut out.tests);
                 } else if kind.is_file() && (name.ends_with(".yml") || name.ends_with(".yaml")) {
-                    out.steps_in(&text(&path)?);
+                    names::steps_in(&text(&path)?, &mut out.steps);
                 }
             }
         }
         Ok(out)
     }
 
-    fn functions_in(&mut self, text: &str) {
-        for line in text.lines() {
-            let Some(at) = line.find("fn ") else { continue };
-            let name: String = line[at + 3..]
-                .chars()
-                .take_while(|c| c.is_alphanumeric() || *c == '_')
-                .collect();
-            if !name.is_empty() {
-                self.functions.insert(name);
-            }
-        }
+    /// The test's last part is the function: `rates::name` reads well.
+    fn tests(&self, name: &str) -> &[Test] {
+        let name = name.rsplit("::").next().unwrap_or(name);
+        self.tests.get(name).map_or(&[], Vec::as_slice)
     }
 
-    fn steps_in(&mut self, text: &str) {
-        for line in text.lines() {
-            if let Some(name) = line.trim().trim_start_matches("- ").strip_prefix("name:") {
-                self.steps
-                    .insert(name.trim().trim_matches(['"', '\'']).to_owned());
+    /// A step's commands, and those of the repository's own scripts it
+    /// runs.
+    fn commands(&self, step: &str) -> Option<String> {
+        let mut body = self.steps.get(step)?.clone();
+        let scripts: Vec<String> = body
+            .split_whitespace()
+            .filter(|w| w.ends_with(".sh"))
+            .map(ToOwned::to_owned)
+            .collect();
+        for script in scripts {
+            if let Ok(more) = text(&self.root.join(script)) {
+                body.push_str(&more.replace("\\\n", " "));
             }
         }
+        Some(body)
     }
 
-    fn missing(&self, e: &Evidence) -> Option<String> {
+    /// Why a piece of evidence is not there to look at, if it is not.
+    pub fn missing(&self, e: &Evidence) -> Option<String> {
         match e {
-            // The last part is the function: `rates::name` reads well.
-            Evidence::Test(t) if !self.functions.contains(t.rsplit("::").next().unwrap_or(t)) => {
-                Some(format!("no function `{t}`"))
+            Evidence::Test(t) => {
+                let found = self.tests(t);
+                if found.is_empty() {
+                    Some(format!("no #[test] `{t}`"))
+                } else if found.iter().all(|t| t.ignored) {
+                    Some(format!(
+                        "the test `{t}` is ignored: name the CI step that runs it \
+                         (`ci-test:{t} in <step>`)"
+                    ))
+                } else {
+                    None
+                }
             }
-            Evidence::Ci(t) if !self.steps.contains(t) => Some(format!("no CI step named \"{t}\"")),
-            Evidence::Doc(t) | Evidence::Code(t)
-                if !self.root.join(t.split('#').next().unwrap_or(t)).is_file() =>
-            {
-                Some(format!("no file `{t}`"))
+            Evidence::CiTest { test, step } => {
+                let found = self.tests(test);
+                let Some(commands) = self.commands(step) else {
+                    return Some(format!("no CI step named \"{step}\""));
+                };
+                let name = test.rsplit("::").next().unwrap_or(test);
+                if found.is_empty() {
+                    Some(format!("no #[test] `{test}`"))
+                } else if !found.iter().any(|t| names::runs(&commands, &t.file, name)) {
+                    Some(format!(
+                        "the CI step \"{step}\" does not run the test `{test}` with --ignored"
+                    ))
+                } else {
+                    None
+                }
             }
-            _ => None,
+            Evidence::Ci(t) => {
+                (!self.steps.contains_key(t)).then(|| format!("no CI step named \"{t}\""))
+            }
+            Evidence::Base { krate, test } => base_missing(krate, test),
+            Evidence::Hardware { record, .. } => {
+                let (file, heading) = record.split_once('#').unwrap_or((record, ""));
+                match text(&self.root.join(file)) {
+                    Err(_) => Some(format!("no record `{file}`")),
+                    Ok(doc) if !names::anchors(&doc).iter().any(|a| a == heading) => {
+                        Some(format!("`{file}` has no heading `#{heading}`"))
+                    }
+                    Ok(_) => None,
+                }
+            }
+            Evidence::Doc(t) | Evidence::Code(t) => {
+                let file = t.split('#').next().unwrap_or(t);
+                (!self.root.join(file).is_file()).then(|| format!("no file `{t}`"))
+            }
         }
+    }
+}
+
+/// Why a test of a crate of Anyway Base cannot be found. Its sources are
+/// beside this crate's: in the same checkout, or, from a registry, in a
+/// directory of the same version, as every crate of Base has one version.
+fn base_missing(krate: &str, test: &str) -> Option<String> {
+    let beside = Path::new(env!("CARGO_MANIFEST_DIR")).parent();
+    let versioned = format!("{krate}-{}", env!("CARGO_PKG_VERSION"));
+    let plain = !krate.is_empty() && krate.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
+    let found = beside
+        .filter(|_| plain)
+        .and_then(|dir| {
+            [dir.join(krate), dir.join(&versioned)]
+                .into_iter()
+                .find(|d| d.join("Cargo.toml").is_file())
+        })
+        .map(|dir| Sources::read(&dir));
+    match found {
+        None => Some(format!("no crate `{krate}` of Anyway Base beside this one")),
+        Some(Err(why)) => Some(why),
+        Some(Ok(sources)) => sources
+            .missing(&Evidence::Test(test.to_owned()))
+            .map(|why| format!("in `{krate}`: {why}")),
     }
 }
 

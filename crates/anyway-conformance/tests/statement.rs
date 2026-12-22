@@ -8,8 +8,9 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use anyway_conformance::statement::{Claim, Facts, Job, Mode, registry_only};
-use anyway_conformance::{DEPARTURES, Kind, Product, Standard};
+use anyway_conformance::statement::forms::{NotApplicable, form};
+use anyway_conformance::statement::{Claim, Facts, Job, Level, Mode, registry_only};
+use anyway_conformance::{DEPARTURES, Product, Standard};
 
 fn here(path: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join(path)
@@ -34,10 +35,29 @@ impl Scratch {
             )
             .unwrap();
         }
-        fs::write(dir.join("src/lib.rs"), "fn the_example_test() {}\n").unwrap();
+        fs::write(
+            dir.join("src/lib.rs"),
+            "#[test]\nfn the_example_test() {}\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.join("src/wire.rs"),
+            "#[test]\n#[ignore = \"slow, \\\n  very\"]\nfn slow_one() {}\n// #[test]\nfn helper() {}\n",
+        )
+        .unwrap();
+        fs::write(dir.join("runs.md"), "# Runs\n\n## The bench, 2026\n").unwrap();
         fs::write(
             dir.join(".github/workflows/ci.yml"),
-            "      - name: The step\n",
+            "      - name: The step\n        run: |\n          cargo test --test wire -- --ignored\n\
+             \x20     - name: Another file\n        run: cargo test --test other -- --ignored\n\
+             \x20     - name: Not ignored\n        run: cargo test --test wire -- --nocapture\n\
+             \x20     - name: Filtered\n        run: cargo test --test wire -- --ignored fast\n\
+             \x20     - name: By script\n        run: runs.sh\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.join("runs.sh"),
+            "cargo test --test wire \\\n  -- --ignored slow\n",
         )
         .unwrap();
         Scratch(dir)
@@ -140,16 +160,41 @@ fn evidence_that_is_gone_fails_the_check() {
     s.edit("src/lib.rs", "the_example_test", "renamed");
     let why = s.job().check().unwrap_err();
     assert!(
-        why.contains("6.12-1: no function `the_example_test`"),
+        why.contains("6.12-1: no #[test] `the_example_test`"),
         "{why}"
     );
     s.edit("src/lib.rs", "renamed", "the_example_test");
     for (evidence, fails) in [
+        // A test: one that runs, not a name, a comment or an ignored one.
+        ("test:lib::the_example_test", false),
+        ("test:helper", true),
+        ("test:slow_one", true),
+        // An ignored test: by the step that runs it.
+        ("ci-test:slow_one in The step", false),
+        ("ci-test:slow_one in By script", false),
+        ("ci-test:slow_one in Another file", true),
+        ("ci-test:slow_one in Not ignored", true),
+        ("ci-test:slow_one in Filtered", true),
+        ("ci-test:slow_one in No step", true),
+        ("ci-test:none in The step", true),
         ("ci:The step", false),
-        ("ci:Another step", true),
+        ("ci:No step", true),
+        // A record: the document and the heading are there.
+        ("hardware:runs.md#the-bench-2026 one hour", false),
+        ("hardware:runs.md#another one hour", true),
+        ("hardware:none.md#the-bench-2026 one hour", true),
+        ("hardware:trust me", true),
+        // Anyway Base's own tests, beside this crate.
+        (
+            "base:anyway-stream-proto skips_csrc_extension_and_padding",
+            false,
+        ),
+        ("base:anyway-stream-proto no_such_test", true),
+        ("base:no-such-crate skips_csrc_extension_and_padding", true),
+        ("base:../anyway-dns x", true),
+        ("base:trust me", true),
         ("doc:src/lib.rs", false),
         ("doc:src/none.rs", true),
-        ("hardware:one hour on the bench", false),
     ] {
         let s = Scratch::new("kinds");
         s.edit("facts/st2059-2.toml", "test:the_example_test", evidence);
@@ -196,58 +241,165 @@ fn no_setting_nothing_for_strict() {
     assert!(files["README.md"].contains("open requirements | no claim |"));
 }
 
-/// "Conforms" needs no departure, residual or shortfall, and every
-/// requirement answered yes on evidence. Control has no row against ST
-/// 2022-7, so only the answers decide there.
+/// Facts that answer every statement of AES67's form with a yes on a
+/// test, but for `change`, which may alter a statement or leave it out.
+fn whole_form(change: impl Fn(&str, Level) -> Option<String>) -> String {
+    form(Standard::Aes67)
+        .unwrap()
+        .iter()
+        .filter_map(|(id, level, _)| {
+            let answer = change(id, *level)?;
+            Some(format!(
+                "[[section.statement]]\nid = \"{id}\"\nlevel = \"{}\"\nfeature = \"f\"\n{answer}\n",
+                level.word()
+            ))
+        })
+        .collect()
+}
+
+fn yes(_: &str, level: Level) -> Option<String> {
+    Some(match level {
+        Level::Information => "value = \"v\"".into(),
+        _ => "answer = \"yes\"\nevidence = [\"test:t\"]".into(),
+    })
+}
+
+/// "Conforms" needs no departure, residual or shortfall, every statement
+/// of the standard's form, and every requirement answered yes on
+/// evidence. Control has no row against AES67, so only the answers decide
+/// there.
 #[test]
 fn conforms_only_when_nothing_is_left() {
-    let claim = |standard, product, body: &str, mode| {
-        Claim::of(&of(standard, product, &statement(body)).0, product, mode)
+    let claim = |body: &str| {
+        let (facts, problems) = aes67(Product::Control, body);
+        (
+            Claim::of(&facts, Product::Control, Mode::Delivered),
+            problems,
+        )
     };
-    let yes = "answer = \"yes\"\nevidence = [\"test:t\"]";
-    let control = |body| claim("st2022-7", Product::Control, body, Mode::Delivered);
-    assert_eq!(control(yes), Claim::Conforms);
-    for open in [
-        "answer = \"yes\"\nevidence = [\"code:c\"]",
-        "answer = \"yes\"",
-        "answer = \"no\"",
-        "answer = \"partial\"",
-        "answer = \"unverified\"",
-    ] {
-        assert_eq!(
-            control(open),
-            Claim::Implements {
-                departures: 0,
-                open: 1
-            },
-            "{open}"
+    let (whole, problems) = claim(&whole_form(yes));
+    assert_eq!((whole, problems), (Claim::Conforms, vec![]));
+    // Each statement of the form left out, by itself.
+    for (left_out, ..) in form(Standard::Aes67).unwrap() {
+        let (claim, _) = claim(&whole_form(
+            |id, l| if id == *left_out { None } else { yes(id, l) },
+        ));
+        assert!(
+            matches!(
+                claim,
+                Claim::Implements {
+                    unanswered: Some(1),
+                    ..
+                }
+            ),
+            "{left_out}: {claim:?}"
         );
     }
-    // Every product and standard with a row in force, against the
-    // registry read directly: a default departure or a shortfall is
-    // enough to lose the word, in either mode for a residual one.
+    // Each requirement open, or on code alone, by itself.
+    for (id_, level, _) in form(Standard::Aes67).unwrap() {
+        if *level != Level::Shall {
+            continue;
+        }
+        for open in [
+            "answer = \"yes\"\nevidence = [\"code:c\"]",
+            "answer = \"no\"\nnote = \"n\"",
+            "answer = \"partial\"\nnote = \"n\"",
+            "answer = \"unverified\"\nnote = \"n\"",
+        ] {
+            let (claim, _) = claim(&whole_form(|id, l| {
+                if id == *id_ {
+                    Some(open.into())
+                } else {
+                    yes(id, l)
+                }
+            }));
+            assert!(
+                matches!(claim, Claim::Implements { open: 1, .. }),
+                "{id_} {open}: {claim:?}"
+            );
+        }
+    }
+}
+
+/// The review of #9: one n/a and one invented record got "conforms" for
+/// 26 of the pairs of a product and a standard. Whatever a facts file
+/// says, no standard without its form written down gets the word, and a
+/// product with a row in force does not either.
+#[test]
+fn a_few_lines_of_facts_never_conform() {
+    let body = "[[section.statement]]\nid = \"4.3-1\"\nlevel = \"may\"\nfeature = \"f\"\n\
+                answer = \"n/a\"\nnote = \"n\"\n\
+                [[section.statement]]\nid = \"4.0-1\"\nlevel = \"shall\"\nfeature = \"f\"\n\
+                answer = \"yes\"\nevidence = [\"hardware:trust#me it works\"]\n";
     for p in Product::ALL {
         for s in Standard::ALL {
-            let has = |kinds: &[Kind], residual: bool| {
-                DEPARTURES.iter().any(|d| {
-                    d.is_live(p)
-                        && kinds.contains(&d.kind)
-                        && d.standards().any(|c| c == s)
-                        && (!residual || d.switch.is_none() || d.kind == Kind::G)
-                })
-            };
-            let at = |mode| claim(s.key(), p, yes, mode);
-            if has(&[Kind::D, Kind::G], false) {
-                assert_ne!(at(Mode::Delivered), Claim::Conforms, "{p} {s}");
-            }
-            if has(&[Kind::D, Kind::G], true) {
-                assert_ne!(at(Mode::Strict), Claim::Conforms, "{p} {s} strict");
-            }
-            if has(&[Kind::E], false) {
-                assert_ne!(at(Mode::Delivered), Claim::Conforms, "{p} {s} older");
+            for body in [body, &whole_form(yes)] {
+                let (facts, _) = of(s.key(), p, body);
+                for mode in [Mode::Delivered, Mode::Strict] {
+                    let conforms = Claim::of(&facts, p, mode) == Claim::Conforms;
+                    // The whole form for AES67, by the two products that
+                    // have no row against it or PTP.
+                    let may = s == Standard::Aes67 && p == Product::Control && body.len() > 1_000;
+                    assert_eq!(conforms, may, "{p} {s} {mode:?}");
+                }
             }
         }
     }
+    let s = Scratch::new("trust-me");
+    fs::write(
+        s.0.join("facts/aes67.toml"),
+        format!(
+            "standard = \"aes67\"\nform = \"x\"\n[[section]]\nclause = \"1\"\ntitle = \"t\"\n{body}"
+        ),
+    )
+    .unwrap();
+    assert!(s.job().files().unwrap_err().contains("no record `trust`"));
+}
+
+/// Numbers, levels and n/a are the form's, not the facts'.
+#[test]
+fn facts_that_differ_from_the_form_are_refused() {
+    let asked = form(Standard::Aes67).unwrap();
+    let mut ids: Vec<_> = asked.iter().map(|(id, ..)| id).collect();
+    ids.sort();
+    ids.dedup();
+    assert_eq!(ids.len(), asked.len(), "a number twice");
+    let problem = |id: &str, level: &str, answer: &str| {
+        let body = format!(
+            "[[section.statement]]\nid = \"{id}\"\nlevel = \"{level}\"\nfeature = \"f\"\n{answer}\n"
+        );
+        aes67(Product::Control, &body).1.join("\n")
+    };
+    let na = "answer = \"n/a\"\nnote = \"n\"";
+    assert!(problem("4.0-9", "shall", na).contains("the form has no such statement"));
+    assert!(problem("4.0-2", "should", na).contains("the form's level is shall"));
+    assert!(problem("4.0-1", "shall", na).contains("does not take n/a"));
+    assert!(problem("4.0-2", "shall", "answer = \"n/a\"").contains("n/a needs a note"));
+    assert_eq!(problem("4.0-2", "shall", na), "");
+    assert_eq!(problem("10.1.1-1", "shall", na), "", "excused");
+    assert!(
+        asked
+            .iter()
+            .any(|(id, _, na)| *id == "4.0-1" && *na == NotApplicable::No)
+    );
+}
+
+/// A part left out is said in the claim, or the facts are refused.
+#[test]
+fn an_optional_part_not_claimed_is_said() {
+    let s = Scratch::new("optional");
+    let body = &s.job().files().unwrap()["st2059-2.md"];
+    assert!(
+        body.contains("- **Claimed only under strict:** the extra part. Statement 6.12-1 is"),
+        "{body}"
+    );
+    s.edit(
+        "facts/st2059-2.toml",
+        "[[optional]]\nstatement = \"6.12-1\"\nname = \"the extra part\"\n",
+        "",
+    );
+    let why = s.job().files().unwrap_err();
+    assert!(why.contains("leaving it out would not be said"), "{why}");
 }
 
 #[test]
@@ -293,7 +445,7 @@ fn facts_that_contradict_the_registry_are_refused() {
     assert!(untied("aes67.rtcp", "").contains(missing));
     assert!(!untied("aes67.gmid-eui64", "").contains(missing));
     assert!(untied("aes67.rtcp", &rest).contains("a statement names aes67.rtcp too"));
-    let twice = statement("answer = \"n/a\"").repeat(2);
+    let twice = statement("answer = \"n/a\"\nnote = \"n\"").repeat(2);
     assert!(
         aes67(Product::Stream, &twice)
             .1
