@@ -395,7 +395,11 @@ jobs:
   # Route's sound code builds against.
   downstream:
     name: Products build against this tree (${{ matrix.product }})
-    if: github.event_name != 'pull_request'
+    # Off until the repository variable DOWNSTREAM_CHECK is "on": it can
+    # only pass for a product whose main takes these crates from crates.io
+    # by an ordinary requirement (not by path, not with `=`), which each
+    # does once its switch to Anyway Base has merged.
+    if: github.event_name != 'pull_request' && vars.DOWNSTREAM_CHECK == 'on'
     runs-on: ubuntu-latest
     # Pinned by digest (the tag is for people; the digest is what is pulled).
     container: fedora:45@sha256:a7d72ba2745b100a3351087472e5ee7b2450af7cf331e7673007e3817612839c
