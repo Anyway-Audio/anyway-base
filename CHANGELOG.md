@@ -12,10 +12,6 @@ repository and are in
 
 ## Unreleased
 
-## 0.1.0-beta.8
-
-The first release from this repository.
-
 - New crate `anyway-clock-discipline` (settling): the system-clock
   discipline of Anyway Stream's `anyway phc sys` and of Anyway Clock's
   NTP daemon. Written in Anyway Stream's pull request 156 and brought
@@ -31,6 +27,11 @@ The first release from this repository.
   `#[non_exhaustive]`; no type of `libc` is in the API.
 - `anyway-ptp-servo`: `sim` gains what the NTP poll tests need (from
   the same pull request); additions only.
+
+## 0.1.0-beta.8
+
+The first release from this repository.
+
 - The three crates are released from this repository
   (https://github.com/Anyway-Audio/anyway-base), with one version for all
   of them. Their names, their APIs and their features are as they were.
