@@ -5,6 +5,7 @@
 
 #![no_main]
 
+use anyway_http::guard::{admit, Policy};
 use anyway_http::head::{encode, parse_head, Response, MAX_BODY_BYTES};
 use libfuzzer_sys::fuzz_target;
 
@@ -41,4 +42,12 @@ fuzz_target!(|data: &[u8]| {
     let text = core::str::from_utf8(&bytes).expect("an answer is text");
     assert_eq!(text.matches("\r\n\r\n").count(), 1);
     assert!(text.ends_with("\r\n\r\n"));
+    // What the guard lets in under the default policy (no page listed):
+    // nothing from a page that could change state or open a WebSocket.
+    if let Ok(request) = admit(request, &Policy::default(), None) {
+        let writes = !matches!(request.method.as_str(), "GET" | "HEAD" | "OPTIONS");
+        if request.origin.is_some() {
+            assert!(!writes && request.websocket_key.is_none());
+        }
+    }
 });

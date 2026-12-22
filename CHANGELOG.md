@@ -111,6 +111,25 @@ repository and are in
     took 48).
   - `head::refusal` answers in plain text; the JSON error body of an
     NMOS API is its caller's.
+- `anyway-http`, after its security review, before any program uses
+  it. The ordinary way in for an API is `api::serve`, which makes every
+  check (peer filter, seats with a total, reader, guard) before a
+  `Service` is asked; the bare reader is `io::read_unchecked` and returns
+  an `UncheckedRequest`, which only `guard::admit` turns into a
+  `Request`. The guard refuses a WebSocket upgrade whose `Origin` the
+  policy does not let read, and `Cors::NoPages` refuses every request
+  that has an `Origin`. `host_allowed` takes a `HostRule`: a listener on
+  loopback or for named peers (`Reach::Narrow`) no longer serves
+  `.local` names or private literals, and a `Host` that is the address
+  the connection came to is always served. The page listener: a body is
+  written in 64 KiB pieces, each at 16 KiB/s at least; with every place
+  being answered, the address that holds the most gives one up to a
+  newcomer; a `Place` is taken back after 10 s and an address has 2 in
+  the program's hands; of equal silent addresses the oldest connection
+  goes; HTTP/1.0 without a `Host` is 400, and two `Origin` fields are
+  400. Every accepted stream is written at most 64 KiB at a time
+  (`io::Pieces`). A control character above 0x7f in a request target is
+  refused (found by the fuzzer).
 
 ### `anyway-clock-discipline` (new)
 

@@ -24,46 +24,124 @@
 
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
-use core::net::{Ipv4Addr, Ipv6Addr};
+use core::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
-/// Whether an authority (`host` or `host:port`, as in `Host`) names this
-/// network or a listed host (see the module for the forms). `listed`:
-/// hosts in lower case, as written in a `Host` without the port (an IPv6
-/// literal in its brackets).
-pub fn host_allowed(text: &str, listed: &[String]) -> bool {
+/// Who a listener is for, which decides the hosts it takes unlisted.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Reach {
+    /// A listener open to the local network: private, link-local and
+    /// loopback address literals, `.local` names and `localhost`.
+    #[default]
+    Lan,
+    /// A listener for this computer only, or for peers it names (a
+    /// loopback bind, a peer filter without the local subnets): loopback
+    /// literals and `localhost` only. A `.local` name is not taken: a
+    /// hostile multicast DNS responder on the link can make any `.local`
+    /// name resolve to 127.0.0.1 in the owner's browser, and so reach a
+    /// listener that no peer on the link can reach itself.
+    Narrow,
+}
+
+/// The `Host` rule of one request.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct HostRule<'a> {
+    /// Who the listener is for.
+    pub reach: Reach,
+    /// Hosts served beside the rule's own, in lower case, as written in a
+    /// `Host` without the port (an IPv6 literal in its brackets): the
+    /// computer's own names, and any other the program lists.
+    pub listed: &'a [String],
+    /// The local address of the connection the request came on, when
+    /// known. A `Host` that is this address, written as a literal, is
+    /// always served: the client reached the listener at that address,
+    /// and a DNS rebinding attack needs a name. So an address outside the
+    /// private ranges (a routable one, 100.64/10 of carrier NAT and mesh
+    /// VPNs) needs no entry in `listed`.
+    pub local: Option<IpAddr>,
+}
+
+impl<'a> HostRule<'a> {
+    /// The rule of a listener open to the local network.
+    pub fn lan(listed: &'a [String]) -> HostRule<'a> {
+        HostRule {
+            reach: Reach::Lan,
+            listed,
+            local: None,
+        }
+    }
+
+    /// The rule of a listener for this computer or for named peers only.
+    pub fn narrow(listed: &'a [String]) -> HostRule<'a> {
+        HostRule {
+            reach: Reach::Narrow,
+            listed,
+            local: None,
+        }
+    }
+
+    /// The same rule for a connection whose local address is `local`.
+    pub fn at(mut self, local: IpAddr) -> HostRule<'a> {
+        self.local = Some(local);
+        self
+    }
+}
+
+/// Whether an authority (`host` or `host:port`, as in `Host`) is one the
+/// listener serves (see the module for the forms, and [`HostRule`]).
+pub fn host_allowed(text: &str, by: &HostRule<'_>) -> bool {
     let Some(a) = authority(text) else {
         return false;
     };
+    // The address the client connected to, as a literal.
+    let HostRule {
+        reach,
+        listed,
+        local: connected_to,
+    } = *by;
+    let own = match (&a.host, connected_to) {
+        (Key::V4(ip), Some(IpAddr::V4(local))) => *ip == local,
+        (Key::V4(ip), Some(IpAddr::V6(local))) => local.to_ipv4_mapped() == Some(*ip),
+        (Key::V6(ip), Some(IpAddr::V6(local))) => *ip == local,
+        _ => false,
+    };
+    let lan = reach == Reach::Lan;
     let local = match &a.host {
         Key::V4(ip) => {
             let [a, b, ..] = ip.octets();
-            a == 10
-                || (a == 172 && (16..32).contains(&b))
-                || (a == 192 && b == 168)
-                || (a == 169 && b == 254)
-                || a == 127
+            a == 127
+                || (lan
+                    && (a == 10
+                        || (a == 172 && (16..32).contains(&b))
+                        || (a == 192 && b == 168)
+                        || (a == 169 && b == 254)))
         }
         Key::V6(ip) => {
             let first = ip.segments()[0];
-            *ip == Ipv6Addr::LOCALHOST || (first & 0xfe00) == 0xfc00 || (first & 0xffc0) == 0xfe80
+            *ip == Ipv6Addr::LOCALHOST
+                || (lan && ((first & 0xfe00) == 0xfc00 || (first & 0xffc0) == 0xfe80))
         }
-        // A `.local` name is served without being listed. Of the two
-        // rules this one was made from, the stricter answer was kept
-        // wherever they differed, except here (the API listener refused
-        // such a name unless listed; decided 2026-12-22). The reason: a
-        // `.local` name is answered by multicast DNS on the link only
-        // (RFC 6762 section 3), so a page of another site cannot make
-        // one resolve to a device; whoever can is already on the link
-        // and needs no browser. And a device's own page is reached by
-        // its `.local` name, which the device may not know to list.
+        // A `.local` name is served without being listed, by a listener
+        // open to the local network. Of the two rules this one was made
+        // from, the stricter answer was kept wherever they differed,
+        // except here (the API listener refused such a name unless
+        // listed; decided 2026-12-22). The reason: a `.local` name is
+        // answered by multicast DNS on the link only (RFC 6762 section
+        // 3), so a page of another site cannot make one resolve to a
+        // device; whoever can is already on the link and can reach the
+        // listener with no browser. And a device's own page is reached
+        // by its `.local` name, which the device may not know to list.
+        // That reason does not hold for a narrow listener, which a host
+        // on the link cannot reach but the owner's browser can: see
+        // [`Reach::Narrow`].
         Key::Name(name) => {
             name == "localhost"
-                || name
-                    .strip_suffix(".local")
-                    .is_some_and(|rest| !rest.is_empty())
+                || (lan
+                    && name
+                        .strip_suffix(".local")
+                        .is_some_and(|rest| !rest.is_empty()))
         }
     };
-    local || listed.contains(&a.text)
+    own || local || listed.contains(&a.text)
 }
 
 /// A host, as read strictly.
@@ -321,11 +399,96 @@ mod tests {
                 |a| matches!(&a.host, Key::Name(n) if n == "local" || n.ends_with(".local")),
             );
             let kept = if local { true } else { page && api };
-            assert_eq!(host_allowed(host, &listed), kept, "{host:?}");
+            assert_eq!(
+                host_allowed(host, &HostRule::lan(&listed)),
+                kept,
+                "{host:?}"
+            );
         }
         for &(host, page, api) in AGREED {
             assert_eq!(page, api, "{host:?}");
-            assert_eq!(host_allowed(host, &listed), page, "{host:?}");
+            assert_eq!(
+                host_allowed(host, &HostRule::lan(&listed)),
+                page,
+                "{host:?}"
+            );
         }
+    }
+
+    #[test]
+    fn a_narrow_listener_takes_loopback_its_names_and_nothing_else() {
+        let listed = vec![String::from("desk.example")];
+        let rule = HostRule::narrow(&listed);
+        for ok in [
+            "127.0.0.1",
+            "127.0.0.1:9100",
+            "127.8.9.1",
+            "[::1]:9100",
+            "localhost",
+            "localhost:80",
+            "desk.example",
+            "DESK.example:9100",
+        ] {
+            assert!(host_allowed(ok, &rule), "{ok}");
+        }
+        // What a listener open to the network takes, and this one does
+        // not: above all a `.local` name, which a hostile responder on
+        // the link can point at 127.0.0.1.
+        for refused in [
+            "device.local",
+            "desk.local:9100",
+            "10.0.0.7",
+            "192.168.1.20:9100",
+            "169.254.1.1",
+            "[fe80::1]",
+            "[fd00::1]:80",
+            "evil.example",
+        ] {
+            assert!(!host_allowed(refused, &rule), "{refused}");
+            if refused != "evil.example" {
+                assert!(host_allowed(refused, &HostRule::lan(&listed)), "{refused}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_address_the_client_connected_to_is_always_served() {
+        let none: Vec<String> = Vec::new();
+        let ip = |s: &str| s.parse::<IpAddr>().unwrap();
+        // A routable address, carrier NAT (a mesh VPN), documentation:
+        // refused as literals, served when they are the connection's own.
+        for (host, local) in [
+            ("203.0.113.5", "203.0.113.5"),
+            ("203.0.113.5:8080", "203.0.113.5"),
+            ("100.64.0.1:80", "100.64.0.1"),
+            ("[2001:db8::7]:80", "2001:db8::7"),
+            ("[2001:db8:0:0::7]", "2001:db8::7"),
+            // A dual-stack listener sees an IPv4 client as mapped.
+            ("203.0.113.5", "::ffff:203.0.113.5"),
+        ] {
+            for rule in [HostRule::lan(&none), HostRule::narrow(&none)] {
+                assert!(!host_allowed(host, &rule), "{host}");
+                assert!(host_allowed(host, &rule.at(ip(local))), "{host} at {local}");
+            }
+        }
+        // Another address than the connection's own gains nothing, and
+        // neither does a name, whatever it is: rebinding needs a name.
+        let rule = HostRule::lan(&none).at(ip("203.0.113.5"));
+        for refused in [
+            "203.0.113.6",
+            "198.51.100.5",
+            "[2001:db8::7]",
+            "evil.example",
+            "203.0.113.5.evil.example",
+            "desk.ts.example",
+            "[::ffff:203.0.113.5]",
+            "203.0.113.5:0",
+        ] {
+            assert!(!host_allowed(refused, &rule), "{refused}");
+        }
+        // The narrow rule stays narrow beside it.
+        let narrow = HostRule::narrow(&none).at(ip("100.64.0.1"));
+        assert!(!host_allowed("device.local", &narrow));
+        assert!(!host_allowed("10.0.0.7", &narrow));
     }
 }

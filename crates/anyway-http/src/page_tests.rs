@@ -218,7 +218,7 @@ fn every_host_case() {
     let options = listed();
     let mut wrong = Vec::new();
     for &(host, want, why) in HOSTS {
-        if host_allowed(host, &options.allowed_hosts) != want {
+        if host_allowed(host, &HostRule::lan(&options.allowed_hosts)) != want {
             wrong.push(format!("{host:?}: expected {want} ({why})"));
         }
     }
@@ -721,8 +721,12 @@ async fn gzip_when_accepted() {
 async fn host_rules_on_files() {
     let g = get("GET / HTTP/1.1\r\n\r\n").await;
     assert_eq!(g.status, 400, "HTTP/1.1 without Host");
+    // No Host is no request, HTTP/1.0 too: a file is as much behind the
+    // Host rule as anything else.
     let g = get("GET / HTTP/1.0\r\n\r\n").await;
-    assert_eq!(g.status, 200, "HTTP/1.0 without Host");
+    assert_eq!(g.status, 400, "HTTP/1.0 without Host");
+    let g = get("GET / HTTP/1.0\r\nHost: 127.0.0.1\r\n\r\n").await;
+    assert_eq!(g.status, 200, "HTTP/1.0 with Host");
     let g = get("GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nHost: 127.0.0.1\r\n\r\n").await;
     assert_eq!(g.status, 400, "two Host fields");
     for host in [
@@ -1862,4 +1866,507 @@ async fn past_its_address_bound_a_request_is_told_to_come_back() {
     again.write_all(GET_INDEX).await.unwrap();
     assert_eq!(parse_answer(&rest(again).await).status, 200);
     task.abort();
+}
+
+/// A file larger than any socket buffer: 8 MiB.
+static BIG: [u8; 8 << 20] = [0x5a; 8 << 20];
+static BIG_FILES: &[File] = &[File::new("/big", "application/octet-stream", &BIG)];
+const GET_BIG: &[u8] = b"GET /big HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n";
+
+/// A client that asks for a large file and reads nothing does not hold
+/// its place for the whole answer time: a body that makes no headway at
+/// the least rate is given up.
+#[tokio::test]
+async fn a_body_nobody_reads_is_given_up_at_the_least_rate() {
+    let mut o = WebOptions::new(BIG_FILES);
+    // 64 KiB pieces at 1 MiB/s: each has the floor, a quarter second.
+    o.min_write_rate = 1 << 20;
+    assert_eq!(o.response_timeout, Duration::from_secs(30));
+    let (addr, _upgrades, task) = listen(o).await;
+    let mut c = TcpStream::connect(addr).await.unwrap();
+    c.write_all(GET_BIG).await.unwrap();
+    // Not read for two seconds; the 30 s answer time is far off.
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let got = timeout(Duration::from_secs(5), rest(c)).await.unwrap();
+    assert!(
+        got.len() < BIG.len(),
+        "the whole file went to a client that was not reading"
+    );
+    // A client that reads gets all of it, however long that takes.
+    let mut c = TcpStream::connect(addr).await.unwrap();
+    c.write_all(GET_BIG).await.unwrap();
+    let got = timeout(Duration::from_secs(20), rest(c)).await.unwrap();
+    assert_eq!(parse_answer(&got).body.len(), BIG.len());
+    task.abort();
+}
+
+/// A client on another loopback address, where the system has one
+/// (Linux and Windows route all of 127/8; macOS only 127.0.0.1).
+async fn connect_from(source: &str, to: SocketAddr) -> Option<TcpStream> {
+    let socket = tokio::net::TcpSocket::new_v4().ok()?;
+    socket.bind(format!("{source}:0").parse().unwrap()).ok()?;
+    socket.connect(to).await.ok()
+}
+
+/// Two addresses that fill every place with answers they read slowly do
+/// not shut the listener: a newcomer from an address that holds far less
+/// than the greediest takes the place of that address's longest answer.
+#[tokio::test]
+async fn an_address_with_the_most_places_gives_one_up_to_a_newcomer() {
+    let mut o = WebOptions::new(BIG_FILES);
+    o.max_handshakes = 4;
+    o.max_answering_per_address = 2;
+    // Slow readers are not given up in this test's time.
+    o.min_write_rate = 1;
+    let (addr, _upgrades, task) = listen(o.clone()).await;
+    let mut hogs = Vec::new();
+    for source in ["127.0.0.2", "127.0.0.2", "127.0.0.3", "127.0.0.3"] {
+        let Some(mut c) = connect_from(source, addr).await else {
+            task.abort();
+            return;
+        };
+        c.write_all(GET_BIG).await.unwrap();
+        hogs.push(c);
+    }
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    // Every place is being answered, by two addresses. An honest client:
+    let mut honest = TcpStream::connect(addr).await.unwrap();
+    honest
+        .write_all(b"GET /nothing HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+        .await
+        .unwrap();
+    let got = timeout(Duration::from_secs(3), rest(honest))
+        .await
+        .expect("an honest request waited behind two addresses' answers");
+    assert_eq!(parse_answer(&got).status, 404);
+    // One of the hogs lost its oldest answer, and only one.
+    let mut cut = 0;
+    for c in hogs {
+        let got = timeout(Duration::from_millis(300), rest(c)).await;
+        cut += usize::from(matches!(got, Ok(bytes) if bytes.len() < BIG.len()));
+    }
+    assert_eq!(cut, 1);
+    // One address alone that fills the pool is not cut for itself: its
+    // own newcomer waits.
+    task.abort();
+}
+
+/// A place the program holds for a handshake is given back after the
+/// handshake time whether the program drops it or not.
+#[tokio::test]
+async fn a_place_the_program_keeps_is_taken_back_in_time() {
+    let mut o = options();
+    o.max_handshakes = 1;
+    o.handshake_timeout = Duration::from_millis(300);
+    let (addr, mut upgrades, task) = listen(o).await;
+    let mut c = TcpStream::connect(addr).await.unwrap();
+    c.write_all(&upgrade("/", "")).await.unwrap();
+    // Kept, and never dropped while this test runs.
+    let kept = upgrades.recv().await.unwrap();
+    let mut next = TcpStream::connect(addr).await.unwrap();
+    next.write_all(GET_INDEX).await.unwrap();
+    let mut buf = [0u8; 1];
+    assert!(
+        timeout(Duration::from_millis(100), next.read(&mut buf))
+            .await
+            .is_err(),
+        "served while the only place was held"
+    );
+    let got = timeout(Duration::from_secs(3), rest(next))
+        .await
+        .expect("the place was never taken back");
+    assert_eq!(parse_answer(&got).status, 200);
+    // Dropping it afterwards counts nothing twice: two more are served.
+    drop(kept);
+    for _ in 0..2 {
+        let mut c = TcpStream::connect(addr).await.unwrap();
+        c.write_all(GET_INDEX).await.unwrap();
+        assert_eq!(parse_answer(&rest(c).await).status, 200);
+    }
+    task.abort();
+}
+
+/// Of two addresses with as many silent connections each, the one whose
+/// connection is oldest loses it for a newcomer, not the newest.
+#[tokio::test]
+async fn with_every_place_silent_the_oldest_goes_first() {
+    let mut o = options();
+    o.max_handshakes = 4;
+    o.headless_grace = Duration::from_secs(60);
+    let (addr, _upgrades, task) = listen(o).await;
+    let Some(oldest) = connect_from("127.0.0.2", addr).await else {
+        task.abort();
+        return;
+    };
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    let mut later = Vec::new();
+    for source in ["127.0.0.3", "127.0.0.2", "127.0.0.3"] {
+        later.push(connect_from(source, addr).await.unwrap());
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
+    // A fifth connection needs a place.
+    let mut c = TcpStream::connect(addr).await.unwrap();
+    c.write_all(GET_INDEX).await.unwrap();
+    assert_eq!(parse_answer(&rest(c).await).status, 200);
+    let got = timeout(Duration::from_secs(1), rest(oldest)).await;
+    assert_eq!(got.ok().as_deref(), Some(&[][..]), "the oldest was kept");
+    for c in later {
+        assert!(
+            timeout(Duration::from_millis(100), rest(c)).await.is_err(),
+            "a newer silent connection was closed"
+        );
+    }
+    task.abort();
+}
+
+/// The page listener has the Host rule's reach and the connection's own
+/// address, as the API listener has.
+#[tokio::test]
+async fn a_narrow_page_listener_and_the_connections_own_address() {
+    let mut narrow = options();
+    narrow.reach = Reach::Narrow;
+    let get = |host: &str| format!("GET / HTTP/1.1\r\nHost: {host}\r\n\r\n").into_bytes();
+    for (host, want) in [
+        ("device.local", 403),
+        ("10.0.0.7", 403),
+        ("localhost", 200),
+        ("127.0.0.1:65080", 200),
+    ] {
+        let (g, _) = exchange(&get(host), narrow.clone()).await;
+        assert_eq!(g.status, want, "{host}");
+    }
+    // Through a pool, the address the client connected to is served
+    // even where the rule would not take it: 127.0.0.9 stands in for a
+    // routable one under a rule with nothing but the list.
+    let hosts = HostList::new();
+    narrow.hosts = hosts.clone();
+    let (addr, _upgrades, task) = listen(narrow).await;
+    let ask = |host: String| async move {
+        let mut c = TcpStream::connect(addr).await.unwrap();
+        c.write_all(format!("GET / HTTP/1.1\r\nHost: {host}\r\n\r\n").as_bytes())
+            .await
+            .unwrap();
+        parse_answer(&rest(c).await).status
+    };
+    assert_eq!(ask(addr.to_string()).await, 200);
+    // A routable address is refused as a Host, unless it is the address
+    // the connection came to (no interface here has one, so the router
+    // is asked directly).
+    let head = b"GET / HTTP/1.1\r\nHost: 203.0.113.5:65080\r\n\r\n";
+    let status =
+        |local: Option<&str>| match route(head, &options(), local.map(|l| l.parse().unwrap())) {
+            Route::Answer(a) => a.status,
+            Route::Upgrade { .. } => 101,
+        };
+    assert_eq!(status(None), 403);
+    assert_eq!(status(Some("203.0.113.6")), 403);
+    assert_eq!(status(Some("203.0.113.5")), 200);
+    // A name is served once listed, while the listener runs.
+    assert_eq!(ask("desk.example".into()).await, 403);
+    hosts.insert("desk.example");
+    assert_eq!(ask("desk.example".into()).await, 200);
+    task.abort();
+}
+
+/// The handshakes of one address in the program's hands are few: the
+/// next is told to come back, and files are still served.
+#[tokio::test]
+async fn an_address_has_few_handshakes_in_the_programs_hands() {
+    let o = options();
+    assert_eq!(o.max_upgrading_per_address, 2);
+    let (addr, mut upgrades, task) = listen(o).await;
+    let mut kept = Vec::new();
+    let mut clients = Vec::new();
+    for _ in 0..2 {
+        let mut c = TcpStream::connect(addr).await.unwrap();
+        c.write_all(&upgrade("/", "")).await.unwrap();
+        kept.push(upgrades.recv().await.unwrap());
+        clients.push(c);
+    }
+    let mut c = TcpStream::connect(addr).await.unwrap();
+    c.write_all(&upgrade("/", "")).await.unwrap();
+    let got = parse_answer(&rest(c).await);
+    assert_eq!(got.status, 503);
+    assert_eq!(got.header("retry-after"), Some("1"));
+    let mut c = TcpStream::connect(addr).await.unwrap();
+    c.write_all(GET_INDEX).await.unwrap();
+    assert_eq!(parse_answer(&rest(c).await).status, 200);
+    // One handshake done (its place dropped): the next is handed over.
+    kept.pop();
+    let mut c = TcpStream::connect(addr).await.unwrap();
+    c.write_all(&upgrade("/", "")).await.unwrap();
+    assert!(
+        timeout(Duration::from_secs(2), upgrades.recv())
+            .await
+            .unwrap()
+            .is_some()
+    );
+    task.abort();
+}
+
+/// Sixteen addresses with one unread answer each (nobody holds more than
+/// anybody else, so nobody is cut for the newcomer): an honest request
+/// waits no longer than the first piece's time at the least rate, 4 s by
+/// default, where it was the whole answer time.
+#[tokio::test]
+async fn with_every_place_unread_an_honest_request_waits_one_pieces_time() {
+    let o = WebOptions::new(BIG_FILES);
+    assert_eq!((o.max_handshakes, o.min_write_rate), (16, MIN_WRITE_RATE));
+    let (addr, _upgrades, task) = listen(o).await;
+    let mut hogs = Vec::new();
+    for n in 2..18 {
+        let Some(mut c) = connect_from(&format!("127.0.0.{n}"), addr).await else {
+            task.abort();
+            return;
+        };
+        c.write_all(GET_BIG).await.unwrap();
+        hogs.push(c);
+    }
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let begun = Instant::now();
+    let mut honest = TcpStream::connect(addr).await.unwrap();
+    honest
+        .write_all(b"GET /nothing HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+        .await
+        .unwrap();
+    let got = timeout(Duration::from_secs(8), rest(honest))
+        .await
+        .expect("an honest request waited past a piece's time");
+    assert_eq!(parse_answer(&got).status, 404);
+    println!("honest request answered after {:?}", begun.elapsed());
+    task.abort();
+}
+
+/// The crate has two readers of a request head: `head::parse_head` (the
+/// API listener) and the page listener's own. One table, read by both:
+/// what one refuses as malformed or for its Host, the other refuses.
+#[test]
+fn both_readers_take_and_refuse_the_same_heads() {
+    const TABLE: &[(&str, bool, &str)] = &[
+        (
+            "GET /index.html HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+            true,
+            "plain",
+        ),
+        (
+            "GET /index.html HTTP/1.1\r\nhOsT:   localhost:65080  \r\n\r\n",
+            true,
+            "any case, padded",
+        ),
+        (
+            "GET /index.html HTTP/1.0\r\nHost: 127.0.0.1\r\n\r\n",
+            true,
+            "HTTP/1.0 with Host",
+        ),
+        (
+            "GET /index.html HTTP/1.1\r\nHost: [::1]:65080\r\n\r\n",
+            true,
+            "IPv6 loopback",
+        ),
+        (
+            "GET /index.html HTTP/1.1\r\nHost: device.local\r\n\r\n",
+            true,
+            "a .local name, LAN",
+        ),
+        (
+            "GET /index.html HTTP/1.1\r\nHost: 127.0.0.1\r\nX-A: caf\u{e9}\r\n\r\n",
+            true,
+            "UTF-8 in a value",
+        ),
+        ("GET /index.html HTTP/1.1\r\n\r\n", false, "no Host"),
+        (
+            "GET /index.html HTTP/1.0\r\n\r\n",
+            false,
+            "no Host, HTTP/1.0",
+        ),
+        (
+            "GET /index.html HTTP/1.1\r\nHost: 127.0.0.1\r\nHost: 127.0.0.1\r\n\r\n",
+            false,
+            "two Hosts",
+        ),
+        (
+            "GET /index.html HTTP/1.1\r\nHost: evil.example\r\n\r\n",
+            false,
+            "a public name",
+        ),
+        (
+            "GET /index.html HTTP/1.1\r\nHost: 203.0.113.5\r\n\r\n",
+            false,
+            "a routable literal",
+        ),
+        (
+            "GET /index.html HTTP/1.1\r\nHost: 127.0.0.1@evil.example\r\n\r\n",
+            false,
+            "userinfo",
+        ),
+        (
+            "GET /index.html HTTP/1.1\r\nHost: 127.1\r\n\r\n",
+            false,
+            "a short IPv4 form",
+        ),
+        (
+            "GET /index.html HTTP/1.1\r\nHost: \r\n\r\n",
+            false,
+            "an empty Host",
+        ),
+        (
+            "GET /index.html HTTP/1.1\r\nHost: 127.0.0.1\r\nX-A: a\u{1}b\r\n\r\n",
+            false,
+            "a control character",
+        ),
+        (
+            "GET /index.html HTTP/1.1\r\nHost: 127.0.0.1\r\nX-A: a\tb\r\n\r\n",
+            false,
+            "a tab inside a value",
+        ),
+        (
+            "GET /index.html HTTP/1.1\r\nHost: 127.0.0.1\r\nX-A: a\u{7f}b\r\n\r\n",
+            false,
+            "DEL",
+        ),
+        (
+            "GET /index.html HTTP/1.1\r\nHost: 127.0.0.1\r\nX-A: a\u{85}b\r\n\r\n",
+            false,
+            "a C1 control",
+        ),
+        (
+            "GET /index.html HTTP/1.1\r\nHost: 127.0.0.1\r\nX-A: a\r\n b\r\n\r\n",
+            false,
+            "a folded line",
+        ),
+        (
+            "GET /index.html HTTP/1.1\r\nHost : 127.0.0.1\r\n\r\n",
+            false,
+            "a space before the colon",
+        ),
+        (
+            "GET /index.html HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: http://a.example\r\nOrigin: http://b.example\r\n\r\n",
+            false,
+            "two Origins",
+        ),
+        (
+            "GET /index\u{0}.html HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+            false,
+            "NUL in the target",
+        ),
+        (
+            "GET /index\u{b}.html HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+            false,
+            "a control in the target",
+        ),
+        (
+            "GET index.html HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+            false,
+            "a target with no slash",
+        ),
+        (
+            "GET http://127.0.0.1/index.html HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+            false,
+            "an absolute target",
+        ),
+        (
+            "GET /index.html HTTP/2.0\r\nHost: 127.0.0.1\r\n\r\n",
+            false,
+            "not HTTP/1",
+        ),
+        (
+            "GET  /index.html HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+            false,
+            "two spaces",
+        ),
+        (
+            "GET /index\u{9e}.html HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+            false,
+            "a C1 control in the target (found by the fuzzer)",
+        ),
+        (
+            "GET /index.html HTTP/1.1\nHost: 127.0.0.1\n\n",
+            true,
+            "bare line feeds",
+        ),
+        (
+            "G\u{e9}T /index.html HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+            false,
+            "a method that is no token",
+        ),
+    ];
+    let options = options();
+    let policy = crate::guard::Policy::default();
+    let mut wrong = Vec::new();
+    for &(head, want, why) in TABLE {
+        let api = crate::head::parse_head(head.as_bytes())
+            .ok()
+            .and_then(|(r, _)| crate::guard::admit(r, &policy, None).ok())
+            .is_some();
+        let page = match route(head.as_bytes(), &options, None) {
+            Route::Answer(a) => a.status < 400,
+            Route::Upgrade { .. } => true,
+        };
+        if api != want || page != want {
+            wrong.push(format!(
+                "{why}: expected {want}, API reader {api}, page {page}"
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// A writer that takes whatever it is given, as a Windows socket does,
+/// and notes the most it was given at once.
+#[derive(Default)]
+struct Greedy {
+    taken: usize,
+    largest: usize,
+}
+
+impl AsyncRead for Greedy {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        _: &mut Context<'_>,
+        _: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        Poll::Ready(Ok(()))
+    }
+}
+
+impl AsyncWrite for Greedy {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        _: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        self.taken += buf.len();
+        self.largest = self.largest.max(buf.len());
+        Poll::Ready(Ok(buf.len()))
+    }
+    fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Poll::Ready(Ok(()))
+    }
+    fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Poll::Ready(Ok(()))
+    }
+}
+
+/// Every stream the page listener writes is offered at most 64 KiB at a
+/// time: a file's body, and whatever the program writes after an upgrade.
+#[tokio::test]
+async fn a_file_and_an_upgraded_stream_are_written_in_pieces() {
+    let o = WebOptions::new(BIG_FILES);
+    let mut out = Greedy::default();
+    let a = match route(GET_BIG, &o, None) {
+        Route::Answer(a) => a,
+        Route::Upgrade { .. } => panic!("a file"),
+    };
+    answer(&mut out, &o, a).await;
+    assert!(out.taken > BIG.len());
+    assert!(out.largest <= MAX_WRITE_BYTES, "{}", out.largest);
+
+    let mut upgraded = Replay {
+        head: Vec::new(),
+        pos: 0,
+        inner: Greedy::default(),
+    };
+    upgraded.write_all(&BIG[..1 << 20]).await.unwrap();
+    assert_eq!(upgraded.inner.taken, 1 << 20);
+    assert_eq!(upgraded.inner.largest, MAX_WRITE_BYTES);
 }

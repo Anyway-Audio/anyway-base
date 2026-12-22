@@ -4,13 +4,15 @@
 //! Requests read from a stream and answers written to it, with tokio,
 //! each under a deadline (feature `tokio`).
 
+use std::pin::Pin;
 use std::prelude::rust_2024::*;
+use std::task::{Context, Poll};
 use std::time::Duration;
 
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::time::timeout;
 
-use crate::head::{MAX_HEAD_BYTES, Request, parse_head};
+use crate::head::{MAX_HEAD_BYTES, UncheckedRequest, parse_head};
 
 /// How long a head, once begun, or a body may take to arrive.
 pub const READ_TIMEOUT: Duration = Duration::from_secs(5);
@@ -28,7 +30,79 @@ pub enum ReadError {
     Refused(u16),
 }
 
-/// Reads one request. `carry` holds bytes already read past the last
+/// The most bytes offered to a socket in one write ([`Pieces`]).
+pub const MAX_WRITE_BYTES: usize = 64 * 1024;
+
+/// A stream that is offered at most [`MAX_WRITE_BYTES`] in one write.
+///
+/// A socket that is not blocking takes what its send buffer has room for
+/// on Linux and macOS, so an answer to a client that does not read stays
+/// in this program, where it is counted and given up after its time.
+/// Windows takes one write whole whatever its size while its send buffer
+/// has room (measured on Windows 11 loopback: one write of 64,000,000
+/// bytes to a peer that never reads is taken in one call), and the bytes
+/// are then held by the system, counted by nobody, for as long as the
+/// connection lives. Offered in pieces, the system holds its send buffer
+/// and about one piece more (measured: 458,752 bytes), and the rest
+/// waits here under the listener's bounds.
+#[derive(Debug)]
+pub struct Pieces<S> {
+    inner: S,
+}
+
+impl<S> Pieces<S> {
+    /// `inner`, written in pieces.
+    pub fn new(inner: S) -> Pieces<S> {
+        Pieces { inner }
+    }
+
+    /// The stream itself.
+    pub fn into_inner(self) -> S {
+        self.inner
+    }
+
+    /// The stream itself, to ask it something.
+    pub fn get_ref(&self) -> &S {
+        &self.inner
+    }
+}
+
+impl<S: AsyncRead + Unpin> AsyncRead for Pieces<S> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.inner).poll_read(cx, buf)
+    }
+}
+
+impl<S: AsyncWrite + Unpin> AsyncWrite for Pieces<S> {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        let piece = &buf[..buf.len().min(MAX_WRITE_BYTES)];
+        Pin::new(&mut self.inner).poll_write(cx, piece)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.inner).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.inner).poll_shutdown(cx)
+    }
+}
+
+/// Reads one request, **unchecked**: its head is well formed and within
+/// the bounds, and nothing more. Whoever calls this owes the request the
+/// guard ([`crate::guard::admit`]), and its connection the peer filter
+/// and the seats, before any handler sees it; [`crate::api::serve`] is
+/// the way that does all of it.
+///
+/// `carry` holds bytes already read past the last
 /// request, and is left holding any read past this one.
 ///
 /// A connection may wait [`IDLE_TIMEOUT`] for the first byte of a request.
@@ -37,10 +111,10 @@ pub enum ReadError {
 /// gains nothing), and then the whole body within [`READ_TIMEOUT`] again.
 /// A client that sent `Expect: 100-continue` is told to go on before the
 /// body is read.
-pub async fn read_request<S: AsyncRead + AsyncWrite + Unpin>(
+pub async fn read_unchecked<S: AsyncRead + AsyncWrite + Unpin>(
     stream: &mut S,
     carry: &mut Vec<u8>,
-) -> Result<Request, ReadError> {
+) -> Result<UncheckedRequest, ReadError> {
     let mut head_by: Option<tokio::time::Instant> =
         (!carry.is_empty()).then(|| tokio::time::Instant::now() + READ_TIMEOUT);
     let end = loop {
@@ -131,25 +205,25 @@ mod tests {
         let text = b"POST /a HTTP/1.1\r\nHost: a\r\nContent-Length: 3\r\n\r\nabcGET /b HTTP/1.1\r\nHost: a\r\n\r\n";
         let mut stream = sent(text).await;
         let mut carry = Vec::new();
-        let r = read_request(&mut stream, &mut carry).await.unwrap();
+        let r = read_unchecked(&mut stream, &mut carry).await.unwrap();
         assert_eq!((r.target.as_str(), r.body.as_slice()), ("/a", &b"abc"[..]));
-        let r = read_request(&mut stream, &mut carry).await.unwrap();
+        let r = read_unchecked(&mut stream, &mut carry).await.unwrap();
         assert_eq!((r.target.as_str(), r.body.len()), ("/b", 0));
         assert_eq!(
-            read_request(&mut stream, &mut carry).await,
+            read_unchecked(&mut stream, &mut carry).await,
             Err(ReadError::Closed)
         );
         // A body that ends early.
         let mut stream = sent(b"POST /a HTTP/1.1\r\nHost: a\r\nContent-Length: 9\r\n\r\nabc").await;
         assert_eq!(
-            read_request(&mut stream, &mut Vec::new()).await,
+            read_unchecked(&mut stream, &mut Vec::new()).await,
             Err(ReadError::Closed)
         );
         // A head with no end.
         let long = vec![b'a'; MAX_HEAD_BYTES + 10];
         let mut stream = sent(&long).await;
         assert_eq!(
-            read_request(&mut stream, &mut Vec::new()).await,
+            read_unchecked(&mut stream, &mut Vec::new()).await,
             Err(ReadError::Refused(431))
         );
     }
@@ -170,7 +244,7 @@ mod tests {
         });
         let started = tokio::time::Instant::now();
         let mut carry = Vec::new();
-        let r = read_request(&mut server, &mut carry).await;
+        let r = read_unchecked(&mut server, &mut carry).await;
         assert!(matches!(r, Err(ReadError::Refused(408))), "{r:?}");
         let took = started.elapsed();
         assert!(
@@ -186,7 +260,7 @@ mod tests {
         let mut carry = Vec::new();
         let started = tokio::time::Instant::now();
         assert!(matches!(
-            read_request(&mut server, &mut carry).await,
+            read_unchecked(&mut server, &mut carry).await,
             Err(ReadError::Closed)
         ));
         assert_eq!(started.elapsed(), IDLE_TIMEOUT);
@@ -198,7 +272,7 @@ mod tests {
             .unwrap();
         let mut carry = Vec::new();
         assert!(matches!(
-            read_request(&mut server, &mut carry).await,
+            read_unchecked(&mut server, &mut carry).await,
             Err(ReadError::Refused(408))
         ));
     }
@@ -208,7 +282,9 @@ mod tests {
         let (mut client, mut server) = tokio::io::duplex(1024);
         let reading = tokio::spawn(async move {
             let mut carry = Vec::new();
-            read_request(&mut server, &mut carry).await.map(|r| r.body)
+            read_unchecked(&mut server, &mut carry)
+                .await
+                .map(|r| r.body)
         });
         client
             .write_all(
@@ -226,5 +302,43 @@ mod tests {
             parse_head(b"POST / HTTP/1.1\r\nHost: a\r\nExpect: a-miracle\r\n\r\n").unwrap_err(),
             417
         );
+    }
+
+    /// A writer that takes whatever it is given, as Windows does, and
+    /// notes the most it was given at once.
+    #[derive(Default)]
+    struct Greedy {
+        taken: usize,
+        largest: usize,
+    }
+
+    impl AsyncWrite for Greedy {
+        fn poll_write(
+            mut self: Pin<&mut Self>,
+            _: &mut Context<'_>,
+            buf: &[u8],
+        ) -> Poll<std::io::Result<usize>> {
+            self.taken += buf.len();
+            self.largest = self.largest.max(buf.len());
+            Poll::Ready(Ok(buf.len()))
+        }
+        fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+        fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    #[tokio::test]
+    async fn a_large_answer_is_offered_to_the_socket_in_pieces() {
+        let mut out = Pieces::new(Greedy::default());
+        let big = vec![0x5au8; 6_000_000];
+        assert!(write_all(&mut out, &big).await);
+        let inner = out.into_inner();
+        assert_eq!(inner.taken, big.len());
+        assert_eq!(inner.largest, MAX_WRITE_BYTES);
+        // Vectored writes would go round the bound: not offered.
+        assert!(!Pieces::new(Greedy::default()).is_write_vectored());
     }
 }

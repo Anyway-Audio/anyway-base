@@ -147,12 +147,16 @@
 //! `location.host`; that a page keeping to the rules of the default
 //! [`CONTENT_SECURITY_POLICY`] loads under it, its WebAssembly included.
 
-use crate::authority::{Authority, Key, authority, host_allowed};
+use crate::authority::{Authority, HostRule, Key, Reach, authority, host_allowed};
+use crate::hosts::HostList;
+use crate::io::MAX_WRITE_BYTES;
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::future::Future;
 use std::io;
 use std::net::{IpAddr, SocketAddr};
+
+use crate::prefix::canonical as canonical_ip;
 use std::pin::Pin;
 use std::prelude::rust_2024::*;
 use std::sync::Arc;
@@ -209,6 +213,19 @@ pub const LINGER: Duration = Duration::from_secs(1);
 /// given back, so that a client sending requests that are refused holds
 /// places only for that long.
 pub const REFUSAL_TIMEOUT: Duration = Duration::from_millis(250);
+
+/// The least rate at which an answer's body must be taken: 16 KiB a
+/// second ([`WebOptions::min_write_rate`]).
+pub const MIN_WRITE_RATE: usize = 16 * 1024;
+/// The least time one piece of a body is given, whatever the rate.
+pub const MIN_PIECE_TIME: Duration = Duration::from_millis(250);
+/// How long a [`Place`] is kept for a handshake the program has not
+/// finished ([`WebOptions::handshake_timeout`]).
+pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+/// The most upgrades of one address in the program's hands at once
+/// ([`WebOptions::max_upgrading_per_address`]): a page opens its
+/// WebSocket once, and a handshake takes milliseconds.
+pub const MAX_UPGRADING_PER_ADDRESS: usize = 2;
 
 /// The `Content-Security-Policy` of every file, by default: the page's own
 /// scripts, styles, images and WebAssembly, `fetch` of its own files, and
@@ -360,6 +377,28 @@ pub struct WebOptions {
     /// See [`MAX_ANSWERING_PER_ADDRESS`] (the default). Taken as at most
     /// [`WebOptions::max_handshakes`].
     pub max_answering_per_address: usize,
+    /// Who the listener is for (default [`Reach::Lan`]): a listener bound
+    /// to loopback, or whose peers are named, is set [`Reach::Narrow`]
+    /// and takes no `.local` name and no private address unlisted.
+    pub reach: Reach,
+    /// Hosts accepted beside [`WebOptions::allowed_hosts`], in a list
+    /// that may change while the listener runs (default an empty one).
+    pub hosts: HostList,
+    /// The least rate, in bytes a second, at which a client must take an
+    /// answer's body (default [`MIN_WRITE_RATE`]). The body is written in
+    /// pieces of 64 KiB; a piece not taken within the time this rate
+    /// gives it (at least [`MIN_PIECE_TIME`]) ends the answer. So a
+    /// client that asks for a large file and does not read loses its
+    /// place in seconds, not after [`WebOptions::response_timeout`],
+    /// which bounds only the head of an answer and a small one.
+    pub min_write_rate: usize,
+    /// How long an [`Upgrade`]'s [`Place`] is kept for a program that
+    /// has not dropped it (default [`HANDSHAKE_TIMEOUT`]).
+    pub handshake_timeout: Duration,
+    /// The most upgrades of one address whose [`Place`] the program
+    /// holds at once (default [`MAX_UPGRADING_PER_ADDRESS`]); one more
+    /// is answered 503 with `Retry-After`.
+    pub max_upgrading_per_address: usize,
     /// The `Content-Security-Policy` of every file (default
     /// [`CONTENT_SECURITY_POLICY`]). The default allows no inline script,
     /// no inline style (no `<style>` element, no `style=` attribute), no
@@ -423,6 +462,11 @@ impl Default for WebOptions {
             max_headless_per_address: MAX_HEADLESS_PER_ADDRESS,
             headless_grace: HEADLESS_GRACE,
             max_answering_per_address: MAX_ANSWERING_PER_ADDRESS,
+            reach: Reach::Lan,
+            hosts: HostList::new(),
+            min_write_rate: MIN_WRITE_RATE,
+            handshake_timeout: HANDSHAKE_TIMEOUT,
+            max_upgrading_per_address: MAX_UPGRADING_PER_ADDRESS,
             content_security_policy: CONTENT_SECURITY_POLICY,
             sdp: None,
         }
@@ -850,7 +894,10 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for Replay<S> {
         cx: &mut Context<'_>,
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
-        Pin::new(&mut self.inner).poll_write(cx, buf)
+        // In pieces, as every accepted stream is written
+        // ([`crate::io::Pieces`]): the program's WebSocket frames too.
+        let piece = &buf[..buf.len().min(MAX_WRITE_BYTES)];
+        Pin::new(&mut self.inner).poll_write(cx, piece)
     }
 
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
@@ -890,7 +937,31 @@ pub struct Upgrade<S> {
 /// ([`WebOptions::response_timeout`] is the time an answer has here);
 /// a place never dropped is a place lost.
 pub struct Place {
-    mark: Mark,
+    inner: Arc<PlaceInner>,
+}
+
+/// A place and what gives it back, once: the program dropping it, or
+/// the pool when its time is up.
+struct PlaceInner {
+    mark: std::sync::Mutex<Option<Mark>>,
+}
+
+impl PlaceInner {
+    /// Gives the place back; nothing the second time.
+    fn release(&self) {
+        let mark = self.mark.lock().ok().and_then(|mut m| m.take());
+        let Some(mark) = mark else {
+            return;
+        };
+        if let Some(handed) = &mark.handed {
+            handed.count.fetch_sub(1, Ordering::Relaxed);
+            let waker = handed.waker.lock().ok().and_then(|mut w| w.take());
+            if let Some(waker) = waker {
+                waker.wake();
+            }
+        }
+        // Dropping the mark gives back its address's count.
+    }
 }
 
 impl std::fmt::Debug for Place {
@@ -901,20 +972,19 @@ impl std::fmt::Debug for Place {
 
 impl Drop for Place {
     fn drop(&mut self) {
-        if let Some(handed) = &self.mark.handed {
-            handed.count.fetch_sub(1, Ordering::Relaxed);
-            let waker = handed.waker.lock().ok().and_then(|mut w| w.take());
-            if let Some(waker) = waker {
-                waker.wake();
-            }
-        }
+        self.inner.release();
     }
 }
+
+/// A place in the program's hands: when it is due back, whose it is.
+type HandedPlace = (Instant, Option<IpAddr>, Arc<PlaceInner>);
 
 /// The upgrades of a pool that are in the program's hands: how many, and
 /// who to wake when one gives its place back.
 #[derive(Default)]
 struct Handed {
+    /// Each with the time its place is taken back at.
+    places: std::sync::Mutex<Vec<HandedPlace>>,
     count: AtomicUsize,
     waker: std::sync::Mutex<Option<std::task::Waker>>,
 }
@@ -939,8 +1009,9 @@ where
         answering: Arc::new(AtomicUsize::new(0)),
         counted: false,
         handed: None,
+        source: None,
     };
-    serve_until(stream, options, deadline, mark).await
+    serve_until(stream, options, deadline, mark, None).await
 }
 
 /// What a connection tells its pool: whether its whole head has come, and
@@ -953,6 +1024,8 @@ struct Mark {
     counted: bool,
     /// Its pool's count of upgrades in the program's hands.
     handed: Option<Arc<Handed>>,
+    /// Its address, in a pool.
+    source: Option<IpAddr>,
 }
 
 impl Mark {
@@ -995,6 +1068,7 @@ async fn serve_until<S>(
     options: &WebOptions,
     deadline: Instant,
     mut mark: Mark,
+    local: Option<IpAddr>,
 ) -> Option<Upgrade<S>>
 where
     S: AsyncRead + AsyncWrite + Unpin,
@@ -1031,7 +1105,7 @@ where
         }
     };
     head.truncate(len);
-    let route = route(&head, options);
+    let route = route(&head, options, local);
     match route {
         Route::Answer(a) => {
             if a.status >= 400 {
@@ -1041,9 +1115,41 @@ where
             None
         }
         Route::Upgrade { protocol, origin } => {
-            // Its place, and its address's count, go with it.
-            if let Some(handed) = &mark.handed {
+            // Its place, and its address's count, go with it, for the
+            // handshake time at most.
+            let handed = mark.handed.clone();
+            let source = mark.source;
+            // An address has only so many handshakes in the program's
+            // hands at once: those places cannot be taken back from
+            // here before their time, so a few addresses must not hold
+            // them all.
+            let kept = handed.as_ref().is_some_and(|handed| {
+                handed.places.lock().is_ok_and(|places| {
+                    let held = |p: &&HandedPlace| {
+                        p.1 == source && p.2.mark.lock().is_ok_and(|m| m.is_some())
+                    };
+                    places.iter().filter(held).count() >= options.max_upgrading_per_address
+                })
+            });
+            if kept {
+                let mut a = Answer::error(503, false);
+                a.extra = "Retry-After: 1";
+                mark.refusing();
+                answer(&mut stream, options, a).await;
+                return None;
+            }
+            let inner = Arc::new(PlaceInner {
+                mark: std::sync::Mutex::new(Some(mark)),
+            });
+            if let Some(handed) = handed {
                 handed.count.fetch_add(1, Ordering::Relaxed);
+                if let Ok(mut places) = handed.places.lock() {
+                    places.push((
+                        Instant::now() + options.handshake_timeout,
+                        source,
+                        Arc::clone(&inner),
+                    ));
+                }
             }
             Some(Upgrade {
                 stream: Replay {
@@ -1053,7 +1159,7 @@ where
                 },
                 origin,
                 protocol,
-                place: Place { mark },
+                place: Place { inner },
             })
         }
     }
@@ -1091,6 +1197,8 @@ pub struct Pool {
     answering: HashMap<IpAddr, Arc<AtomicUsize>>,
     /// The upgrades handed to the program that still hold their places.
     handed: Arc<Handed>,
+    /// Wakes the pool when the next kept place is due back.
+    place_timer: Option<Pin<Box<tokio::time::Sleep>>>,
 }
 
 impl Pool {
@@ -1102,6 +1210,7 @@ impl Pool {
             waiting: None,
             answering: HashMap::new(),
             handed: Arc::default(),
+            place_timer: None,
         }
     }
 
@@ -1142,18 +1251,29 @@ impl Pool {
             // under the pool's bound.
         }
         if self.held() >= self.options.max_handshakes {
-            let worst = self
-                .slots
-                .iter()
-                .filter(|s| unheaded(s))
-                .map(|s| s.source)
-                .max_by_key(|&a| headless(&self.slots, a));
-            match worst.and_then(|a| self.slots.iter().position(|s| s.source == a && unheaded(s))) {
-                Some(i) => drop(self.slots.remove(i)),
-                None => {
-                    self.waiting = Some((stream, peer, accepted));
-                    return;
+            // The address with the most silent connections loses its
+            // oldest; of addresses with as many, the one whose silent
+            // connection is the oldest (the slots are oldest first, and
+            // only a greater count takes over).
+            let mut worst: Option<(usize, usize)> = None;
+            for (i, s) in self.slots.iter().enumerate().filter(|(_, s)| unheaded(s)) {
+                let n = headless(&self.slots, s.source);
+                if worst.is_none_or(|(_, most)| n > most) {
+                    worst = Some((i, n));
                 }
+            }
+            match worst {
+                Some((i, _)) => drop(self.slots.remove(i)),
+                // Every place is being answered. An address that holds
+                // far more of them than the newcomer's gives up its
+                // longest answer; else the newcomer waits.
+                None => match self.greediest(source) {
+                    Some(i) => drop(self.slots.remove(i)),
+                    None => {
+                        self.waiting = Some((stream, peer, accepted));
+                        return;
+                    }
+                },
             }
         }
         // Evictions too leave counts behind: at most one per place.
@@ -1164,6 +1284,7 @@ impl Pool {
             answering: Arc::clone(self.answering.entry(source).or_default()),
             counted: false,
             handed: Some(Arc::clone(&self.handed)),
+            source: Some(source),
         };
         let options = Arc::clone(&self.options);
         let deadline = accepted + options.head_timeout;
@@ -1172,8 +1293,47 @@ impl Pool {
             peer,
             accepted,
             headed,
-            serving: Box::pin(async move { serve_until(stream, &options, deadline, mark).await }),
+            serving: Box::pin(async move {
+                let local = stream.local_addr().ok().map(|a| canonical_ip(a.ip()));
+                serve_until(stream, &options, deadline, mark, local).await
+            }),
         });
+    }
+
+    /// With every place being answered: the oldest connection of the
+    /// address that holds the most places, when that is at least two
+    /// more than `newcomer`'s address holds. So two addresses cannot shut
+    /// the listener to a third by filling it with slow answers, and one
+    /// address's own page load (its connections all its own) is never
+    /// cut for itself. An upgrade in the program's hands cannot be
+    /// closed from here; it has its own time limit.
+    fn greediest(&self, newcomer: IpAddr) -> Option<usize> {
+        let held = |a: IpAddr| self.slots.iter().filter(|s| s.source == a).count();
+        let mine = held(newcomer);
+        let mut most: Option<(usize, usize)> = None;
+        for (i, s) in self.slots.iter().enumerate() {
+            let n = held(s.source);
+            if most.is_none_or(|(_, m)| n > m) {
+                most = Some((i, n));
+            }
+        }
+        most.filter(|&(_, n)| n >= mine + 2).map(|(i, _)| i)
+    }
+
+    /// Takes back the places the program has kept past their time, and
+    /// says when the next is due.
+    fn expire(&mut self) -> Option<Instant> {
+        let Ok(mut places) = self.handed.places.lock() else {
+            return None;
+        };
+        let now = Instant::now();
+        places.retain(|(due, _, place)| {
+            if *due <= now {
+                place.release();
+            }
+            *due > now && place.mark.lock().is_ok_and(|m| m.is_some())
+        });
+        places.iter().map(|(due, _, _)| *due).min()
     }
 
     /// The places taken: the connections here, and the upgrades in the
@@ -1199,6 +1359,18 @@ impl Pool {
         // A place given back by the program wakes this task.
         if let Ok(mut waker) = self.handed.waker.lock() {
             *waker = Some(cx.waker().clone());
+        }
+        // And so does the time a kept place is taken back at.
+        if let Some(due) = self.expire() {
+            let mut sleep = Box::pin(tokio::time::sleep_until(due));
+            if sleep.as_mut().poll(cx).is_ready() {
+                self.expire();
+                progressed = true;
+            } else {
+                self.place_timer = Some(sleep);
+            }
+        } else {
+            self.place_timer = None;
         }
         loop {
             let mut i = 0;
@@ -1389,21 +1561,38 @@ async fn answer<S: AsyncRead + AsyncWrite + Unpin>(
     head.push_str(
         "Cache-Control: no-cache\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nCross-Origin-Resource-Policy: same-origin\r\nConnection: close\r\n\r\n",
     );
-    let write = async {
-        stream.write_all(head.as_bytes()).await?;
-        if !a.head_only {
-            stream.write_all(body).await?;
-        }
-        stream.flush().await?;
-        stream.shutdown().await
-    };
     let refusal = a.status >= 400;
     let limit = if refusal {
         REFUSAL_TIMEOUT
     } else {
         options.response_timeout
     };
-    if !matches!(timeout(limit, write).await, Ok(Ok(()))) {
+    // The head, and a body of one piece, within the answer's time. A
+    // longer body piece by piece, each within the time the least rate
+    // gives it: an answer may take as long as its size needs, but not
+    // stand still.
+    let body = if a.head_only { &[][..] } else { body };
+    let (first, more) = body.split_at(body.len().min(MAX_WRITE_BYTES));
+    let start = async {
+        stream.write_all(head.as_bytes()).await?;
+        stream.write_all(first).await?;
+        stream.flush().await
+    };
+    if !matches!(timeout(limit, start).await, Ok(Ok(()))) {
+        return;
+    }
+    for piece in more.chunks(MAX_WRITE_BYTES) {
+        let rate = options.min_write_rate.max(1) as u64;
+        let allowed = Duration::from_millis(piece.len() as u64 * 1000 / rate).max(MIN_PIECE_TIME);
+        let write = async {
+            stream.write_all(piece).await?;
+            stream.flush().await
+        };
+        if !matches!(timeout(allowed, write).await, Ok(Ok(()))) {
+            return;
+        }
+    }
+    if !matches!(timeout(limit, stream.shutdown()).await, Ok(Ok(()))) {
         return;
     }
     if refusal {
@@ -1567,7 +1756,7 @@ fn single_raw<'h>(
 }
 
 /// Decides what a whole request head is answered with.
-fn route(head: &[u8], options: &WebOptions) -> Route {
+fn route(head: &[u8], options: &WebOptions, local: Option<IpAddr>) -> Route {
     let mut fields = [httparse::EMPTY_HEADER; MAX_HEADERS];
     let mut req = httparse::Request::new(&mut fields);
     match req.parse(head) {
@@ -1593,13 +1782,27 @@ fn route(head: &[u8], options: &WebOptions) -> Route {
         return refuse(400);
     }
 
+    // The hosts listed now: the fixed ones and the list that may change.
+    let mut listed = options.hosts.to_vec();
+    listed.extend(options.allowed_hosts.iter().cloned());
+    let rule = HostRule {
+        reach: options.reach,
+        listed: &listed,
+        local,
+    };
+    // Exactly one Host, whatever the version: a file is behind the Host
+    // rule as everything is.
     let host = match single(headers, "host") {
-        Err(()) => return refuse(400),
-        Ok(None) if version >= 1 => return refuse(400),
-        Ok(None) => "",
-        Ok(Some(host)) if !host_allowed(host, &options.allowed_hosts) => return refuse(403),
+        Err(()) | Ok(None) => return refuse(400),
+        Ok(Some(host)) if !host_allowed(host, &rule) => return refuse(403),
         Ok(Some(host)) => host,
     };
+    let _ = version;
+    // One Origin at most, whatever is asked for, as the API reader has
+    // it: two are a request that two readers could read two ways.
+    if single(headers, "origin").is_err() {
+        return refuse(400);
+    }
     if !target.starts_with('/') {
         return refuse(400);
     }
@@ -1615,7 +1818,9 @@ fn route(head: &[u8], options: &WebOptions) -> Route {
         let origin = match single(headers, "origin") {
             Err(()) => return refuse(400),
             Ok(None) => None,
-            Ok(Some(origin)) if !origin_allowed(origin, host, options) => return refuse(403),
+            Ok(Some(origin)) if !origin_allowed_by(origin, host, options, &rule) => {
+                return refuse(403);
+            }
             Ok(Some(origin)) => Some(origin.to_string()),
         };
         // As a WebSocket handshake reads them, so that nothing passes here that its
@@ -1722,7 +1927,18 @@ fn route(head: &[u8], options: &WebOptions) -> Route {
 
 /// Whether an `Origin` may open the WebSocket of a request whose `Host` is
 /// `host`, by the options' policy (see [`OriginPolicy`]).
+#[cfg(test)]
 fn origin_allowed(origin: &str, host: &str, options: &WebOptions) -> bool {
+    let rule = HostRule {
+        reach: options.reach,
+        listed: &options.allowed_hosts,
+        local: None,
+    };
+    origin_allowed_by(origin, host, options, &rule)
+}
+
+/// As the doc above, with the request's own Host rule.
+fn origin_allowed_by(origin: &str, host: &str, options: &WebOptions, rule: &HostRule<'_>) -> bool {
     if origin == "null" {
         return options.allow_null_origin;
     }
@@ -1745,7 +1961,7 @@ fn origin_allowed(origin: &str, host: &str, options: &WebOptions) -> bool {
                     || options.origin_list.holds(&o)
             }
         }
-        OriginPolicy::LocalNetwork => host_allowed(rest, &options.allowed_hosts),
+        OriginPolicy::LocalNetwork => host_allowed(rest, rule),
     }
 }
 

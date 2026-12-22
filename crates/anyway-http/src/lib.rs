@@ -11,9 +11,13 @@ extern crate alloc;
 #[macro_use]
 extern crate std;
 
+#[cfg(feature = "tokio")]
+pub mod api;
 pub mod authority;
 pub mod guard;
 pub mod head;
+#[cfg(feature = "tokio")]
+pub mod hosts;
 #[cfg(feature = "tokio")]
 pub mod io;
 #[cfg(feature = "tokio")]

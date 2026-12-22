@@ -25,7 +25,11 @@
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
-use crate::authority::host_allowed;
+use core::net::IpAddr;
+use core::ops::Deref;
+
+use crate::authority::{HostRule, Reach, host_allowed};
+use crate::head::UncheckedRequest;
 
 /// The request headers a preflight is answered with: only those the APIs
 /// here read from a browser's request.
@@ -43,6 +47,12 @@ pub enum Cors {
     Any,
     /// Every origin may read; only these may write.
     AnyRead(Vec<String>),
+    /// No page at all: a request that has an `Origin`, whatever its
+    /// method, is refused. For what only programs read (metrics, say): a
+    /// browser sends no `Origin` on a plain navigation or an `<img>`, but
+    /// it does on every `fetch` from another origin, and those are the
+    /// requests whose answer a page could try to use.
+    NoPages,
 }
 
 impl Default for Cors {
@@ -61,6 +71,7 @@ impl Cors {
         match self {
             Cors::Any => true,
             Cors::Listed(list) | Cors::AnyRead(list) => Cors::listed(list, origin),
+            Cors::NoPages => false,
         }
     }
 
@@ -79,6 +90,7 @@ impl Cors {
                     (!changes_state(method)).then(|| "*".into())
                 }
             }
+            Cors::NoPages => None,
         }
     }
 }
@@ -111,6 +123,8 @@ pub struct Checked<'a> {
     pub origin: Option<&'a str>,
     /// The `Content-Type` header.
     pub content_type: Option<&'a str>,
+    /// Whether the request asks to upgrade to WebSocket.
+    pub websocket: bool,
 }
 
 /// A request the guard refused.
@@ -122,9 +136,18 @@ pub struct Refusal {
     pub reason: &'static str,
 }
 
-/// The `Host` and `Origin` checks. `hosts`: the hosts served beside this
-/// network's (see [`host_allowed`]).
-pub fn check_source(req: &Checked<'_>, cors: &Cors, hosts: &[String]) -> Result<(), Refusal> {
+/// The `Host` and `Origin` checks.
+///
+/// - A `Host` the rule does not serve: 403, for every method. No `Host`:
+///   400 when the method can change state.
+/// - An `Origin` under [`Cors::NoPages`]: 403, for every method.
+/// - An `Origin` on a request that can change state: 403 unless the
+///   policy lets that origin write.
+/// - An `Origin` on a WebSocket upgrade: 403 unless the policy lets that
+///   origin read. A browser applies no CORS to a WebSocket: it sends the
+///   handshake from any page and gives the page every message, so the
+///   server's check of `Origin` is the only one there is.
+pub fn check_source(req: &Checked<'_>, cors: &Cors, hosts: &HostRule<'_>) -> Result<(), Refusal> {
     match req.host {
         Some(host) if !host_allowed(host, hosts) => {
             return Err(Refusal {
@@ -140,13 +163,25 @@ pub fn check_source(req: &Checked<'_>, cors: &Cors, hosts: &[String]) -> Result<
         }
         _ => {}
     }
-    if let Some(origin) = req.origin
-        && changes_state(req.method)
-        && !cors.allows_write(origin)
-    {
+    let Some(origin) = req.origin else {
+        return Ok(());
+    };
+    if matches!(cors, Cors::NoPages) {
+        return Err(Refusal {
+            code: 403,
+            reason: "no web page may use this",
+        });
+    }
+    if changes_state(req.method) && !cors.allows_write(origin) {
         return Err(Refusal {
             code: 403,
             reason: "this origin may not change anything through the API",
+        });
+    }
+    if req.websocket && cors.allows(origin, "GET").is_none() {
+        return Err(Refusal {
+            code: 403,
+            reason: "this origin may not open a WebSocket here",
         });
     }
     Ok(())
@@ -165,9 +200,69 @@ pub fn check_body_type(req: &Checked<'_>) -> Result<(), Refusal> {
 }
 
 /// All three checks.
-pub fn check(req: &Checked<'_>, cors: &Cors, hosts: &[String]) -> Result<(), Refusal> {
+pub fn check(req: &Checked<'_>, cors: &Cors, hosts: &HostRule<'_>) -> Result<(), Refusal> {
     check_source(req, cors, hosts)?;
     check_body_type(req)
+}
+
+/// What a listener lets in.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Policy {
+    /// Which pages may read and write.
+    pub cors: Cors,
+    /// Who the listener is for ([`Reach`]).
+    pub reach: Reach,
+    /// Hosts served beside the rule's own ([`HostRule::listed`]).
+    pub hosts: Vec<String>,
+}
+
+/// A request that passed the guard: the only kind a handler is given.
+/// It reads as the [`UncheckedRequest`] it was made from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Request {
+    inner: UncheckedRequest,
+}
+
+impl Deref for Request {
+    type Target = UncheckedRequest;
+
+    fn deref(&self) -> &UncheckedRequest {
+        &self.inner
+    }
+}
+
+impl Request {
+    /// The request, its checks behind it.
+    pub fn into_inner(self) -> UncheckedRequest {
+        self.inner
+    }
+}
+
+/// The guard: all of [`check`] on a request as read, for a connection
+/// whose local address is `local` (see [`HostRule::local`]). The only
+/// way to a [`Request`].
+pub fn admit(
+    request: UncheckedRequest,
+    policy: &Policy,
+    local: Option<IpAddr>,
+) -> Result<Request, Refusal> {
+    let rule = HostRule {
+        reach: policy.reach,
+        listed: &policy.hosts,
+        local,
+    };
+    check(
+        &Checked {
+            method: &request.method,
+            host: request.host.as_deref(),
+            origin: request.origin.as_deref(),
+            content_type: request.content_type.as_deref(),
+            websocket: request.websocket_key.is_some(),
+        },
+        &policy.cors,
+        &rule,
+    )?;
+    Ok(Request { inner: request })
 }
 
 #[cfg(test)]
@@ -195,6 +290,7 @@ mod tests {
             host: Some("127.0.0.1"),
             origin,
             content_type: ct,
+            websocket: false,
         }
     }
 
@@ -208,26 +304,48 @@ mod tests {
             let e = check(
                 &req("POST", Some("http://evil.example"), Some("text/plain")),
                 cors,
-                &[],
+                &HostRule::default(),
             );
             assert_eq!(e.unwrap_err().code, 403);
             // And with the right type (after a preflight it could not pass).
-            let e = check(&req("PATCH", Some("http://evil.example"), json), cors, &[]);
+            let e = check(
+                &req("PATCH", Some("http://evil.example"), json),
+                cors,
+                &HostRule::default(),
+            );
             assert_eq!(e.unwrap_err().code, 403);
             assert_eq!(
-                check(&req("DELETE", Some("null"), None), cors, &[])
-                    .unwrap_err()
-                    .code,
+                check(
+                    &req("DELETE", Some("null"), None),
+                    cors,
+                    &HostRule::default()
+                )
+                .unwrap_err()
+                .code,
                 403
             );
             // Reads are answered (without the CORS header, the handler's part).
-            assert!(check(&req("GET", Some("http://evil.example"), None), cors, &[]).is_ok());
+            assert!(
+                check(
+                    &req("GET", Some("http://evil.example"), None),
+                    cors,
+                    &HostRule::default()
+                )
+                .is_ok()
+            );
         }
         for cors in [&listed, &read_any] {
-            assert!(check(&req("PATCH", Some("http://ok.example"), json), cors, &[]).is_ok());
+            assert!(
+                check(
+                    &req("PATCH", Some("http://ok.example"), json),
+                    cors,
+                    &HostRule::default()
+                )
+                .is_ok()
+            );
         }
         // A controller that is not a browser sends no Origin.
-        assert!(check(&req("POST", None, json), &listed, &[]).is_ok());
+        assert!(check(&req("POST", None, json), &listed, &HostRule::default()).is_ok());
         // Whoever writes must say JSON, also under the open policy.
         for cors in [&listed, &Cors::Any] {
             for ct in [
@@ -236,16 +354,20 @@ mod tests {
                 Some("application/x-www-form-urlencoded"),
             ] {
                 assert_eq!(
-                    check(&req("POST", None, ct), cors, &[]).unwrap_err().code,
+                    check(&req("POST", None, ct), cors, &HostRule::default())
+                        .unwrap_err()
+                        .code,
                     415
                 );
                 assert_eq!(
-                    check(&req("PUT", None, ct), cors, &[]).unwrap_err().code,
+                    check(&req("PUT", None, ct), cors, &HostRule::default())
+                        .unwrap_err()
+                        .code,
                     415
                 );
             }
         }
-        assert!(check(&req("DELETE", None, None), &listed, &[]).is_ok());
+        assert!(check(&req("DELETE", None, None), &listed, &HostRule::default()).is_ok());
     }
 
     #[test]
@@ -253,10 +375,98 @@ mod tests {
         let cors = Cors::Any;
         let mut r = req("GET", None, None);
         r.host = Some("evil.example");
-        assert_eq!(check(&r, &cors, &[]).unwrap_err().code, 403);
+        assert_eq!(
+            check(&r, &cors, &HostRule::default()).unwrap_err().code,
+            403
+        );
         r.host = None;
-        assert!(check(&r, &cors, &[]).is_ok());
+        assert!(check(&r, &cors, &HostRule::default()).is_ok());
         r.method = "DELETE";
-        assert_eq!(check(&r, &cors, &[]).unwrap_err().code, 400);
+        assert_eq!(
+            check(&r, &cors, &HostRule::default()).unwrap_err().code,
+            400
+        );
+    }
+
+    /// A browser sends a WebSocket handshake from any page and applies
+    /// no CORS to it: the `Origin` check is the server's alone.
+    #[test]
+    fn a_page_cannot_open_a_websocket_without_being_let() {
+        let ws = |origin| Checked {
+            websocket: true,
+            ..req("GET", origin, None)
+        };
+        let listed = Cors::Listed(vec!["http://ok.example".into()]);
+        let evil = Some("http://evil.example");
+        let none = HostRule::default();
+        assert_eq!(check(&ws(evil), &listed, &none).unwrap_err().code, 403);
+        assert_eq!(
+            check(&ws(evil), &Cors::default(), &none).unwrap_err().code,
+            403
+        );
+        assert_eq!(
+            check(&ws(Some("null")), &listed, &none).unwrap_err().code,
+            403
+        );
+        // The same GET with no upgrade is answered (CORS withholds it).
+        assert!(check(&req("GET", evil, None), &listed, &none).is_ok());
+        // A program (no Origin), a listed page, and the policies that let
+        // every page read.
+        assert!(check(&ws(None), &listed, &none).is_ok());
+        assert!(check(&ws(Some("http://ok.example")), &listed, &none).is_ok());
+        assert!(check(&ws(evil), &Cors::Any, &none).is_ok());
+        assert!(check(&ws(evil), &Cors::AnyRead(vec![]), &none).is_ok());
+    }
+
+    #[test]
+    fn no_pages_refuses_every_origin_whatever_the_method() {
+        let none = HostRule::default();
+        for method in ["GET", "HEAD", "OPTIONS", "POST", "DELETE"] {
+            for origin in ["http://evil.example", "http://127.0.0.1", "null"] {
+                let r = req(method, Some(origin), Some("application/json"));
+                assert_eq!(check(&r, &Cors::NoPages, &none).unwrap_err().code, 403);
+            }
+        }
+        assert!(check(&req("GET", None, None), &Cors::NoPages, &none).is_ok());
+        assert_eq!(Cors::NoPages.allows("http://127.0.0.1", "GET"), None);
+        assert!(!Cors::NoPages.allows_write("http://127.0.0.1"));
+    }
+
+    #[test]
+    fn only_the_guard_makes_a_request() {
+        let head = |text: &str| crate::head::parse_head(text.as_bytes()).unwrap().0;
+        let policy = Policy::default();
+        let ok = admit(
+            head("GET /x HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"),
+            &policy,
+            None,
+        )
+        .unwrap();
+        assert_eq!((ok.method.as_str(), ok.target.as_str()), ("GET", "/x"));
+        for (text, code) in [
+            ("GET /x HTTP/1.1\r\nHost: evil.example\r\n\r\n", 403),
+            (
+                "POST /x HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: http://evil.example\r\nContent-Type: application/json\r\nContent-Length: 0\r\n\r\n",
+                403,
+            ),
+            (
+                "POST /x HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: text/plain\r\nContent-Length: 0\r\n\r\n",
+                415,
+            ),
+            (
+                "GET /x HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: http://evil.example\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n",
+                403,
+            ),
+        ] {
+            assert_eq!(
+                admit(head(text), &policy, None).unwrap_err().code,
+                code,
+                "{text}"
+            );
+        }
+        // The connection's own address, routable or not, is a Host served.
+        let text = "GET /x HTTP/1.1\r\nHost: 203.0.113.5:8080\r\n\r\n";
+        assert_eq!(admit(head(text), &policy, None).unwrap_err().code, 403);
+        assert!(admit(head(text), &policy, Some("203.0.113.5".parse().unwrap())).is_ok());
     }
 }

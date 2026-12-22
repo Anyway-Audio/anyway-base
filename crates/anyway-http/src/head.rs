@@ -24,9 +24,12 @@ pub const MAX_BODY_BYTES: usize = 256 * 1024;
 /// The most header fields read.
 pub const MAX_HEADERS: usize = 64;
 
-/// A request as read.
+/// A request as read, and **not checked**: nothing here says that its
+/// `Host` is one the listener serves, that the page behind its `Origin`
+/// may make it, or that its peer may be answered. A handler is given a
+/// [`crate::guard::Request`], which only [`crate::guard::admit`] makes.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Request {
+pub struct UncheckedRequest {
     /// The method.
     pub method: String,
     /// The request target (path and query).
@@ -69,7 +72,7 @@ fn has_token(value: &str, token: &str) -> bool {
 
 /// Parses a complete head (through its blank line). `Err` is the status to
 /// refuse it with.
-pub fn parse_head(head: &[u8]) -> Result<(Request, usize), u16> {
+pub fn parse_head(head: &[u8]) -> Result<(UncheckedRequest, usize), u16> {
     let mut headers = [httparse::EMPTY_HEADER; MAX_HEADERS];
     let mut parsed = httparse::Request::new(&mut headers);
     match parsed.parse(head) {
@@ -80,14 +83,18 @@ pub fn parse_head(head: &[u8]) -> Result<(Request, usize), u16> {
     }
     let version = parsed.version.ok_or(400u16)?;
     let target = parsed.path.ok_or(400u16)?;
-    if !target.starts_with('/') {
+    // No control character in the request line either. The parser lets
+    // bytes above 0x7f through, and U+0080 to U+009F are controls written
+    // in two of them.
+    let method = parsed.method.ok_or(400u16)?;
+    if !target.starts_with('/') || !value_is_clean(target) || !value_is_clean(method) {
         return Err(400);
     }
-    let mut r = Request {
-        method: parsed.method.ok_or(400u16)?.to_string(),
+    let mut r = UncheckedRequest {
+        method: method.to_string(),
         target: target.to_string(),
         close: version == 0,
-        ..Request::default()
+        ..UncheckedRequest::default()
     };
     let (mut hosts, mut length, mut upgrade, mut connection_upgrade, mut ws_version, mut key) =
         (0usize, None::<usize>, false, false, false, None);
@@ -265,7 +272,7 @@ mod tests {
     use super::*;
     use alloc::vec;
 
-    fn head(text: &str) -> Result<(Request, usize), u16> {
+    fn head(text: &str) -> Result<(UncheckedRequest, usize), u16> {
         parse_head(text.replace('\n', "\r\n").as_bytes())
     }
 
@@ -418,5 +425,21 @@ mod tests {
             text.starts_with("HTTP/1.1 413 Content Too Large\r\n")
                 && text.ends_with("Connection: close\r\n\r\nContent Too Large")
         );
+    }
+
+    /// Found by the fuzzer: U+009E in the target, two bytes above 0x7f.
+    #[test]
+    fn a_control_character_in_the_request_line_is_refused() {
+        for line in [
+            "GET /nmos\u{9e} HTTP/1.1",
+            "GET /a\u{85}b HTTP/1.1",
+            "GET /a\u{7f} HTTP/1.1",
+        ] {
+            let head = format!("{line}\r\nHost: 127.0.0.1\r\n\r\n");
+            assert_eq!(parse_head(head.as_bytes()).err(), Some(400), "{line:?}");
+        }
+        // Other text above ASCII is a target like any other.
+        let head = "GET /caf\u{e9} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n";
+        assert!(parse_head(head.as_bytes()).is_ok());
     }
 }
