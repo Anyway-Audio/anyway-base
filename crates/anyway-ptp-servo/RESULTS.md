@@ -327,13 +327,40 @@ RMS ns, the Kalman servo with the crystal model beside it (10 seeds):
 | four in a row 1 ms off, the 1,500 s after | 17.7 | 37,010 | 16.8 |
 | the fifth 1 ms off, readings 30 to 1,500 | 17.3 | 3,450 | 16.5 |
 
-Where it is still the worse one: noise of 5 µs, a reading a second, has a
-p99.9 of 6.6 µs against the Kalman servo's 5.0 (RMS 1.21 against 1.13).
-Outliers in a row that are less than about 20 times the reading noise
-cannot always be told from a rate that begins to move; five of 300 ns
-moved it by 460 ns in one trial. In holdover three of the standard
-deviations it states held in 98.5 % of trials or more, for five kinds of
-clock, 60 and 600 s on.
+A second review (2026-12-22) found two more faults, both mended. A rule
+that took three bad readings in proportion for a jump of the rate moved
+the clock by 198 µs after 18, 36 and 54 µs; it is gone, and so is a
+second rule for quick jumps. With stamps of a coarse tick the noise was
+taken for none and good readings were passed over; it is now at least the
+tick's own.
+
+Over the reviewer's 804 varied cases (runs of 2 to 10 bad readings, 3 to
+1,000 times the noise, equal, rising and of random size; steps, jumps,
+heavy shares of outliers, coarse ticks; 1 and 8 readings a second), the
+error was over 1.5 times the Kalman servo's, and 20 ns more, in 269
+before and is in 148 now.
+
+**Where it is still the worse one**, and the reason it is not the default:
+
+- 136 of the 148 are runs of bad readings. The worst of fewer than eight
+  readings: 3.1 µs against 0.7 (five of random size, about 30 times the
+  noise); rising runs of about ten times the noise, 1.6 to 2.9 µs against
+  0.1 to 0.2. The first ones pass the gate and turn the rate a little.
+  Runs of eight or more are taken for a step.
+- 11 are shares of 10 to 30 % of outliers on both sides, 50 or 1,000
+  times the noise: at 20 %, 2.7 µs against 0.46.
+- Noise of 5 µs, a reading a second: p99.9 6.4 µs against 3.2 (RMS 1.19
+  against 0.98).
+- Without the bracket's warning, the hotter of the first session's runs
+  has a p99 of 237 ns, where the removed quick rule had 99. With it, no
+  figure of the recorded runs in this file has changed.
+
+In holdover three of the standard deviations it states held in 98.5 % of
+trials or more, for five kinds of clock, 60 and 600 s on.
+
+It takes 2.3 kB (`KalmanServo`: 280 bytes) and 0.6 to 1.3 µs a sample on
+a laptop, some 15 times the Kalman servo. **Not measured** on a small
+device; a Raspberry Pi 5 is the first to do.
 
 ### Modelled: read rate and reading noise
 

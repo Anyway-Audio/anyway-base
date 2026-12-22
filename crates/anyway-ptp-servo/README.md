@@ -19,8 +19,11 @@ use it.
 - `AdaptiveServo`: a bank of two-state Kalman filters, from an OCXO's
   wander to well beyond a hot Raspberry Pi's, steering from whichever has
   lately predicted the readings best: no oscillator model to give. On
-  trial: no program's default yet. It takes 2.3 kB, and about 0.7 µs a
-  sample on a laptop.
+  trial: no program's default yet. Short runs of bad readings disturb it
+  more than they do `KalmanServo` (`RESULTS.md`, "Outliers"). It takes
+  2.3 kB against 280 bytes, and some 15 times as long a sample (about
+  1 µs on a laptop; not yet measured on a small device): on a small
+  device take `KalmanServo`.
 - `BracketWatch`: from the width of a reading's bracket, a warning that
   the clock's rate is about to move, for `Servo::expect_change`.
 - `PiServo`: a proportional-integral servo. It is meant to behave as

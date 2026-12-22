@@ -42,13 +42,20 @@
 //!   intervals, those far beyond their median left out. A stated noise
 //!   (`measurement_std_ns`) is used until there are five of them, and not
 //!   after.
+//! * Stamps with a coarse tick give the same offset again and again, and
+//!   second differences of 0: the noise is at least the tick's own, from
+//!   the least distance between one offset and the next.
 //! * A reading further from the prediction than `gate_sigma` standard
-//!   deviations is passed over. Not so when more follow on the same side:
-//!   a second, further off than the first, that a clock as wide as a
-//!   crystal can be would give (its rate has begun to move); a third, when
-//!   the three are off in proportion to time (its rate has jumped); or the
-//!   `gate_max_run`th in a row (a step). A jump or a step is taken as what
-//!   it is: the rest of what the filters know stays.
+//!   deviations is passed over, unless it is the `gate_max_run`th in a row
+//!   on the same side: then the clock has moved. How far the run drifted
+//!   is a jump of its rate, the rest a step; what the filters know
+//!   otherwise stays. So a real jump is followed eight readings late.
+//!   There is no quicker rule: each one tried took some run of bad
+//!   readings for a jump.
+//! * What it does worse than [`crate::KalmanServo`]: two to seven bad
+//!   readings in a row of about 5 to 30 times the noise can get in, and
+//!   put it up to 3 µs off where the Kalman servo is 0.1 to 1 µs off
+//!   (`RESULTS.md`, "Outliers").
 //! * Steering: the frequency is set to cancel the chosen filter's rate
 //!   and remove its offset over `steer_intervals` intervals (1: all of it
 //!   by the next reading, as the estimate is already filtered).
@@ -111,10 +118,8 @@ impl Default for AdaptiveConfig {
 
 /// The smallest reading variance it will believe, ns² (0.5 ns).
 const R_FLOOR: f64 = 0.25;
-/// The filter followed until there are readings to choose by, and the one
-/// asked whether a clock could do what the filter followed finds unlikely:
-/// as wide as a crystal can be (2 × 10⁻⁸ at 1 s with the default first
-/// filter).
+/// The filter followed until there are readings to choose by: as wide as a
+/// crystal can be (2 × 10⁻⁸ at 1 s with the default first filter).
 const CRYSTAL: usize = 11;
 /// Second differences the reading noise is estimated from.
 const DIFFERENCES: usize = 128;
@@ -175,12 +180,11 @@ impl Filter {
         p[0][0] + 2.0 * t * p[0][1] + t * t * p[1][1] + q * t * t * t / 3.0
     }
 
-    /// The clock moved by `nu` from what was predicted, all at once, or
-    /// (`over_s`) as its rate jumped that long ago: the uncertainty is
-    /// widened in that direction, so that the next update takes the move
-    /// for what it is and leaves the rest of the state alone.
-    fn moved(&mut self, nu: f64, over_s: Option<f64>) {
-        let rate = over_s.map_or(0.0, |t| nu / t);
+    /// The clock has moved by `nu` from what was predicted, and its rate
+    /// by `rate`: the uncertainty is widened in that direction, so that the
+    /// next update takes the move for what it is and leaves the rest of
+    /// what is known alone.
+    fn moved(&mut self, nu: f64, rate: f64) {
         self.p[0][0] += nu * nu;
         self.p[0][1] += nu * rate;
         self.p[1][0] = self.p[0][1];
@@ -215,10 +219,14 @@ pub struct AdaptiveServo {
     /// reading's variance, and how many there are.
     differences: [f64; DIFFERENCES],
     seen: usize,
+    /// The last offset, and the least distance between two in a row that
+    /// were not the same: among the last few, and in the 128 before.
+    last_offset: f64,
+    tick: [f64; 2],
     /// The readings gated in a row, all on one side: how many, how far off
-    /// the first two were, and over what time.
+    /// the first was, and how long ago.
     gated_run: u32,
-    run_first: [f64; 2],
+    run_first: f64,
     run_s: f64,
     gated: u64,
     rejected: u64,
@@ -231,9 +239,9 @@ enum Verdict {
     Use,
     /// An outlier, as far as can be told: not used.
     PassOver,
-    /// The last of a run that is no outlier: a step, or (`Some`) a jump of
-    /// the rate that long ago, s.
-    Moved(Option<f64>),
+    /// The last of a run that is no outlier: the clock or the reference
+    /// has moved, and its rate by this much, ppb.
+    Moved(f64),
 }
 
 fn sq(x: f64) -> f64 {
@@ -263,8 +271,10 @@ impl AdaptiveServo {
             warned_s: 0.0,
             differences: [0.0; DIFFERENCES],
             seen: 0,
+            last_offset: 0.0,
+            tick: [f64::INFINITY; 2],
             gated_run: 0,
-            run_first: [0.0; 2],
+            run_first: 0.0,
             run_s: 0.0,
             gated: 0,
             rejected: 0,
@@ -322,6 +332,8 @@ impl AdaptiveServo {
         self.u2 = u;
         self.dt1 = 0.0;
         self.seen = 0;
+        self.last_offset = s.offset_ns;
+        self.tick = [f64::INFINITY; 2];
         self.gated_run = 0;
     }
 
@@ -369,7 +381,36 @@ impl AdaptiveServo {
             sum += x;
             n += 1.0;
         }
-        self.r = (sum / n / MEAN_SQUARE_WITHIN_3).max(R_FLOOR);
+        self.r = (sum / n / MEAN_SQUARE_WITHIN_3)
+            .max(R_FLOOR)
+            .max(self.coarse());
+    }
+
+    /// Notes how far a reading's offset is from the last's: stamps with a
+    /// coarse tick give no offsets closer together than that, unless they
+    /// are the same.
+    fn learn_tick(&mut self, offset_ns: f64) {
+        let apart = abs(offset_ns - self.last_offset);
+        self.last_offset = offset_ns;
+        if self.count % DIFFERENCES as u64 == 0 {
+            self.tick = [f64::INFINITY, self.tick[0]];
+        }
+        if apart > 0.0 {
+            self.tick[0] = self.tick[0].min(apart);
+        }
+    }
+
+    /// The variance of a reading for the tick alone, ns². With offsets that
+    /// are most often the same, the second differences are 0 and say
+    /// nothing. For fine stamps this is next to nothing.
+    fn coarse(&self) -> f64 {
+        let tick = self.tick[0].min(self.tick[1]);
+        if tick.is_finite() {
+            // An even spread over one tick.
+            tick * tick / 12.0
+        } else {
+            0.0
+        }
     }
 
     /// Whether a reading at `u`, `dt` after the last, is to be used.
@@ -385,44 +426,20 @@ impl AdaptiveServo {
             self.gated_run = 0;
             return Verdict::Use;
         }
-        if self.gated_run > 0 && (nu > 0.0) != (self.run_first[0] > 0.0) {
+        if self.gated_run > 0 && (nu > 0.0) != (self.run_first > 0.0) {
             // On the other side: not one move.
             self.gated_run = 0;
         }
-        if self.gated_run == 0 {
+        self.gated_run += 1;
+        if self.gated_run == 1 {
+            self.run_first = nu;
             self.run_s = 0.0;
         } else {
-            // A second one, on the same side and further off: the filter
-            // followed may be too sure of a rate that has begun to move.
-            // If a clock as wide as a crystal can be would do this, it is
-            // the clock. (Like outliers in a row are equally far off.)
-            let mut wide = self.filters[CRYSTAL.max(self.chosen)];
-            wide.predict(dt);
-            if abs(nu) > 1.25 * abs(self.run_first[0])
-                && sq(u - wide.theta) <= sq(self.cfg.gate_sigma) * (wide.p[0][0] + self.r)
-            {
-                self.gated_run = 0;
-                return Verdict::Use;
-            }
+            self.run_s += dt;
         }
-        self.gated_run += 1;
-        self.run_s += dt;
-        match self.gated_run {
-            1 | 2 => self.run_first[self.gated_run as usize - 1] = nu,
-            3 => {
-                // Off by 1, 2 and 3 parts: the rate jumped before the
-                // first. A step, or a run of like outliers, is 1, 1, 1.
-                let [a, b] = [self.run_first[1], nu].map(|x| x / self.run_first[0]);
-                if (1.5..3.0).contains(&a) && (2.2..4.5).contains(&b) {
-                    self.gated_run = 0;
-                    return Verdict::Moved(Some(self.run_s));
-                }
-            }
-            _ => {}
-        }
-        if self.gated_run >= self.cfg.gate_max_run.max(1) {
+        if self.gated_run >= self.cfg.gate_max_run.max(2) {
             self.gated_run = 0;
-            return Verdict::Moved(None);
+            return Verdict::Moved((nu - self.run_first) / self.run_s);
         }
         self.gated += 1;
         Verdict::PassOver
@@ -431,7 +448,9 @@ impl AdaptiveServo {
 
 impl Servo for AdaptiveServo {
     fn sample(&mut self, s: &Sample) -> Decision {
-        if !s.is_finite() {
+        // Past what a count of nanoseconds holds, it is no clock's, and its
+        // square need not be a number.
+        if !s.is_finite() || abs(s.offset_ns) > i64::MAX as f64 {
             self.rejected += 1;
             return self.hold(ServoState::Unlocked);
         }
@@ -456,6 +475,7 @@ impl Servo for AdaptiveServo {
         self.control += (self.freq - self.freq0) * dt;
         let u = s.offset_ns - self.control;
         self.count += 1;
+        self.learn_tick(s.offset_ns);
         self.learn_r(u, dt);
         self.u1 = self.u2;
         self.u2 = u;
@@ -470,10 +490,10 @@ impl Servo for AdaptiveServo {
             let nu = u - f.theta;
             match verdict {
                 Verdict::PassOver => continue,
-                Verdict::Moved(over_s) => {
+                Verdict::Moved(rate) => {
                     // No filter foresees a jump: it says nothing of which
                     // is the better one.
-                    f.moved(nu, over_s);
+                    f.moved(nu, rate);
                 }
                 Verdict::Use if first => f.err = nu * nu,
                 Verdict::Use => f.err += alpha * (nu * nu - f.err),
@@ -915,30 +935,96 @@ mod tests {
         assert!(worst_late < 200.0, "{worst_late}");
     }
 
-    /// A rate that begins to move while a quiet filter is followed: the
-    /// first reading outside the gate is passed over, the next ones are
-    /// not (with no warning given).
+    /// Runs of bad readings that rise, as while a queue fills, or that are
+    /// of any size: shorter than eight they are never taken for a move of
+    /// the clock. (With a rule that took three in proportion for a jump of
+    /// the rate, 18, 36 and 54 µs moved it by 198 µs.) What gets in is a
+    /// first one or two near the gate, and that costs microseconds.
     #[test]
-    fn a_rate_that_begins_to_move_is_not_taken_for_outliers() {
-        for seed in 0..8 {
-            let (mut s, mut rng) = (servo(), Rng::new(seed));
-            let (mut theta, mut y, mut worst) = (0.0, 0.0, 0.0_f64);
-            for i in 0..660 {
+    fn rising_and_uneven_runs_are_passed_over() {
+        let mut worst: f64 = 0.0;
+        for dt in [1.0, 0.125] {
+            for size in [90.0, 180.0, 540.0, 1.8e3, 1.8e4] {
+                for run in 2..=7 {
+                    for (rises, seed) in [(true, 1), (true, 2), (false, 3), (false, 4)] {
+                        let mut s = servo();
+                        let o = loop_with(&mut s, 600, dt, seed, |k, r| {
+                            let shape = r.gauss().abs() + 0.3;
+                            match k.checked_sub(400) {
+                                Some(j) if j < run && rises => size * (j + 1) as f64,
+                                Some(j) if j < run => size * shape,
+                                _ => 0.0,
+                            }
+                        });
+                        worst = o[400..].iter().fold(worst, |a, x| a.max(x.abs()));
+                    }
+                }
+            }
+        }
+        assert!(worst < 4_000.0, "{worst} ns");
+    }
+
+    /// Bad readings on either side in turn are not one move of the clock,
+    /// however many.
+    #[test]
+    fn a_run_on_both_sides_is_no_step() {
+        let mut s = servo();
+        let o = loop_with(&mut s, 600, 1.0, 1, |k, _| match k.checked_sub(400) {
+            Some(j) if j < 12 => 1e6 * [1.0, -1.0][j % 2],
+            _ => 0.0,
+        });
+        let worst = o[400..].iter().fold(0.0_f64, |a, x| a.max(x.abs()));
+        assert!(worst < 500.0, "{worst} ns");
+    }
+
+    /// An offset no clock can have does not spoil the servo.
+    #[test]
+    fn an_absurd_offset_is_refused() {
+        for offset_ns in [1e160, -1e300, 1e30] {
+            let mut s = servo();
+            for k in 0..40 {
                 let d = s.sample(&Sample {
-                    local_ns: i * 1_000_000_000,
-                    offset_ns: theta + 18.0 * rng.gauss(),
+                    local_ns: k * 1_000_000_000,
+                    offset_ns: if k % 7 == 3 { offset_ns } else { 5.0 },
                     delay_ns: None,
                     source: StampSource::Hardware,
                 });
-                if (600..606).contains(&i) {
-                    y -= 40.0;
-                }
-                theta += y + d.freq_ppb;
-                if i >= 600 {
-                    worst = worst.max(theta.abs());
-                }
+                assert!(d.freq_ppb.is_finite() && d.freq_ppb.abs() < 1e4, "{d:?}");
             }
-            assert!(worst < 450.0, "seed {seed}: {worst} ns");
+        }
+    }
+
+    /// Stamps with a coarse tick give the same offset again and again: the
+    /// second differences are mostly 0, and the noise is the tick's, not
+    /// none. (Before, half the readings were gated, and the error was twice
+    /// the Kalman servo's or more.)
+    #[test]
+    fn coarse_stamps_are_not_taken_for_perfect_ones() {
+        for (tick, dt) in [(8.0, 0.125), (40.0, 1.0), (1_000.0, 0.125), (1_000.0, 1.0)] {
+            let run = |s: &mut dyn Servo| {
+                let (mut clock, mut read) = (Rng::new(7), Rng::new(8));
+                s.set_interval(dt);
+                let (mut theta, mut y, mut sum) = (0.0_f64, 500.0, 0.0);
+                for k in 0..4_000 {
+                    let read_at = theta + 0.1 * tick * read.gauss();
+                    let d = s.sample(&Sample {
+                        local_ns: (k as f64 * dt * 1e9) as i64,
+                        offset_ns: (read_at / tick).round() * tick,
+                        delay_ns: None,
+                        source: StampSource::Hardware,
+                    });
+                    theta += (y + d.freq_ppb) * dt;
+                    y += 1.75 * 3.0_f64.sqrt() * dt.sqrt() * clock.gauss();
+                    if k >= 1_000 {
+                        sum += theta * theta;
+                    }
+                }
+                (sum / 3_000.0_f64).sqrt()
+            };
+            let mut s = servo();
+            let (a, k) = (run(&mut s), run(&mut kalman()));
+            assert!(s.gated() < 40, "{tick} ns at {dt} s: {} gated", s.gated());
+            assert!(a < 1.25 * k, "{tick} ns at {dt} s: {a} against {k}");
         }
     }
 
