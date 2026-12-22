@@ -707,9 +707,9 @@ pub const DEPARTURES: &[Departure] = &[
         ),
         "anyway-ntpd, not installed on Clock yet. The clause is plain prose, no RFC 2119 word. \
          [client] steer_on = \"filter\" gives the RFC's rule for comparison; it is not a \
-         switch, since our servo is not tuned for it. Simulated, not measured: with a servo \
-         told a suitable interval the rule is still 5 to 11 times worse. Not compared with \
-         RFC 5905's own discipline",
+         switch, since our servo is not tuned for it. Simulated, not measured: ours is about 29 \
+         times better on a LAN and 6 on a quiet internet path, and no better on a noisy \
+         public pool. Not compared with RFC 5905's own discipline",
     ),
     noted(
         d(
