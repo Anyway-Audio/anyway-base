@@ -104,6 +104,10 @@ fn not_offered(e: &io::Error) -> bool {
 /// A method the driver does not have is not tried again. One that fails
 /// now and then is: a card may be busy, and the next method is worse.
 ///
+/// A reading can block: the driver may wait for the card, for its lock or
+/// for a slow bus, and there is no time limit to set. Read on a thread that
+/// holds nothing others wait for.
+///
 /// Opening the device needs the right to read it (root's, by default);
 /// reading needs nothing more. The card's clock may be on TAI: see
 /// [`crate::Timescale`].

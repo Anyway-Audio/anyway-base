@@ -73,6 +73,7 @@ pub use pi::{PiConfig, PiServo};
 /// gains and noise from it, and a caller must never mix a hardware receive
 /// stamp with a software transmit stamp in one sample.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum StampSource {
     /// Stamped by the network interface's PTP hardware clock.
     Hardware,
@@ -148,6 +149,7 @@ impl Exchange {
 
 /// The state a servo reports, as linuxptp's servos do.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ServoState {
     /// Still collecting; the clock should not be touched beyond the
     /// frequency given (which is the one already set).
@@ -188,6 +190,7 @@ pub struct Estimate {
 
 /// Which servo it is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ServoKind {
     /// [`PiServo`].
     Pi,
