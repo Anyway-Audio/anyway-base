@@ -5,7 +5,7 @@
 //! to one that reads the same.
 #![no_main]
 
-use anyway_trust::{MAX_PEERS, PeerBook};
+use anyway_trust::{PeerBook, MAX_PEERS};
 use libfuzzer_sys::fuzz_target;
 
 fuzz_target!(|data: &[u8]| {

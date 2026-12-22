@@ -8,8 +8,8 @@
 
 use anyway_trust::rand_core::{TryCryptoRng, TryRng};
 use anyway_trust::{
-    Approver, CODE_LIFE_MS, Channel, Fingerprint, MAX_PENDING, Purpose, REQUEST_BURST,
-    REQUEST_REFILL_MS, Requester, ShownCode,
+    Approver, Channel, Fingerprint, Purpose, Requester, ShownCode, CODE_LIFE_MS, MAX_PENDING,
+    REQUEST_BURST, REQUEST_REFILL_MS,
 };
 use libfuzzer_sys::fuzz_target;
 

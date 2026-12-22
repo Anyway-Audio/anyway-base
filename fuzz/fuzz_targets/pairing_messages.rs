@@ -5,7 +5,7 @@
 //! written the same.
 #![no_main]
 
-use anyway_trust::{Challenge, Code, Decision, Hello, MAX_MESSAGE_BYTES, Reveal, name_ok};
+use anyway_trust::{name_ok, Challenge, Code, Decision, Hello, Reveal, MAX_MESSAGE_BYTES};
 use libfuzzer_sys::fuzz_target;
 
 fuzz_target!(|data: &[u8]| {
