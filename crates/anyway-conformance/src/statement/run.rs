@@ -4,7 +4,7 @@
 //! Reading the facts, writing the statements, and the check CI runs.
 
 use std::borrow::ToOwned;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::format;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -14,7 +14,7 @@ use std::vec::Vec;
 
 use super::facts::{Evidence, Facts, ProductFacts};
 use super::names::{self, Crate, Test};
-use super::render::{MARK, render, render_index};
+use super::render::{MARK, render_for, render_index};
 use super::workflow::{self, Step};
 
 /// The repository the evidence is looked up in: its tests, the steps of
@@ -78,7 +78,7 @@ impl Sources {
                 && dir.ends_with(".github/workflows")
                 && (name.ends_with(".yml") || name.ends_with(".yaml"))
             {
-                workflow::steps_in(&text(&path)?, &mut self.steps);
+                workflow::steps_in(&text(&path)?, &name, &mut self.steps);
             }
         }
         Ok(())
@@ -90,9 +90,22 @@ impl Sources {
         self.tests.get(name).map_or(&[], Vec::as_slice)
     }
 
-    /// The steps of this name; an error when there are none that count.
+    /// The steps of this name; an error when there are none that count,
+    /// and when the name is in more than one workflow. Evidence names a
+    /// step without its workflow, and another workflow may run at other
+    /// times or never (`on:` is not read): its step must not stand in for
+    /// the one that is meant.
     fn steps(&self, name: &str) -> Result<Vec<&Step>, String> {
         let all: Vec<&Step> = self.steps.iter().filter(|s| s.name == name).collect();
+        let files: BTreeSet<&str> = all.iter().map(|s| s.file.as_str()).collect();
+        if files.len() > 1 {
+            let files: Vec<&str> = files.into_iter().collect();
+            return Err(format!(
+                "the CI step \"{name}\" is in more than one workflow ({}): give it a name of \
+                 its own in one, as evidence names a step without its workflow",
+                files.join(", ")
+            ));
+        }
         let refused = all.iter().find_map(|s| s.refused.clone());
         let count: Vec<&Step> = all.into_iter().filter(|s| s.refused.is_none()).collect();
         match (count.is_empty(), refused) {
@@ -100,6 +113,17 @@ impl Sources {
             (true, Some(why)) => Err(format!("the CI step \"{name}\" {why}")),
             (true, None) => Err(format!("no CI step named \"{name}\"")),
         }
+    }
+
+    /// The CI step a piece of evidence names, when a step of that name
+    /// that counts is in a job that runs for a pull request only once it
+    /// is ready to merge.
+    fn when_ready<'a>(&self, e: &'a Evidence) -> Option<&'a str> {
+        let (Evidence::Ci(name) | Evidence::CiTest { step: name, .. }) = e else {
+            return None;
+        };
+        let held = |s: &&Step| s.name == *name && s.refused.is_none() && s.when_ready;
+        self.steps.iter().any(|s| held(&s)).then_some(name.as_str())
     }
 
     /// Why a piece of evidence is not there to look at, if it is not.
@@ -215,6 +239,7 @@ impl Job {
         names.retain(|n| n.ends_with(".toml") && n != "product.toml");
         names.sort();
         let mut all = Vec::new();
+        let mut ready = Vec::new();
         let mut problems = Vec::new();
         for name in &names {
             let facts = Facts::parse(name, &text(&self.facts.join(name))?)?;
@@ -225,13 +250,16 @@ impl Job {
                 ));
             }
             problems.extend(facts.problems(product.product));
+            let mut when_ready = BTreeSet::new();
             for s in facts.statements() {
                 for e in &s.evidence {
                     if let Some(what) = sources.missing(e) {
                         problems.push(format!("{} {}: {what}", facts.standard.key(), s.id));
                     }
+                    when_ready.extend(sources.when_ready(e));
                 }
             }
+            ready.push(when_ready.len());
             all.push(facts);
         }
         if !problems.is_empty() {
@@ -239,7 +267,13 @@ impl Job {
         }
         let mut out: BTreeMap<String, String> = all
             .iter()
-            .map(|f| (format!("{}.md", f.standard.key()), render(&product, f)))
+            .zip(ready)
+            .map(|(f, n)| {
+                (
+                    format!("{}.md", f.standard.key()),
+                    render_for(&product, f, n),
+                )
+            })
             .collect();
         out.insert("README.md".to_owned(), render_index(&product, &all));
         Ok(out)

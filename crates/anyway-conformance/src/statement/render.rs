@@ -503,8 +503,15 @@ fn mark(out: &mut String, from: &str) {
     );
 }
 
-/// One standard's statement.
+/// One standard's statement. It says nothing of when CI evidence runs:
+/// that is known with the workflows, which [`super::Job`] reads.
 pub fn render(product: &ProductFacts, facts: &Facts) -> String {
+    render_for(product, facts, 0)
+}
+
+/// [`render`], where `when_ready` of the CI steps named are in jobs that
+/// run for a pull request only once it is ready to merge.
+pub(super) fn render_for(product: &ProductFacts, facts: &Facts, when_ready: usize) -> String {
     let who = product.name.as_str();
     let std = facts.standard;
     let mut out = String::new();
@@ -587,6 +594,18 @@ pub fn render(product: &ProductFacts, facts: &Facts) -> String {
         count(rests.pieces.len(), "distinct piece"),
         rests.alone.values().max().unwrap_or(&0)
     );
+    if when_ready > 0 {
+        let _ = writeln!(
+            out,
+            "- **When the evidence runs:** {when_ready} of the CI steps named here {} in a job \
+             that runs for a pull request only once it is ready to merge: not for a draft, and \
+             not for one of dependabot's. So a change merged from one of dependabot's own pull \
+             requests was not tested by {} before the merge, only by a later run. Outside pull \
+             requests the job runs whenever its workflow does; when that is, is not read here.",
+            if when_ready == 1 { "is" } else { "are" },
+            if when_ready == 1 { "it" } else { "them" }
+        );
+    }
     if let Some(missing) = facts.unanswered().filter(|m| !m.is_empty()) {
         let _ = writeln!(out, "- **Not answered here:** {}.", missing.join(", "));
     }
