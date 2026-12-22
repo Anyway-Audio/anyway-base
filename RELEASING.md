@@ -94,15 +94,28 @@ here first, remove the patch, then release the product.
 
 ## A new crate
 
-crates.io ties a trusted publisher to a crate that exists, so the first
-version of a new name needs the owner once:
+crates.io gives a trusted publisher only to a crate that exists (its
+publish endpoint refuses a trusted-publishing token for a new name:
+"Publish the crate manually, first"; read in crates.io's source on
+2026-12-22). So the first version of a new name needs the owner once,
+after the run:
 
-1. The owner publishes the first version by hand from the release tag
-   (`cargo publish -p <name> --locked`, with a token made for that one
-   publish and revoked after), or the run publishes the crates before it
-   and stops at the new one with its name.
-2. The owner adds the trusted publisher to the new crate (next section).
-3. The run is started again with the same tag and goes on.
+1. The run publishes every crate whose name exists, leaves the new
+   names out, and ends with one command in its summary.
+2. The owner runs that command at the release tag, with a crates.io
+   token whose only scope is `publish-new`:
+
+       git fetch --tags && git checkout v<version>
+       cargo publish --locked -p <new-name> [-p <new-name> ...]
+
+   Cargo publishes them in dependency order. The crates they depend on
+   are on crates.io already, from step 1.
+3. The owner adds the trusted publisher to each new crate (next
+   section) and revokes the token.
+
+A crate here that depends on a new name cannot be published by the run
+before step 2: the run fails at it, and is started again with the same
+tag after step 2.
 
 A crate must say `stability` in its manifest before it can be released
 (`scripts/workspace-crates.py` fails otherwise).

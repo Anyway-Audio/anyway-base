@@ -67,6 +67,10 @@ repository and are in
 - `anyway-stream-proto`: a description with no `a=ptime` is read as
   AES67-2023 7.2.1's required packet, 48 frames at 44.1 kHz too (and 96
   at 88.2 kHz); it was a millisecond's 44 (and 88).
+- `anyway-dns` (`std` feature): the socket driver is built on `socket2`
+  0.6 (was 0.5) and, on Windows, `windows-sys` 0.101 (was 0.61).
+  Neither is part of the crate's API. A program that also uses `socket2`
+  0.5 or `windows-sys` 0.61 itself builds both versions until it moves.
 
 ## 0.1.0-beta.8
 
