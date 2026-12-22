@@ -7,12 +7,17 @@ name = "anyway-base-fuzz"
 version = "0.0.0"
 dependencies = [
  "anyway-dns",
+ "anyway-link-core",
  "anyway-stream-proto",
  "libfuzzer-sys",
 ]
 
 [[package]]
 name = "anyway-dns"
+version = "0.1.0-beta.8"
+
+[[package]]
+name = "anyway-link-core"
 version = "0.1.0-beta.8"
 
 [[package]]
