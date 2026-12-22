@@ -154,6 +154,20 @@ fn live(mode: u8, mut rest: &[u8]) {
         report.last_closed.as_ref().map(|c| c.number),
         (closed > 0).then_some(closed)
     );
+    // Good only by evidence: a window judged good, and nothing failed,
+    // warned or unjudged, on a leg or in a window.
+    if report.outcome == anyway_analyzer::Outcome::Good {
+        let t = &report.totals;
+        assert!(t.windows_good > 0);
+        assert_eq!(
+            (t.windows_failed, t.windows_warned, t.windows_discarded),
+            (0, 0, 0)
+        );
+        assert!(report
+            .legs
+            .iter()
+            .all(|leg| leg.verdict.level != anyway_analyzer::Level::Fail));
+    }
     assert_eq!(report.legs.len(), 2);
     for window in report.last_window.iter().chain([&report.current]) {
         assert!(window.streams.len() <= 8, "{}", window.streams.len());

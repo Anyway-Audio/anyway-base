@@ -379,15 +379,54 @@ no capture and no privilege.
   comes, and when the clock the packets are timed on steps, back an
   hour or forward. A window ends at the first poll at or after its
   time.
-- Nothing that was not seen passes. A window in which a leg had no
-  packet, or none for more than 1 s before its end, fails, and says
-  which leg. Each leg has a verdict of its own,
-  `live_arrival`: a failure once no packet has come for 1 s (a bound of
-  this tool's own, and marked so), whether the leg never came or died;
-  it is of the moment of the last poll, so a stream that stops is seen
-  within a poll or two of that second, not at the window's end. The
-  totals' `worst` takes it. Before any packet and any window, `worst`
-  is "not measured", which a caller must not read as a pass.
+- Nothing that was not seen or not judged reads as good, and that is
+  held in one place: `Judgement`, which begins as "not judged" and is
+  good only by verdicts it was shown. A window's report is judged by it
+  as a capture's is; what each leg showed in the window is made
+  verdicts of that report first. `LiveReport::outcome` is the whole,
+  by the same type: good only when a window was judged good, none
+  failed or warned, none went unjudged, and no leg is silent now. One
+  window not judged makes the whole "not judged": it is not a warning,
+  and it is not good.
+- A leg is judged by the packets of a stream on it, not by any packet:
+  a leg is "expected" as a described address is, so a flow there is a
+  stream from its second packet that goes on from its first, and
+  packets that belong to no such flow are counted apart
+  (`stream_packets` against `packets`) and are the capture verdict
+  `described_traffic` of the window. A leg on which packets come and no
+  stream can be followed fails like a silent one.
+- Silence is measured for each leg, in each window and since the
+  start (`longest_silence_ns`): between two packets of a stream by
+  their own arrival times, held within what the caller's clock allows
+  (each came between two polls), so a step of the packets' clock is
+  neither taken for a silence nor hides one; and, while it lasts, from
+  the poll that took the last packet. A window in which a leg was
+  silent for more than 1 s fails (`live_silence`), wherever in the
+  window the silence fell; so does one with no packet of a stream.
+  Both bounds are this tool's own. The leg's verdict of the moment,
+  `live_arrival`, fails once no packet of a stream has come for 1 s,
+  whether the leg never came or died: a stream that stops is said
+  within a poll or two of that second, not at the window's end.
+- A change of the stream's source identifier on a leg is counted
+  (`source_changes`, in the window, the leg and the totals) and warns
+  (`live_source_changed`).
+- The caller's clock is held to what `poll` asks of it. A poll more
+  than 1 s after the one before (`LATE_POLL_NS`) means the caller was
+  away: when packets came in that time is not known, so the window
+  then open is closed and not judged (`late_polls`). A `now` earlier
+  than the one before means the clock went back: how long the window
+  lasted is not known, so it is closed and not judged
+  (`caller_clock_back`), every time kept on that clock is moved by the
+  step, and windows go on from the new time. One wild value far ahead
+  is a late poll and then a step back. In neither case do windows stop
+  closing, and a stream that died is still said within a second.
+- A test puts a fault of a random kind, size and place into 300 runs
+  (a silence, a silence and a new source, loss from then on, a burst
+  lost, a new source, a step of the packets' clock either way, a
+  caller away, a caller's clock stepping back, numbers in no order, a
+  stream that dies) and holds that no run reads good and that a window
+  of each does not; and that the same runs with no fault read good in
+  every window.
 - Windows keep memory bound: one `Analyzer` at a time, and one more
   while a window that has ended waits to be judged. Each stream's place
   in its numbering (the sequence state of the offline analyzer, whole),
@@ -435,8 +474,8 @@ no capture and no privilege.
 Anyway Route calls this once for each stream it receives: `tap(n)`, the
 writer to the receive thread, a `LiveAnalyzer` beside its other state,
 `poll(now)` a few times a second and more often than the tap fills (a
-tap of 4096 records holds 4 s of 1 ms packets). `anyway analyze --live` (Anyway Stream) is
-the same on a socket of its own.
+tap of 4096 records holds 4 s of 1 ms packets). `anyway analyze --live`
+(Anyway Stream) is the same on a socket of its own.
 
 ## Packets sent in bursts
 
@@ -475,10 +514,11 @@ Words only; the layout is a later pass. Everything named is a field of
 
 A stream's row in the routing page, always:
 
-- One state: good, warning, failing, or not measured, from
-  `totals.worst`, with the one verdict that set it in words. It is
-  "good" only when `totals.windows` is over 0 and `worst` is a pass or
-  information: no window judged yet is "not measured". A leg whose
+- One state: good, warning, failing, or not judged, from
+  `LiveReport::outcome` and nothing else, with the one verdict that set
+  it in words. The page does not work it out again from `worst` or the
+  counts: the library makes it in one place so that "not judged" cannot
+  come out as good. A leg whose
   `live_arrival` fails is shown as "no packets" with `silent_ns`, at
   once, and not as the last window's state.
 - When a window closes, its own word from `last_closed`: "not judged"

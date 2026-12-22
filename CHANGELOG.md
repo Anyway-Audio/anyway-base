@@ -56,7 +56,16 @@ repository and are in
   window the tap dropped records in is said to be not judged
   (`last_closed`); sequence state is carried between windows, so a
   packet late across a window's end is not a loss; a report gives 4
-  streams a leg at most. PTP path delay is kept
+  streams a leg at most. From its third review: a leg is judged
+  by the packets of a stream on it, so packets that make no stream
+  fail it; each window and the totals keep every leg's longest
+  silence and its changes of source, and a silence of over 1 s
+  anywhere in a window fails it (`live_silence`,
+  `live_source_changed`); a poll that comes over 1 s late, or a
+  caller's clock that goes back, leaves its window not judged and is
+  counted (`late_polls`, `caller_clock_back`), and windows go on; and
+  `LiveReport::outcome` is the whole, made by `Judgement`: one window
+  not judged keeps it from being good. PTP path delay is kept
   as a series for each requester, with a new verdict,
   `ptp_path_delay_jumps`. A measurement of senders that send 2 or 4
   packets a wake (`tests/burst_capture.rs`; the answer is in the

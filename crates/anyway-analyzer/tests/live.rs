@@ -8,9 +8,9 @@
 use std::net::{IpAddr, Ipv4Addr};
 
 use anyway_analyzer::live::{
-    LiveAnalyzer, LiveLeg, LiveOptions, LiveReport, Record, Stamp, TapWriter, tap,
+    LiveAnalyzer, LiveLeg, LiveOptions, LiveReport, Record, Stamp, TapWriter, WindowSummary, tap,
 };
-use anyway_analyzer::{CaptureClock, Level, Options};
+use anyway_analyzer::{CaptureClock, Level, Options, Outcome};
 
 const START: i64 = 1_797_897_600_000_000_000;
 const MS: i64 = 1_000_000;
@@ -278,7 +278,7 @@ fn a_stream_that_stops_fails_every_window_after() {
     assert!(
         closed
             .why
-            .contains("no packet came on leg 1 for the last 1.1 s"),
+            .contains("no packet of a stream came on leg 1 for 1.1 s within it"),
         "{}",
         closed.why
     );
@@ -296,7 +296,13 @@ fn a_stream_that_stops_fails_every_window_after() {
         (5, true, Level::Fail)
     );
     assert_eq!(closed.packets, vec![0]);
-    assert!(closed.why.contains("no packet"), "{}", closed.why);
+    assert!(
+        closed
+            .why
+            .contains("no packet of a stream came on leg 1 in it"),
+        "{}",
+        closed.why
+    );
     let last = report.last_window.as_ref().unwrap();
     assert_eq!(last.worst, Level::Fail, "{last}");
     let leg = &report.legs[0];
@@ -325,7 +331,12 @@ fn a_leg_that_never_comes_fails_and_so_does_no_stream_at_all() {
     let report = live.report();
     assert_eq!(report.legs[0].verdict.level, Level::Pass);
     assert_eq!(report.legs[1].verdict.level, Level::Fail);
-    assert!(report.legs[1].verdict.text.contains("No packet has come"));
+    assert!(
+        report.legs[1]
+            .verdict
+            .text
+            .contains("No packet of a stream has come")
+    );
     assert_eq!(report.legs[1].silent_ns, None);
     assert_eq!(report.totals.worst, Level::Fail);
     assert_eq!(report.totals.windows, 1);
@@ -354,16 +365,16 @@ fn a_leg_that_never_comes_fails_and_so_does_no_stream_at_all() {
 fn a_window_the_tap_missed_records_in_is_not_judged() {
     let (writer, reader) = tap(256);
     let mut live = LiveAnalyzer::new(reader, &[leg()], Some(SDP), options()).unwrap();
-    // The reader does not poll from 2.7 s to 3.7 s: the tap of 256
+    // The reader does not poll from 2.7 s to 3.6 s: the tap of 256
     // fills in the second window only, after the first was judged.
     for ms in 0..9000u32 {
         writer.push(&record(ms));
-        if ms % 50 == 49 && !(2700..3700).contains(&ms) {
+        if ms % 50 == 49 && !(2700..3600).contains(&ms) {
             live.poll(i64::from(ms + 1) * MS);
         }
     }
     let report = live.report();
-    assert!(report.totals.records_missed > 700, "{:?}", report.totals);
+    assert!(report.totals.records_missed > 600, "{:?}", report.totals);
     assert_eq!(report.totals.windows_discarded, 1);
     assert_eq!(report.totals.windows, 3);
     // What the tap dropped is not the network's loss.
@@ -383,7 +394,7 @@ fn a_window_not_judged_is_said_to_be_so_when_it_closes() {
     let mut said = Vec::new();
     for ms in 0..5000u32 {
         writer.push(&record(ms));
-        if ms % 50 == 49 && !(2700..3700).contains(&ms) {
+        if ms % 50 == 49 && !(2700..3600).contains(&ms) {
             live.poll(i64::from(ms + 1) * MS);
             let closed = live.report().last_closed;
             if let Some(closed) = closed
@@ -413,7 +424,7 @@ fn records_dropped_while_a_window_waits_for_late_packets_discard_it_too() {
     let mut live = LiveAnalyzer::new(reader, &[leg()], Some(SDP), options()).unwrap();
     for ms in 0..7000u32 {
         writer.push(&record(ms));
-        if ms % 50 == 49 && !(2200..3200).contains(&ms) {
+        if ms % 50 == 49 && !(2200..3100).contains(&ms) {
             live.poll(i64::from(ms + 1) * MS);
         }
     }
@@ -574,12 +585,12 @@ fn dropped_records_discard_the_window_whatever_else_happens_there() {
         let mut r = record(ms);
         r.on_ptp = ms >= 3100;
         writer.push(&r);
-        if ms % 50 == 49 && !(2700..3700).contains(&ms) {
+        if ms % 50 == 49 && !(2700..3600).contains(&ms) {
             live.poll(i64::from(ms + 1) * MS);
         }
     }
     let report = live.report();
-    assert!(report.totals.records_missed > 700);
+    assert!(report.totals.records_missed > 600);
     assert_eq!(report.totals.windows_discarded, 1, "{:?}", report.totals);
     assert_eq!(report.totals.windows, 2, "{:?}", report.totals);
     assert_eq!(report.totals.lost, 0);
@@ -660,4 +671,460 @@ fn another_source_that_stops_does_not_fail_the_stream_that_goes_on() {
     let window = report.last_window.as_ref().unwrap();
     assert_eq!(window.streams.len(), 1, "{window}");
     assert_eq!(window.streams[0].measures.ssrc, 7);
+}
+
+#[test]
+fn the_outcome_is_good_only_when_windows_were_judged_and_none_went_unjudged() {
+    let (writer, reader) = tap(8192);
+    let mut live = LiveAnalyzer::new(reader, &[leg()], Some(SDP), options()).unwrap();
+    assert_eq!(live.report().outcome, Outcome::NotJudged);
+    drive(&mut live, &writer, 0, 1500, |ms| vec![record(ms)]);
+    // Packets, and no whole window yet.
+    assert_eq!(live.report().outcome, Outcome::NotJudged);
+    drive(&mut live, &writer, 1500, 7000, |ms| vec![record(ms)]);
+    let report = live.report();
+    assert_eq!(report.outcome, Outcome::Good, "{report}");
+    assert_eq!(report.last_closed.as_ref().unwrap().outcome, Outcome::Good);
+    assert_eq!(report.totals.windows_good, 3);
+    let json = serde_json::to_value(&report).unwrap();
+    assert_eq!(json["outcome"], "good");
+
+    // One window the tap dropped records in: the whole is not good.
+    let (writer, reader) = tap(256);
+    let mut live = LiveAnalyzer::new(reader, &[leg()], Some(SDP), options()).unwrap();
+    for ms in 0..9000u32 {
+        writer.push(&record(ms));
+        if ms % 50 == 49 && !(2700..3600).contains(&ms) {
+            live.poll(i64::from(ms + 1) * MS);
+        }
+    }
+    let report = live.report();
+    assert_eq!(report.totals.windows_good, 3);
+    assert_eq!(report.outcome, Outcome::NotJudged, "{report}");
+    assert!(
+        report.to_string().contains("Outcome: not judged"),
+        "{report}"
+    );
+}
+
+#[test]
+fn packets_on_a_leg_that_make_no_stream_fail_it() {
+    // Numbers in no order from the one source: no stream is followed.
+    let (writer, reader) = tap(8192);
+    let mut live = LiveAnalyzer::new(reader, &[leg()], None, options()).unwrap();
+    drive(&mut live, &writer, 0, 5000, |ms| {
+        let mut r = record(ms);
+        r.sequence = (ms.wrapping_mul(40_503) % 65_536) as u16;
+        r.timestamp = ms.wrapping_mul(2_654_435_761);
+        vec![r]
+    });
+    let report = live.report();
+    assert_eq!(report.outcome, Outcome::Fail, "{report}");
+    assert_eq!(report.totals.windows, 2);
+    assert_eq!(report.totals.windows_failed, 2);
+    let first = &report.legs[0];
+    assert_eq!(first.verdict.level, Level::Fail, "{}", first.verdict.text);
+    assert!(
+        first.verdict.text.contains("no stream"),
+        "{}",
+        first.verdict.text
+    );
+    assert_eq!((first.packets, first.stream_packets), (5000, 0));
+    let closed = report.last_closed.as_ref().unwrap();
+    assert_eq!(closed.outcome, Outcome::Fail);
+    assert!(
+        closed.why.contains(
+            "no packet of a stream came on leg 1 in it (2000 packets that follow no stream did)"
+        ),
+        "{}",
+        closed.why
+    );
+
+    // A stream that loses every other packet from its first is one,
+    // and its loss is counted.
+    let (writer, reader) = tap(8192);
+    let mut live = LiveAnalyzer::new(reader, &[leg()], Some(SDP), options()).unwrap();
+    drive(&mut live, &writer, 0, 5000, |ms| match ms % 2 {
+        0 => vec![record(ms)],
+        _ => vec![],
+    });
+    let report = live.report();
+    assert_eq!(report.outcome, Outcome::Fail);
+    assert_eq!(report.legs[0].verdict.level, Level::Pass);
+    assert!(report.totals.lost >= 2400, "{:?}", report.totals);
+    assert_eq!(report.totals.windows_failed, 2);
+}
+
+#[test]
+fn a_silence_inside_a_window_fails_it_and_a_new_source_is_counted() {
+    // Windows of 10 s. The stream runs 1 s, is silent 7 s, and comes
+    // back from another source: all inside the first window.
+    let (writer, reader) = tap(8192);
+    let mut live = LiveAnalyzer::new(
+        reader,
+        &[leg()],
+        Some(SDP),
+        LiveOptions {
+            window_ns: 10 * SECOND,
+            ..options()
+        },
+    )
+    .unwrap();
+    drive(&mut live, &writer, 0, 12_000, |ms| match ms {
+        0..1000 => vec![record(ms)],
+        1000..8000 => vec![],
+        _ => {
+            let mut r = record(ms);
+            r.ssrc = 99;
+            vec![r]
+        }
+    });
+    let report = live.report();
+    let closed = report.last_closed.as_ref().unwrap();
+    assert_eq!((closed.number, closed.judged), (1, true));
+    assert_eq!(closed.outcome, Outcome::Fail, "{closed:?}");
+    assert!(
+        closed
+            .why
+            .contains("no packet of a stream came on leg 1 for 7.0 s within it"),
+        "{}",
+        closed.why
+    );
+    assert!((6_900 * MS..=7_100 * MS).contains(&closed.longest_silence_ns[0]));
+    assert_eq!(closed.source_changes, vec![1]);
+    let t = &report.totals;
+    assert!(
+        (6_900 * MS..=7_100 * MS).contains(&t.longest_silence_ns),
+        "{t:?}"
+    );
+    assert_eq!(t.source_changes, 1);
+    assert_eq!(t.windows_failed, 1);
+    let first = &report.legs[0];
+    assert_eq!(first.source_changes, 1);
+    assert!((6_900 * MS..=7_100 * MS).contains(&first.longest_silence_ns));
+    // Packets are coming again; what failed stays failed.
+    assert_eq!(first.verdict.level, Level::Pass);
+    assert_eq!(report.outcome, Outcome::Fail);
+
+    // A new source with no silence at all warns.
+    let (writer, reader) = tap(8192);
+    let mut live = LiveAnalyzer::new(reader, &[leg()], Some(SDP), options()).unwrap();
+    drive(&mut live, &writer, 0, 7000, |ms| {
+        let mut r = record(ms);
+        if ms >= 1000 {
+            r.ssrc = 99;
+        }
+        vec![r]
+    });
+    let report = live.report();
+    assert_eq!(report.totals.source_changes, 1);
+    assert_eq!(report.totals.windows_warned, 1, "{:?}", report.totals);
+    assert_eq!(report.outcome, Outcome::Warn);
+}
+
+#[test]
+fn a_poll_that_comes_far_too_late_leaves_its_window_not_judged() {
+    // The stream dies at 3.2 s; the caller is away from 3.0 s to 9.0 s.
+    let (writer, reader) = tap(8192);
+    let mut live = LiveAnalyzer::new(reader, &[leg()], Some(SDP), options()).unwrap();
+    let mut seen: Vec<WindowSummary> = Vec::new();
+    let mut failed_at = None;
+    for ms in 0..15_000u32 {
+        if ms < 3200 {
+            writer.push(&record(ms));
+        }
+        if ms % 50 == 49 && !(3000..9000).contains(&ms) {
+            live.poll(i64::from(ms + 1) * MS);
+            let report = live.report();
+            if let Some(closed) = report.last_closed
+                && seen.last().is_none_or(|c| c.number != closed.number)
+            {
+                seen.push(closed);
+            }
+            if failed_at.is_none() && report.legs[0].verdict.level == Level::Fail {
+                failed_at = Some(ms + 1);
+            }
+        }
+    }
+    let report = live.report();
+    assert_eq!(report.totals.late_polls, 1);
+    // The first window (to 2.05 s) was judged before the caller left.
+    assert_eq!((seen[0].number, seen[0].outcome), (1, Outcome::Good));
+    // The time the caller was away is one window, not judged; nothing
+    // after reads good.
+    assert_eq!(
+        (seen[1].judged, seen[1].outcome),
+        (false, Outcome::NotJudged)
+    );
+    assert!(
+        seen[1].why.contains("was not polled for 6.0 s"),
+        "{}",
+        seen[1].why
+    );
+    assert!(
+        seen[2..].iter().all(|c| c.outcome == Outcome::Fail),
+        "{seen:?}"
+    );
+    assert!(seen.len() >= 4, "{seen:?}");
+    // The dead stream is said within a second or so of the return.
+    assert!(
+        (10_000..=10_200).contains(&failed_at.unwrap()),
+        "{failed_at:?}"
+    );
+    assert_eq!(report.outcome, Outcome::Fail);
+
+    // A good stream and a caller away for 3 s: not good either.
+    let (writer, reader) = tap(8192);
+    let mut live = LiveAnalyzer::new(reader, &[leg()], Some(SDP), options()).unwrap();
+    for ms in 0..12_000u32 {
+        writer.push(&record(ms));
+        if ms % 50 == 49 && !(5000..8000).contains(&ms) {
+            live.poll(i64::from(ms + 1) * MS);
+        }
+    }
+    let report = live.report();
+    assert_eq!(report.totals.late_polls, 1);
+    assert_eq!(report.totals.windows_failed, 0, "{report}");
+    assert_eq!(report.outcome, Outcome::NotJudged);
+    assert!(
+        report.not_seen.join(" ").contains("was not polled"),
+        "{:?}",
+        report.not_seen
+    );
+}
+
+#[test]
+fn a_callers_clock_that_steps_back_or_jumps_does_not_stop_the_windows() {
+    // At 3 s the caller's clock steps back an hour and goes on from
+    // there. The stream dies at 8 s.
+    let (writer, reader) = tap(8192);
+    let mut live = LiveAnalyzer::new(reader, &[leg()], Some(SDP), options()).unwrap();
+    let hour = 3600 * SECOND;
+    let mut failed_at = None;
+    for ms in 0..14_000u32 {
+        if ms < 8000 {
+            writer.push(&record(ms));
+        }
+        if ms % 50 == 49 {
+            let now = i64::from(ms + 1) * MS;
+            live.poll(if ms >= 3000 { now - hour } else { now });
+            if failed_at.is_none() && live.report().legs[0].verdict.level == Level::Fail {
+                failed_at = Some(ms + 1);
+            }
+        }
+    }
+    let report = live.report();
+    let t = &report.totals;
+    assert_eq!(t.caller_clock_back, 1);
+    // Windows went on closing: 14 s is 6 or 7 of them, one not judged
+    // for the step.
+    assert!(t.windows + t.windows_discarded >= 6, "{t:?}");
+    assert_eq!(t.windows_discarded, 1, "{t:?}");
+    assert!(t.windows_failed >= 2, "{t:?}");
+    assert!(
+        (9_000..=9_200).contains(&failed_at.unwrap()),
+        "{failed_at:?}"
+    );
+    assert_eq!(report.outcome, Outcome::Fail);
+    assert!(
+        report.not_seen.join(" ").contains("clock went back"),
+        "{:?}",
+        report.not_seen
+    );
+
+    // One wild value far ahead, then the clock as it was.
+    let (writer, reader) = tap(8192);
+    let mut live = LiveAnalyzer::new(reader, &[leg()], Some(SDP), options()).unwrap();
+    let mut failed_at = None;
+    for ms in 0..14_000u32 {
+        if ms < 8000 {
+            writer.push(&record(ms));
+        }
+        if ms % 50 == 49 {
+            let now = i64::from(ms + 1) * MS;
+            live.poll(if ms == 3049 { i64::MAX } else { now });
+            if failed_at.is_none() && live.report().legs[0].verdict.level == Level::Fail {
+                failed_at = Some(ms + 1);
+            }
+        }
+    }
+    let report = live.report();
+    let t = &report.totals;
+    assert!(t.windows + t.windows_discarded >= 6, "{t:?}");
+    assert!(
+        t.windows_discarded >= 1 && t.windows_discarded <= 2,
+        "{t:?}"
+    );
+    assert!(
+        (9_000..=9_200).contains(&failed_at.unwrap()),
+        "{failed_at:?}"
+    );
+    assert_eq!(report.outcome, Outcome::Fail);
+}
+
+/// A small generator of numbers, the same on every run.
+struct Dice(u64);
+
+impl Dice {
+    fn next(&mut self) -> u64 {
+        self.0 = self
+            .0
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        self.0 >> 33
+    }
+
+    fn below(&mut self, n: u64) -> u64 {
+        self.next() % n
+    }
+}
+
+/// What is put into a run.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Fault {
+    None,
+    /// No packet for this many milliseconds, then the stream again.
+    Silence(u32),
+    /// As [`Fault::Silence`], and the stream comes back from another
+    /// source.
+    SilenceAndSource(u32),
+    /// One packet in this many is lost from then on.
+    Loss(u32),
+    /// This many packets lost in a row.
+    Burst(u32),
+    /// Another source takes over with no pause.
+    Source,
+    /// The clock the packets are timed on steps by this many
+    /// milliseconds.
+    PacketClock(i64),
+    /// The caller does not poll for this many milliseconds.
+    Away(u32),
+    /// The caller's clock steps back by this many milliseconds.
+    CallerBack(i64),
+    /// The numbers follow no order from then on.
+    NoOrder,
+    /// The stream stops for good.
+    Dies,
+}
+
+/// Runs a 1 ms stream with `fault` put in at `at` ms, for `after` ms
+/// more, with windows of 2 s and a poll every 50 ms; the windows as
+/// they closed, and the last report.
+fn run_with(
+    fault: Fault,
+    at: u32,
+    after: u32,
+    dice: &mut Dice,
+) -> (Vec<WindowSummary>, LiveReport) {
+    let (writer, reader) = tap(16_384);
+    let mut live = LiveAnalyzer::new(reader, &[leg()], Some(SDP), options()).unwrap();
+    let mut closed: Vec<WindowSummary> = Vec::new();
+    let mut caller_shift = 0i64;
+    let mut n = dice.below(65_536) as u32;
+    for ms in 0..at + after {
+        let since = ms.checked_sub(at);
+        // Timestamps by the time, numbers from anywhere.
+        let mut r = record(ms);
+        r.sequence = n as u16;
+        r.payload_hash = n;
+        let mut send = true;
+        match (fault, since) {
+            (Fault::Silence(length) | Fault::SilenceAndSource(length), Some(since)) => {
+                send = since >= length;
+                if matches!(fault, Fault::SilenceAndSource(_)) {
+                    r.ssrc = 99;
+                }
+            }
+            (Fault::Loss(every), Some(since)) => send = since % every != 0,
+            (Fault::Burst(length), Some(since)) => send = since >= length,
+            (Fault::Source, Some(_)) => r.ssrc = 99,
+            (Fault::PacketClock(step), Some(_)) => r.arrival_ns += step * MS,
+            (Fault::NoOrder, Some(_)) => {
+                r.sequence = dice.below(65_536) as u16;
+                r.timestamp = dice.next() as u32;
+            }
+            (Fault::Dies, Some(_)) => send = false,
+            _ => {}
+        }
+        // A sender that is silent sends nothing and numbers nothing; one
+        // whose packets are lost numbered them.
+        let numbered = send || matches!(fault, Fault::Loss(_) | Fault::Burst(_));
+        if send {
+            writer.push(&r);
+        }
+        if numbered {
+            n = n.wrapping_add(1);
+        }
+        if let (Fault::CallerBack(step), Some(0)) = (fault, since) {
+            caller_shift = -step * MS;
+        }
+        let away = matches!((fault, since), (Fault::Away(length), Some(since)) if since < length);
+        if ms % 50 == 49 && !away {
+            live.poll(i64::from(ms + 1) * MS + caller_shift);
+            if let Some(window) = live.report().last_closed
+                && closed.last().is_none_or(|c| c.number != window.number)
+            {
+                closed.push(window);
+            }
+        }
+    }
+    (closed, live.report())
+}
+
+/// The rule each review found broken in a new place, held for a stream
+/// as it is received: whatever fault is put into a run, of whatever
+/// size and wherever it falls against the windows and the polls, the
+/// run never reads good, and at least one window does not; and the
+/// same runs with no fault read good, so the rule is not held by
+/// failing everything.
+#[test]
+fn no_live_run_with_a_fault_reads_good() {
+    let mut dice = Dice(0x11fe);
+    for run in 0..300u32 {
+        let at = 300 + dice.below(9000) as u32;
+        let fault = match dice.below(10) {
+            0 => Fault::Silence(1200 + dice.below(7000) as u32),
+            1 => Fault::SilenceAndSource(1200 + dice.below(7000) as u32),
+            2 => Fault::Loss(2 + dice.below(500) as u32),
+            3 => Fault::Burst(1 + dice.below(4000) as u32),
+            4 => Fault::Source,
+            5 => {
+                let size = 20 + dice.below(3_600_000) as i64;
+                Fault::PacketClock(if dice.below(2) == 0 { size } else { -size })
+            }
+            6 => Fault::Away(1200 + dice.below(9000) as u32),
+            7 => Fault::CallerBack(100 + dice.below(7_200_000) as i64),
+            8 => Fault::NoOrder,
+            _ => Fault::Dies,
+        };
+        // Long enough for the fault to be over and its windows closed.
+        let length = match fault {
+            Fault::Silence(ms)
+            | Fault::SilenceAndSource(ms)
+            | Fault::Burst(ms)
+            | Fault::Away(ms) => ms,
+            _ => 0,
+        };
+        let after = length + 5200;
+        let (closed, report) = run_with(fault, at, after, &mut dice);
+        assert_ne!(
+            report.outcome,
+            Outcome::Good,
+            "run {run}: {fault:?} at {at} ms reads good:\n{report}"
+        );
+        assert!(
+            closed.iter().any(|c| c.outcome != Outcome::Good),
+            "run {run}: {fault:?} at {at} ms: every window reads good: {closed:?}"
+        );
+        // The same run with no fault is good in every window.
+        if run % 10 == 0 {
+            let (closed, report) = run_with(Fault::None, at, after, &mut dice);
+            assert_eq!(report.outcome, Outcome::Good, "run {run}:\n{report}");
+            assert!(closed.len() >= 2);
+            assert!(
+                closed.iter().all(|c| c.outcome == Outcome::Good),
+                "{closed:?}"
+            );
+        }
+    }
 }

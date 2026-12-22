@@ -191,6 +191,9 @@ pub struct Analyzer {
     descriptions: Vec<Described>,
     /// Which description is for a destination address and port.
     described: BTreeMap<(IpAddr, u16), usize>,
+    /// Addresses and ports a receiver takes a stream on ([`live`]): held
+    /// as described ones are, with or without a description.
+    expected: BTreeSet<(IpAddr, u16)>,
     /// Of flows dropped from the table at a described address: the
     /// packets of those that had shown no stream, and how many had.
     described_gone: BTreeMap<(IpAddr, u16), (u64, u64)>,
@@ -214,6 +217,20 @@ pub struct Analyzer {
     pending_left: usize,
 }
 
+/// What a packet a receiver read was ([`Analyzer::rtp_seen`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Seen {
+    /// It came late for a gap of the window before this one
+    /// ([`Analyzer::next_window`]).
+    pub(crate) earlier: bool,
+    /// It belongs to a flow that has shown itself a stream.
+    pub(crate) stream: bool,
+    /// How many packets of a stream this one adds: 1, or, when it is
+    /// the packet that shows the flow to be a stream, the flow's
+    /// packets so far.
+    pub(crate) counted: u64,
+}
+
 impl Analyzer {
     /// An analyzer that has seen nothing.
     pub fn new(options: Options) -> Analyzer {
@@ -224,6 +241,7 @@ impl Analyzer {
             order: Vec::new(),
             descriptions: Vec::new(),
             described: BTreeMap::new(),
+            expected: BTreeSet::new(),
             described_gone: BTreeMap::new(),
             ptp: ptp::Ptp::default(),
             pairs: Vec::new(),
@@ -241,6 +259,17 @@ impl Analyzer {
     /// With none, drops the stream with the fewest packets among those
     /// silent for [`EVICT_SILENT_NS`] that are not legs of a pair: a
     /// table full of streams that stopped must not keep a new one out.
+    /// Whether a stream is expected at this address and port: a
+    /// description names it, or a receiver takes a stream there.
+    fn named(&self, at: &(IpAddr, u16)) -> bool {
+        self.described.contains_key(at) || self.expected.contains(at)
+    }
+
+    /// A receiver takes a stream at this address and port ([`live`]).
+    pub(crate) fn expect(&mut self, at: (IpAddr, u16)) {
+        self.expected.insert(at);
+    }
+
     fn make_room(&mut self, now: i64) -> bool {
         while let Some(key) = self.unconfirmed.pop_front() {
             if self.streams.get(&key).is_some_and(|s| !s.confirmed) {
@@ -249,7 +278,7 @@ impl Analyzer {
                 self.evicted_packets += dropped.packets;
                 self.capture.flows_evicted += 1;
                 let at = (key.destination, key.port);
-                if self.described.contains_key(&at) {
+                if self.named(&at) {
                     self.described_gone.entry(at).or_default().0 += dropped.packets;
                 }
                 return true;
@@ -282,7 +311,7 @@ impl Analyzer {
         self.evicted_rtp += dropped.packets;
         self.capture.streams_evicted += 1;
         let at = (key.destination, key.port);
-        if self.described.contains_key(&at) {
+        if self.named(&at) {
             self.described_gone.entry(at).or_default().1 += 1;
         }
         true
@@ -393,8 +422,7 @@ impl Analyzer {
     /// giving the time, the addresses and what else is known (its own
     /// payload is not looked at). `receiver_ptp` says the time is PTP
     /// time: the receiver stamped it on a clock that follows the leader.
-    /// Returns whether the packet came late for a gap of the window
-    /// before this one ([`Analyzer::next_window`]). For [`live`].
+    /// Returns what the packet was ([`Seen`]). For [`live`].
     pub(crate) fn rtp_seen(
         &mut self,
         datagram: &Datagram<'_>,
@@ -402,7 +430,7 @@ impl Analyzer {
         payload_len: usize,
         payload: u32,
         receiver_ptp: bool,
-    ) -> bool {
+    ) -> Seen {
         let datagram = &Datagram {
             time_ns: datagram.time_ns.clamp(0, TIME_MAX_NS),
             ..*datagram
@@ -433,6 +461,7 @@ impl Analyzer {
         let mut next = Analyzer::new(self.options.clone());
         next.descriptions = self.descriptions.clone();
         next.described = self.described.clone();
+        next.expected = self.expected.clone();
         let place = |k: &Key| (k.source, k.destination, k.port);
         for key in &self.order {
             let stream = &self.streams[key];
@@ -458,7 +487,7 @@ impl Analyzer {
         payload_len: usize,
         payload: u32,
         receiver_ptp: bool,
-    ) -> bool {
+    ) -> Seen {
         let described = self
             .described
             .get(&(datagram.destination, datagram.destination_port))
@@ -474,10 +503,10 @@ impl Analyzer {
             if self.streams.len() >= FLOWS_MAX && !self.make_room(datagram.time_ns) {
                 self.capture.flows_not_followed += 1;
                 let at = (key.destination, key.port);
-                if self.described.contains_key(&at) {
+                if self.named(&at) {
                     self.described_gone.entry(at).or_default().0 += 1;
                 }
-                return false;
+                return Seen::default();
             }
             self.streams.insert(key, Stream::new(key, datagram));
             self.unconfirmed.push_back(key);
@@ -507,9 +536,9 @@ impl Analyzer {
             // A description names the address, not who may send to
             // it: a flow there is a stream once a second packet has
             // followed its first, and any other flow after more.
-            let least = match described {
-                Some(_) => 2,
-                None => u64::from(self.options.least_packets),
+            let least = match described.is_some() || self.named(&(key.destination, key.port)) {
+                true => 2,
+                false => u64::from(self.options.least_packets),
             };
             !stream.confirmed && stream.is_stream(least)
         };
@@ -528,7 +557,16 @@ impl Analyzer {
         {
             self.pair(key);
         }
-        earlier
+        let stream = &self.streams[&key];
+        Seen {
+            earlier,
+            stream: stream.confirmed,
+            counted: match (stream.confirmed, newly) {
+                (true, true) => stream.packets,
+                (true, false) => 1,
+                (false, _) => 0,
+            },
+        }
     }
 
     /// What the PTP domain a stream is held against says now: the domain
@@ -628,6 +666,10 @@ impl Analyzer {
                 ),
             )));
         }
+        let named = match self.expected.is_empty() {
+            true => "the described addresses",
+            false => "the addresses a stream is received on",
+        };
         // Each described address: the packets there that belong to no
         // stream that was followed, and the sources that were.
         let mut at: BTreeMap<(IpAddr, u16), (u64, BTreeSet<u32>, u64)> = BTreeMap::new();
@@ -638,14 +680,17 @@ impl Analyzer {
         }
         for (key, stream) in &self.streams {
             let place = (key.destination, key.port);
-            if !self.described.contains_key(&place) {
+            if !self.named(&place) {
                 continue;
             }
             let entry = at.entry(place).or_default();
             match stream.confirmed {
-                true => {
+                // A stream carried from a window before that sent
+                // nothing in this one is no source here.
+                true if stream.packets > 0 => {
                     entry.1.insert(key.ssrc);
                 }
+                true => {}
                 false => entry.0 += stream.packets,
             }
         }
@@ -660,7 +705,7 @@ impl Analyzer {
                 Level::Fail,
                 &[],
                 format!(
-                    "{unjudged} packet(s) were sent to described addresses and belong to no stream that could be followed; at {with_none} described address(es) no stream could be followed at all (the numbering follows no order, or too few packets came). Nothing of them is judged, and a described stream that cannot be followed fails: this judgement is this tool's own."
+                    "{unjudged} packet(s) were sent to {named} and belong to no stream that could be followed; at {with_none} of them no stream could be followed at all (the numbering follows no order, or too few packets came). Nothing of them is judged, and a stream that is expected and cannot be followed fails: this judgement is this tool's own."
                 ),
             )));
         } else if unjudged > 0 {
@@ -669,7 +714,7 @@ impl Analyzer {
                 Level::Warn,
                 &[],
                 format!(
-                    "{unjudged} packet(s) were sent to described addresses and belong to no stream that was followed (other sources, or packets whose numbering follows no order). Nothing of them is judged: this judgement is this tool's own."
+                    "{unjudged} packet(s) were sent to {named} and belong to no stream that was followed (other sources, or packets whose numbering follows no order). Nothing of them is judged: this judgement is this tool's own."
                 ),
             )));
         }
@@ -683,7 +728,7 @@ impl Analyzer {
                 Level::Warn,
                 &["RFC 3550 5.1"],
                 format!(
-                    "At {many} described address(es) more than one synchronisation source sent a stream: the sender began again with a new one, or more than one sender uses the address. Each is reported as a stream of its own. That this warns is this tool's own choice."
+                    "At {many} of {named} more than one synchronisation source sent a stream: the sender began again with a new one, or more than one sender uses the address. Each is reported as a stream of its own. That this warns is this tool's own choice."
                 ),
             )));
         }

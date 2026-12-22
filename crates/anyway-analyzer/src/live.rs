@@ -37,18 +37,30 @@ use anyway_stream_proto::rtp::RtpHeader;
 use anyway_stream_proto::sdp::SdpError;
 use serde::{Deserialize, Serialize};
 
-use crate::{Analyzer, Datagram, Level, Options, Report, StreamReport, Verdict};
+use crate::{
+    Analyzer, Datagram, Judgement, Level, Options, Outcome, Report, Seen, StreamReport, Verdict,
+};
 
 /// The version of [`LiveReport`]'s shape.
-pub const LIVE_SCHEMA: u32 = 2;
+pub const LIVE_SCHEMA: u32 = 3;
 /// How long after a window ends it is judged, at most: packets that
 /// come late for it in that time are counted in it.
 pub const GRACE_NS: i64 = 500_000_000;
 /// How long a leg may have no packet before it fails. This tool's own
 /// bound: no standard gives one.
 pub const SILENCE_NS: i64 = 1_000_000_000;
-/// The check of whether packets are coming on a leg.
+/// How long after a poll the next may come: after longer, the caller
+/// was away, and when packets came in that time is not known. The
+/// window then open is not judged.
+pub const LATE_POLL_NS: i64 = 1_000_000_000;
+/// The check of whether packets of a stream are coming on a leg now.
 pub const LIVE_ARRIVAL: &str = "live_arrival";
+/// The check, of a window, that no leg was without packets of a stream
+/// for more than [`SILENCE_NS`].
+pub const LIVE_SILENCE: &str = "live_silence";
+/// The check, of a window, that the stream's source identifier did not
+/// change on a leg.
+pub const LIVE_SOURCE: &str = "live_source_changed";
 /// The most streams reported one by one for each leg.
 const STREAMS_A_LEG: usize = 4;
 /// The window when [`LiveOptions::window_ns`] is not over 0: 10 s.
@@ -314,15 +326,18 @@ pub struct LiveOptions {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct LiveTotals {
-    /// Whole windows judged.
+    /// Whole windows judged: good, warned or failed.
     pub windows: u64,
+    /// Of those, the ones whose outcome was good.
+    pub windows_good: u64,
     /// Of those, the ones that failed: a verdict failed, or a leg had
-    /// no packet in it or none for more than [`SILENCE_NS`] before its
-    /// end.
+    /// no packet of a stream for more than [`SILENCE_NS`] in it.
     pub windows_failed: u64,
     /// Of those, the ones whose worst verdict was a warning.
     pub windows_warned: u64,
-    /// Windows not judged because the tap dropped records in them.
+    /// Windows not judged: the tap dropped records in them, the
+    /// analyzer was polled too late or the caller's clock went back
+    /// while they were open, or nothing in them could be judged.
     pub windows_discarded: u64,
     /// Records the tap dropped (the reader fell behind): not packets the
     /// network lost.
@@ -341,11 +356,24 @@ pub struct LiveTotals {
     pub discontinuities: u64,
     /// The largest TS-DF of any whole second, in nanoseconds.
     pub ts_df_max_ns: u64,
+    /// The longest time any leg had no packet of a stream, in
+    /// nanoseconds, to the precision of the polls.
+    pub longest_silence_ns: i64,
+    /// How many times the source identifier of the stream on a leg
+    /// changed, on every leg.
+    pub source_changes: u64,
+    /// How many times the analyzer was polled more than
+    /// [`LATE_POLL_NS`] after the poll before: the window then open is
+    /// not judged.
+    pub late_polls: u64,
+    /// How many times the caller's clock went back between two polls:
+    /// the window then open is not judged.
+    pub caller_clock_back: u64,
     /// The most serious of: every judged window's worst verdict, a
     /// failure in the window being closed or the one filling, and a
     /// leg with no packet ([`LiveReport::legs`]). A window not judged
-    /// adds nothing to it: see `windows_discarded`, and `windows` for
-    /// whether any was judged at all.
+    /// adds nothing to it: for one answer take [`LiveReport::outcome`],
+    /// which a window not judged keeps from being good.
     pub worst: Level,
 }
 
@@ -357,11 +385,18 @@ pub struct LegReport {
     pub leg: LiveLeg,
     /// Its packets since the start.
     pub packets: u64,
-    /// How long since its last packet was taken from the tap, to the
-    /// poll's precision; none when none ever came.
+    /// Of those, the packets of a stream that could be followed.
+    pub stream_packets: u64,
+    /// How long since its last packet of a stream was taken from the
+    /// tap, to the polls' precision; none when none ever came.
     pub silent_ns: Option<i64>,
-    /// Whether packets are coming on it (`live_arrival`): a failure
-    /// when none has come for [`SILENCE_NS`], this tool's own bound.
+    /// The longest it has had no packet of a stream, since the start.
+    pub longest_silence_ns: i64,
+    /// How many times the stream's source identifier changed on it.
+    pub source_changes: u64,
+    /// Whether packets of a stream are coming on it (`live_arrival`): a
+    /// failure when none has come for [`SILENCE_NS`], this tool's own
+    /// bound.
     pub verdict: Verdict,
 }
 
@@ -371,18 +406,24 @@ pub struct LegReport {
 pub struct WindowSummary {
     /// Its number, the first window being 1.
     pub number: u64,
-    /// Whether it was judged. A window the tap dropped records in is
-    /// not: its `worst` is [`Level::NotMeasured`], which is not a pass.
+    /// Whether it was judged. A window that was not has the outcome
+    /// "not judged" and the level [`Level::NotMeasured`]: not a pass.
     pub judged: bool,
-    /// Its worst verdict; a failure when a leg had no packet in it, or
-    /// none for more than [`SILENCE_NS`] before its end.
+    /// Its worst verdict.
     pub worst: Level,
+    /// What it comes to.
+    pub outcome: Outcome,
     /// Each leg's packets in it.
     pub packets: Vec<u64>,
+    /// The longest each leg had no packet of a stream in it (a silence
+    /// that began before it and ended in it, or still lasts, is whole).
+    pub longest_silence_ns: Vec<i64>,
+    /// How many times the source identifier changed on each leg in it.
+    pub source_changes: Vec<u64>,
     /// Packets lost in it, on every leg.
     pub lost: u64,
-    /// In words, why it failed for want of packets or was not judged;
-    /// empty otherwise.
+    /// In words, why it failed or warned for what the legs showed, or
+    /// was not judged; empty otherwise.
     pub why: String,
 }
 
@@ -394,6 +435,11 @@ pub struct LiveReport {
     pub schema: u32,
     /// The length of a window, in nanoseconds.
     pub window_ns: i64,
+    /// What the whole comes to as of the last poll, made in one place
+    /// ([`Judgement`]): good only when at least one window was judged
+    /// good, none failed or warned, none went unjudged, and no leg is
+    /// silent now. The one answer for a caller that wants one.
+    pub outcome: Outcome,
     /// The last whole window that was judged.
     pub last_window: Option<Report>,
     /// The newest window that closed, judged or not.
@@ -414,7 +460,18 @@ impl fmt::Display for LiveReport {
         let t = &self.totals;
         writeln!(
             f,
-            "Live: {} window(s) of {:.0} s judged ({} failed, {} warned); {} packets, {} lost, {} reordered, {} duplicate; largest TS-DF {:.1} µs",
+            "Outcome: {}{}",
+            self.outcome.word(),
+            match self.outcome {
+                Outcome::NotJudged if t.windows == 0 =>
+                    ": no whole window has been judged, which is not a pass",
+                Outcome::NotJudged => ": some windows were not judged, so the whole is not a pass",
+                _ => "",
+            }
+        )?;
+        writeln!(
+            f,
+            "Live: {} window(s) of {:.0} s judged ({} failed, {} warned); {} packets, {} lost, {} reordered, {} duplicate; largest TS-DF {:.1} µs; longest silence {:.1} s; {} change(s) of source",
             t.windows,
             self.window_ns as f64 / 1e9,
             t.windows_failed,
@@ -424,24 +481,21 @@ impl fmt::Display for LiveReport {
             t.reordered,
             t.duplicates,
             t.ts_df_max_ns as f64 / 1e3,
+            t.longest_silence_ns as f64 / 1e9,
+            t.source_changes,
         )?;
         if t.windows_discarded > 0 {
             writeln!(
                 f,
-                "  {} window(s) not judged: the tap dropped {} record(s) (this program fell behind; not the network's loss)",
-                t.windows_discarded, t.records_missed
+                "  {} window(s) not judged: the tap dropped {} record(s) (this program fell behind; not the network's loss), {} late poll(s), {} step(s) back of the caller's clock",
+                t.windows_discarded, t.records_missed, t.late_polls, t.caller_clock_back
             )?;
         }
         if let Some(closed) = &self.last_closed {
             // A window that failed for want of packets, or was not
             // judged, says so in its own words.
             match closed.why.is_empty() {
-                true => writeln!(
-                    f,
-                    "  window {}: {}",
-                    closed.number,
-                    closed.worst.word().trim()
-                )?,
+                true => writeln!(f, "  window {}: {}", closed.number, closed.outcome.word())?,
                 false => writeln!(f, "  window {}: {}", closed.number, closed.why)?,
             }
         }
@@ -467,15 +521,67 @@ impl fmt::Display for LiveReport {
     }
 }
 
+/// Why a window is not judged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Unjudged {
+    /// The tap dropped records in it.
+    TapDropped,
+    /// The analyzer was not polled for this long while it was open.
+    LatePoll(i64),
+    /// The caller's clock went back while it was open.
+    CallerClockBack,
+    /// Nothing in it could be judged.
+    Nothing,
+}
+
+impl Unjudged {
+    fn why(self) -> String {
+        match self {
+            Unjudged::TapDropped => "Not judged: the tap dropped records in it (the program that reads the tap fell behind), so what it would show as lost may not have been.".to_string(),
+            Unjudged::LatePoll(gap) => format!(
+                "Not judged: the analyzer was not polled for {:.1} s while it was open (it is to be polled a few times a second), so when packets came and when none did in that time is not known.",
+                gap as f64 / 1e9
+            ),
+            Unjudged::CallerClockBack => "Not judged: the caller's clock went back while it was open, so how long it lasted is not known.".to_string(),
+            Unjudged::Nothing => "Not judged: nothing in it could be judged.".to_string(),
+        }
+    }
+}
+
+/// What a leg showed in one window.
+#[derive(Debug, Clone, Copy, Default)]
+struct LegWindow {
+    packets: u64,
+    stream_packets: u64,
+    longest_silence_ns: i64,
+    source_changes: u64,
+}
+
+/// A leg since the start.
+#[derive(Debug, Clone, Copy, Default)]
+struct LegState {
+    packets: u64,
+    stream_packets: u64,
+    /// The caller's time at the poll that took its last packet of a
+    /// stream, and at the poll before that one: the packet came between.
+    heard_ns: Option<i64>,
+    heard_after_ns: i64,
+    /// That packet's own arrival time, on the packets' clock.
+    arrival_ns: i64,
+    /// The source identifier of its last packet of a stream.
+    ssrc: Option<u32>,
+    longest_silence_ns: i64,
+    source_changes: u64,
+    window: LegWindow,
+}
+
 /// A window that has ended and waits [`LiveAnalyzer`]'s grace for
 /// packets that come late for it.
 #[derive(Debug)]
 struct Closing {
     analyzer: Analyzer,
-    discard: bool,
-    packets: Vec<u64>,
-    /// How long each leg had been silent when the window ended.
-    silent_ns: Vec<i64>,
+    unjudged: Option<Unjudged>,
+    legs: Vec<LegWindow>,
     /// When it is judged, on the caller's clock.
     until_ns: i64,
 }
@@ -491,6 +597,11 @@ struct Closing {
 /// [`GRACE_NS`] after it ends (a quarter of a window when that is
 /// less): a packet that comes late for it within that time is counted
 /// in it as reordered, as it would have been had the window not ended.
+///
+/// Nothing reads as good that was not judged: a window begins as "not
+/// judged" and is good only by the verdicts of what was seen in it
+/// ([`Judgement`]), and the whole is good only when a window was and
+/// none failed, warned or went unjudged ([`LiveReport::outcome`]).
 #[derive(Debug)]
 pub struct LiveAnalyzer {
     reader: TapReader,
@@ -503,14 +614,12 @@ pub struct LiveAnalyzer {
     now_ns: i64,
     /// When the window filling ends.
     window_end_ns: i64,
-    /// The tap dropped records in the window filling.
-    discard: bool,
-    /// Each leg's packets in the window filling, and since the start;
-    /// and the time of the poll that last took one.
-    leg_window: Vec<u64>,
-    leg_packets: Vec<u64>,
-    leg_heard_ns: Vec<Option<i64>>,
+    /// Why the window filling will not be judged, if it will not.
+    unjudged: Option<Unjudged>,
+    state: Vec<LegState>,
     closing: Option<Closing>,
+    /// Windows closed, judged or not.
+    closed: u64,
     last: Option<Report>,
     last_closed: Option<WindowSummary>,
     totals: LiveTotals,
@@ -553,15 +662,15 @@ impl LiveAnalyzer {
             started_ns: None,
             now_ns: 0,
             window_end_ns: 0,
-            discard: false,
-            leg_window: vec![0; legs.len()],
-            leg_packets: vec![0; legs.len()],
-            leg_heard_ns: vec![None; legs.len()],
+            unjudged: None,
+            state: vec![LegState::default(); legs.len()],
             closing: None,
+            closed: 0,
             last: None,
             last_closed: None,
             totals: LiveTotals {
                 windows: 0,
+                windows_good: 0,
                 windows_failed: 0,
                 windows_warned: 0,
                 windows_discarded: 0,
@@ -572,6 +681,10 @@ impl LiveAnalyzer {
                 duplicates: 0,
                 discontinuities: 0,
                 ts_df_max_ns: 0,
+                longest_silence_ns: 0,
+                source_changes: 0,
+                late_polls: 0,
+                caller_clock_back: 0,
                 worst: Level::NotMeasured,
             },
             user_stamps: false,
@@ -583,6 +696,9 @@ impl LiveAnalyzer {
         if let Some(sdp) = description {
             live.current.describe(sdp)?;
         }
+        for leg in legs {
+            live.current.expect((leg.destination, leg.port));
+        }
         Ok(live)
     }
 
@@ -593,14 +709,16 @@ impl LiveAnalyzer {
             // It read when this began.
             let _ = analyzer.describe(sdp);
         }
+        for leg in &self.legs {
+            analyzer.expect((leg.destination, leg.port));
+        }
         analyzer
     }
 
-    /// Gives `record` to `analyzer`; returns whether it came late for
-    /// a gap of the window before.
-    fn feed(analyzer: &mut Analyzer, legs: &[LiveLeg], record: &Record) -> bool {
+    /// Gives `record` to `analyzer`; returns what it was.
+    fn feed(analyzer: &mut Analyzer, legs: &[LiveLeg], record: &Record) -> Seen {
         let Some(leg) = legs.get(usize::from(record.leg)) else {
-            return false;
+            return Seen::default();
         };
         let mut datagram = Datagram::new(
             record.arrival_ns,
@@ -625,26 +743,52 @@ impl LiveAnalyzer {
         )
     }
 
-    /// Judges a window that has ended and had its grace, unless the tap
-    /// dropped records in it.
+    /// Takes out of a window's report the streams that sent nothing in
+    /// it though their leg had packets of a stream: another source that
+    /// stopped, or the sender before it began again. A stream with no
+    /// packet on a leg with none stays, to be said silent.
+    fn settle(report: &mut Report, legs: &[LiveLeg], packets: impl Fn(usize) -> u64) {
+        report.streams.retain(|stream| {
+            let m = &stream.measures;
+            m.packets > 0
+                || !legs.iter().enumerate().any(|(n, leg)| {
+                    packets(n) > 0
+                        && (leg.source, leg.destination, leg.port)
+                            == (m.source, m.destination, m.port)
+                })
+        });
+    }
+
+    /// A window that is not judged, for `reason`.
+    fn not_judged(&mut self, closing: &Closing, reason: Unjudged) {
+        self.closed += 1;
+        self.totals.windows_discarded += 1;
+        self.last_closed = Some(WindowSummary {
+            number: self.closed,
+            judged: false,
+            worst: Level::NotMeasured,
+            outcome: Outcome::NotJudged,
+            packets: closing.legs.iter().map(|l| l.packets).collect(),
+            longest_silence_ns: closing.legs.iter().map(|l| l.longest_silence_ns).collect(),
+            source_changes: closing.legs.iter().map(|l| l.source_changes).collect(),
+            lost: 0,
+            why: reason.why(),
+        });
+    }
+
+    /// Judges a window that has ended and had its grace. What each leg
+    /// showed is made verdicts of the window's report, and the report
+    /// is judged as every report is ([`Judgement`]): a window is good
+    /// only by what was seen in it.
     fn judge(&mut self, closing: Closing) {
-        let number = self.totals.windows + self.totals.windows_discarded + 1;
-        if closing.discard {
-            self.totals.windows_discarded += 1;
-            self.last_closed = Some(WindowSummary {
-                number,
-                judged: false,
-                worst: Level::NotMeasured,
-                packets: closing.packets,
-                lost: 0,
-                why: "Not judged: the tap dropped records in it (the program that reads the tap fell behind), so what it would show as lost may not have been.".to_string(),
-            });
+        if let Some(reason) = closing.unjudged {
+            self.not_judged(&closing, reason);
             return;
         }
         let mut report = closing.analyzer.report();
-        Self::settle(&mut report, &self.legs, &closing.packets);
-        // A stream that ran before, on a leg nothing came on in this
-        // window: the window fails for it.
+        Self::settle(&mut report, &self.legs, |n| closing.legs[n].stream_packets);
+        // A stream that ran before, on a leg no packet of a stream came
+        // on in this window: the window fails for it.
         for stream in &mut report.streams {
             for verdict in &mut stream.verdicts {
                 if verdict.check == StreamReport::PACKETS {
@@ -652,36 +796,66 @@ impl LiveAnalyzer {
                 }
             }
         }
-        // A leg nothing came on, or one that fell silent before the
-        // window's end: nothing after its last packet was measured.
-        let silent: Vec<String> = closing
-            .packets
-            .iter()
-            .zip(&closing.silent_ns)
-            .enumerate()
-            .filter_map(|(leg, (packets, silent_ns))| match *packets {
-                0 => Some(format!("no packet came on leg {} in it", leg + 1)),
-                _ if *silent_ns > SILENCE_NS => Some(format!(
-                    "no packet came on leg {} for the last {:.1} s of it",
-                    leg + 1,
-                    *silent_ns as f64 / 1e9
+        let own = |check: &str, level: Level, text: String| {
+            let mut verdict = Verdict::new(check, level, &[], text);
+            verdict.own_bound = true;
+            verdict
+        };
+        let (mut failed, mut warned) = (Vec::new(), Vec::new());
+        for (n, leg) in closing.legs.iter().enumerate() {
+            let silent = match leg.stream_packets {
+                0 if leg.packets > 0 => Some(format!(
+                    "no packet of a stream came on leg {} in it ({} packets that follow no stream did)",
+                    n + 1,
+                    leg.packets
+                )),
+                0 => Some(format!("no packet of a stream came on leg {} in it", n + 1)),
+                _ if leg.longest_silence_ns > SILENCE_NS => Some(format!(
+                    "no packet of a stream came on leg {} for {:.1} s within it",
+                    n + 1,
+                    leg.longest_silence_ns as f64 / 1e9
                 )),
                 _ => None,
-            })
-            .collect();
-        if !silent.is_empty() {
-            report.worst = Level::Fail;
+            };
+            if let Some(silent) = silent {
+                report.capture_verdicts.push(own(
+                    LIVE_SILENCE,
+                    Level::Fail,
+                    format!(
+                        "In this window {silent}. Over {:.0} s with none fails: that bound is this tool's own.",
+                        SILENCE_NS as f64 / 1e9
+                    ),
+                ));
+                failed.push(silent);
+            }
+            if leg.source_changes > 0 {
+                let changed = format!(
+                    "the source identifier of the stream on leg {} changed {} time(s) in it",
+                    n + 1,
+                    leg.source_changes
+                );
+                report.capture_verdicts.push(own(
+                    LIVE_SOURCE,
+                    Level::Warn,
+                    format!(
+                        "In this window {changed}: the sender began again, or more than one sends to the leg. That this warns is this tool's own choice."
+                    ),
+                ));
+                warned.push(changed);
+            }
         }
-        report.worst = report
-            .streams
-            .iter()
-            .map(|s| crate::verdict::worst(&s.verdicts))
-            .fold(report.worst, Level::max);
+        let report = report.finish();
+        if report.outcome == Outcome::NotJudged {
+            self.not_judged(&closing, Unjudged::Nothing);
+            return;
+        }
         let sums = Sums::of(&report);
+        self.closed += 1;
         let t = &mut self.totals;
         t.windows += 1;
-        t.windows_failed += u64::from(report.worst == Level::Fail);
-        t.windows_warned += u64::from(report.worst == Level::Warn);
+        t.windows_good += u64::from(report.outcome == Outcome::Good);
+        t.windows_failed += u64::from(report.outcome == Outcome::Fail);
+        t.windows_warned += u64::from(report.outcome == Outcome::Warn);
         t.lost += sums.lost;
         t.reordered += sums.reordered;
         t.duplicates += sums.duplicates;
@@ -689,33 +863,35 @@ impl LiveAnalyzer {
         t.ts_df_max_ns = t.ts_df_max_ns.max(sums.ts_df_max_ns);
         t.worst = t.worst.max(report.worst);
         self.last_closed = Some(WindowSummary {
-            number,
+            number: self.closed,
             judged: true,
             worst: report.worst,
-            packets: closing.packets,
+            outcome: report.outcome,
+            packets: closing.legs.iter().map(|l| l.packets).collect(),
+            longest_silence_ns: closing.legs.iter().map(|l| l.longest_silence_ns).collect(),
+            source_changes: closing.legs.iter().map(|l| l.source_changes).collect(),
             lost: sums.lost,
-            why: match silent.is_empty() {
-                true => String::new(),
-                false => format!("Failed: {}.", silent.join("; ")),
+            why: match (failed.is_empty(), warned.is_empty()) {
+                (false, _) => format!("Failed: {}.", failed.join("; ")),
+                (true, false) => format!("Warned: {}.", warned.join("; ")),
+                (true, true) => String::new(),
             },
         });
         self.last = Some(report);
     }
 
-    /// Takes out of a window's report the streams that sent nothing in
-    /// it though their leg had packets: another source that stopped,
-    /// or the sender before it began again. A stream with no packet on
-    /// a leg with none stays, to be said silent.
-    fn settle(report: &mut Report, legs: &[LiveLeg], packets: &[u64]) {
-        report.streams.retain(|stream| {
-            let m = &stream.measures;
-            m.packets > 0
-                || !legs.iter().zip(packets).any(|(leg, packets)| {
-                    *packets > 0
-                        && (leg.source, leg.destination, leg.port)
-                            == (m.source, m.destination, m.port)
-                })
-        });
+    /// Moves every time kept on the caller's clock by `by`: the clock
+    /// went back, and what was measured on it is kept as lengths.
+    fn shift(&mut self, by: i64) {
+        self.started_ns = self.started_ns.map(|t| t.saturating_add(by));
+        self.window_end_ns = self.window_end_ns.saturating_add(by);
+        if let Some(closing) = &mut self.closing {
+            closing.until_ns = closing.until_ns.saturating_add(by);
+        }
+        for leg in &mut self.state {
+            leg.heard_ns = leg.heard_ns.map(|t| t.saturating_add(by));
+            leg.heard_after_ns = leg.heard_after_ns.saturating_add(by);
+        }
     }
 
     /// Takes every record waiting in the tap and measures it, and ends
@@ -726,15 +902,38 @@ impl LiveAnalyzer {
     /// forward; it need not be the clock the records are timed on): it
     /// is what ends windows and tells how long a leg has been silent,
     /// so that both go on when no packet comes. To be called a few
-    /// times a second at least, and more often than the tap fills: a
-    /// tap of 4096 records holds 4 s of a stream of 1 ms packets. A
-    /// window ends at the first poll at or after its time.
+    /// times a second, and more often than the tap fills: a tap of 4096
+    /// records holds 4 s of a stream of 1 ms packets. A window ends at
+    /// the first poll at or after its time.
+    ///
+    /// When the caller does not keep to that, it is said and nothing
+    /// passes for it: a poll more than [`LATE_POLL_NS`] after the one
+    /// before leaves the window then open not judged (when packets came
+    /// in that time is not known), and so does a `now_ns` earlier than
+    /// the one before (how long the window lasted is not known); in
+    /// both cases windows go on from the new time.
     pub fn poll(&mut self, now_ns: i64) -> usize {
         if self.started_ns.is_none() {
             self.started_ns = Some(now_ns);
+            self.now_ns = now_ns;
             self.window_end_ns = now_ns.saturating_add(self.options.window_ns);
+            for leg in &mut self.state {
+                leg.heard_after_ns = now_ns;
+            }
         }
-        let now_ns = now_ns.max(self.now_ns);
+        // The caller's clock against the poll before.
+        let mut broke = None;
+        if now_ns < self.now_ns {
+            self.shift(now_ns.saturating_sub(self.now_ns));
+            self.totals.caller_clock_back += 1;
+            broke = Some(Unjudged::CallerClockBack);
+            self.now_ns = now_ns;
+        } else if now_ns.saturating_sub(self.now_ns) > LATE_POLL_NS {
+            self.totals.late_polls += 1;
+            broke = Some(Unjudged::LatePoll(now_ns.saturating_sub(self.now_ns)));
+        }
+        let before_ns = self.now_ns;
+        let started_ns = self.started_ns.unwrap_or(now_ns);
         self.now_ns = now_ns;
         let mut taken = 0;
         while let Some((record, gap)) = self.reader.pop_marked() {
@@ -755,16 +954,59 @@ impl LiveAnalyzer {
                 // timed across the change. The numbering goes on.
                 self.current.clock_changed();
             }
-            if Self::feed(&mut self.current, &self.legs, &record)
+            let seen = Self::feed(&mut self.current, &self.legs, &record);
+            if seen.earlier
                 && let Some(closing) = &mut self.closing
             {
                 // Late for a gap of the window being closed: counted
                 // there as reordered, as if that window had not ended.
                 Self::feed(&mut closing.analyzer, &self.legs, &record);
             }
-            self.leg_window[leg] += 1;
-            self.leg_packets[leg] += 1;
-            self.leg_heard_ns[leg] = Some(now_ns);
+            let state = &mut self.state[leg];
+            state.packets += 1;
+            state.window.packets += 1;
+            if seen.stream {
+                // How long since the last packet of a stream: by the
+                // packets' own times, held within what the caller's
+                // clock allows (the last one came between two polls,
+                // and so did this one), so that a step of the packets'
+                // clock is not taken for a silence or hides one.
+                let (least, most) = match state.heard_ns {
+                    Some(heard) => (
+                        before_ns.saturating_sub(heard).max(0),
+                        now_ns.saturating_sub(state.heard_after_ns),
+                    ),
+                    None => (
+                        before_ns.saturating_sub(started_ns).max(0),
+                        now_ns.saturating_sub(started_ns),
+                    ),
+                };
+                let silence = match state.heard_ns {
+                    Some(_) => record
+                        .arrival_ns
+                        .saturating_sub(state.arrival_ns)
+                        .clamp(least, most.max(least)),
+                    None => least,
+                };
+                state.window.longest_silence_ns = state.window.longest_silence_ns.max(silence);
+                state.longest_silence_ns = state.longest_silence_ns.max(silence);
+                if state.heard_ns != Some(now_ns) {
+                    state.heard_after_ns = before_ns;
+                }
+                state.heard_ns = Some(now_ns);
+                state.arrival_ns = record.arrival_ns;
+                if state
+                    .ssrc
+                    .replace(record.ssrc)
+                    .is_some_and(|was| was != record.ssrc)
+                {
+                    state.source_changes += 1;
+                    state.window.source_changes += 1;
+                    self.totals.source_changes += 1;
+                }
+                state.stream_packets += seen.counted;
+                state.window.stream_packets += seen.counted;
+            }
             self.totals.packets += 1;
             self.user_stamps |= record.stamp == Stamp::User;
             self.dscp_seen |= record.dscp.is_some();
@@ -778,12 +1020,25 @@ impl LiveAnalyzer {
             self.totals.records_missed += missed;
             self.dropped();
         }
+        // A silence that still lasts is as long as it has lasted.
+        for state in &mut self.state {
+            let silence = now_ns.saturating_sub(state.heard_ns.unwrap_or(started_ns));
+            state.window.longest_silence_ns = state.window.longest_silence_ns.max(silence);
+            state.longest_silence_ns = state.longest_silence_ns.max(silence);
+            self.totals.longest_silence_ns = self.totals.longest_silence_ns.max(silence);
+        }
+        if let Some(reason) = broke {
+            self.unjudged.get_or_insert(reason);
+            if let Some(closing) = &mut self.closing {
+                closing.unjudged.get_or_insert(reason);
+            }
+        }
         if self.closing.as_ref().is_some_and(|c| now_ns >= c.until_ns)
             && let Some(closing) = self.closing.take()
         {
             self.judge(closing);
         }
-        if now_ns >= self.window_end_ns {
+        if now_ns >= self.window_end_ns || broke.is_some() {
             if let Some(closing) = self.closing.take() {
                 self.judge(closing);
             }
@@ -791,19 +1046,20 @@ impl LiveAnalyzer {
             let grace = GRACE_NS.min(self.options.window_ns / 4);
             self.closing = Some(Closing {
                 analyzer: core::mem::replace(&mut self.current, next),
-                discard: core::mem::take(&mut self.discard),
-                packets: core::mem::replace(&mut self.leg_window, vec![0; self.legs.len()]),
-                silent_ns: self
-                    .leg_heard_ns
-                    .iter()
-                    .map(|heard| heard.map_or(i64::MAX, |heard| now_ns.saturating_sub(heard)))
+                unjudged: self.unjudged.take(),
+                legs: self
+                    .state
+                    .iter_mut()
+                    .map(|state| core::mem::take(&mut state.window))
                     .collect(),
                 until_ns: now_ns.saturating_add(grace),
             });
-            self.window_end_ns = match self.window_end_ns.saturating_add(self.options.window_ns) {
-                // Polled too seldom to keep step: begin from now.
-                end if end <= now_ns => now_ns.saturating_add(self.options.window_ns),
-                end => end,
+            let next_end = self.window_end_ns.saturating_add(self.options.window_ns);
+            self.window_end_ns = match broke {
+                // Windows keep their times unless the clock broke or
+                // the caller fell a whole window behind.
+                None if next_end > now_ns => next_end,
+                _ => now_ns.saturating_add(self.options.window_ns),
             };
         }
         taken
@@ -813,9 +1069,9 @@ impl LiveAnalyzer {
     /// in is not judged, nor the one being closed (a packet late for it
     /// may be among them), and nothing is measured across the hole.
     fn dropped(&mut self) {
-        self.discard = true;
+        self.unjudged.get_or_insert(Unjudged::TapDropped);
         if let Some(closing) = &mut self.closing {
-            closing.discard = true;
+            closing.unjudged.get_or_insert(Unjudged::TapDropped);
         }
         self.current = self.fresh();
         self.on_ptp = None;
@@ -824,14 +1080,35 @@ impl LiveAnalyzer {
     /// The rolling report, as of the last [`LiveAnalyzer::poll`].
     pub fn report(&self) -> LiveReport {
         let mut current = self.current.report();
-        Self::settle(&mut current, &self.legs, &self.leg_window);
+        Self::settle(&mut current, &self.legs, |n| {
+            self.state[n].window.stream_packets
+        });
         let mut totals = self.totals;
+        // The whole, judged in the one place: by the windows judged,
+        // the windows not judged, what already fails in the windows
+        // not yet judged, and the legs as they are now.
+        let mut judgement = Judgement::new();
+        if totals.windows_good > 0 {
+            judgement.part(Outcome::Good);
+        }
+        if totals.windows_warned > 0 {
+            judgement.part(Outcome::Warn);
+        }
+        if totals.windows_failed > 0 {
+            judgement.part(Outcome::Fail);
+        }
+        if totals.windows_discarded > 0 {
+            judgement.part(Outcome::NotJudged);
+        }
         let closing = self
             .closing
             .as_ref()
-            .filter(|c| !c.discard)
+            .filter(|c| c.unjudged.is_none())
             .map(|c| c.analyzer.report());
-        for (report, part) in [(closing.as_ref(), false), (Some(&current), self.discard)] {
+        for (report, part) in [
+            (closing.as_ref(), false),
+            (Some(&current), self.unjudged.is_some()),
+        ] {
             let Some(report) = report.filter(|_| !part) else {
                 continue;
             };
@@ -845,6 +1122,7 @@ impl LiveAnalyzer {
             // is not yet measured in it says nothing.
             if report.worst == Level::Fail {
                 totals.worst = Level::Fail;
+                judgement.saw(Level::Fail);
             }
         }
         let legs: Vec<LegReport> = self
@@ -853,11 +1131,12 @@ impl LiveAnalyzer {
             .enumerate()
             .map(|(n, leg)| self.leg(n, leg))
             .collect();
-        totals.worst = legs
-            .iter()
-            .map(|leg| leg.verdict.level)
-            .filter(|level| *level == Level::Fail)
-            .fold(totals.worst, Level::max);
+        for leg in &legs {
+            if leg.verdict.level == Level::Fail {
+                totals.worst = Level::Fail;
+                judgement.saw(Level::Fail);
+            }
+        }
         let mut not_seen = vec![
             "PTP messages: the receiver's socket gets only the stream's packets, so no leader, path delay or other host's PTP is measured; RTP timestamps are held against the receiver's own clock, and only when it is said to be PTP time.".to_string(),
             "VLAN tags: a socket does not show them.".to_string(),
@@ -886,9 +1165,23 @@ impl LiveAnalyzer {
                     .to_string(),
             );
         }
+        if totals.late_polls > 0 {
+            not_seen.push(format!(
+                "What happened while the analyzer was not polled for over {:.0} s, {} time(s): the windows then open are not judged.",
+                LATE_POLL_NS as f64 / 1e9,
+                totals.late_polls
+            ));
+        }
+        if totals.caller_clock_back > 0 {
+            not_seen.push(format!(
+                "How long the windows lasted that were open when the caller's clock went back, {} time(s): they are not judged.",
+                totals.caller_clock_back
+            ));
+        }
         LiveReport {
             schema: LIVE_SCHEMA,
             window_ns: self.options.window_ns,
+            outcome: judgement.outcome(),
             last_window: self.last.clone(),
             last_closed: self.last_closed.clone(),
             current,
@@ -901,46 +1194,61 @@ impl LiveAnalyzer {
     /// Leg `n` as of the last poll.
     fn leg(&self, n: usize, leg: &LiveLeg) -> LegReport {
         let seconds = |ns: i64| ns as f64 / 1e9;
-        let silent_ns = self.leg_heard_ns[n].map(|heard| self.now_ns.saturating_sub(heard));
+        let state = &self.state[n];
+        let silent_ns = state
+            .heard_ns
+            .map(|heard| self.now_ns.saturating_sub(heard));
         let waited = self
             .now_ns
             .saturating_sub(self.started_ns.unwrap_or(self.now_ns));
+        let others = state.packets - state.stream_packets;
+        let no_stream = match others {
+            0 => String::new(),
+            n => format!(
+                " {n} packet(s) came that follow no stream (their numbering is in no order, or they are of other sources that sent one packet)."
+            ),
+        };
+        let bound = format!(
+            "Over {:.0} s fails: that bound is this tool's own.",
+            seconds(SILENCE_NS)
+        );
         let (level, text) = match silent_ns {
             Some(silent) if silent > SILENCE_NS => (
                 Level::Fail,
                 format!(
-                    "No packet has come on this leg for {:.1} s ({} before that). Over {:.0} s fails: that bound is this tool's own.",
+                    "No packet of a stream has come on this leg for {:.1} s ({} before that).{no_stream} {bound}",
                     seconds(silent),
-                    self.leg_packets[n],
-                    seconds(SILENCE_NS),
+                    state.stream_packets,
                 ),
             ),
             Some(_) => (
                 Level::Pass,
                 format!(
-                    "Packets are coming on this leg: {} so far.",
-                    self.leg_packets[n]
+                    "Packets of a stream are coming on this leg: {} so far.{no_stream}",
+                    state.stream_packets
                 ),
             ),
             None if waited > SILENCE_NS => (
                 Level::Fail,
                 format!(
-                    "No packet has come on this leg in the {:.1} s since measuring began. Over {:.0} s fails: that bound is this tool's own.",
+                    "No packet of a stream has come on this leg in the {:.1} s since measuring began: no stream.{no_stream} {bound}",
                     seconds(waited),
-                    seconds(SILENCE_NS),
                 ),
             ),
             None => (
                 Level::NotMeasured,
-                "No packet has come on this leg yet.".to_string(),
+                format!("No packet of a stream has come on this leg yet.{no_stream}"),
             ),
         };
         let mut verdict = Verdict::new(LIVE_ARRIVAL, level, &[], text);
         verdict.own_bound = true;
         LegReport {
             leg: *leg,
-            packets: self.leg_packets[n],
+            packets: state.packets,
+            stream_packets: state.stream_packets,
             silent_ns,
+            longest_silence_ns: state.longest_silence_ns,
+            source_changes: state.source_changes,
             verdict,
         }
     }
