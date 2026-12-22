@@ -244,6 +244,14 @@ pub trait Servo {
     /// sample and whenever the leader's logSyncInterval changes (as
     /// linuxptp's `servo_sync_interval`).
     fn set_interval(&mut self, interval_s: f64);
+    /// How noisy the samples are, one standard deviation in ns, when the
+    /// caller has measured it (an NTP client's burst). It is where
+    /// to start from at the first sample, and at the first after a
+    /// [`Servo::reset`]; between them it changes nothing. By default
+    /// nothing: a servo with no model of it.
+    fn set_measurement_std(&mut self, std_ns: f64) {
+        let _ = std_ns;
+    }
     /// Forgets everything learnt except the frequency now set (a new
     /// leader, a link that came back).
     fn reset(&mut self);

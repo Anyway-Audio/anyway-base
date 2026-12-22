@@ -98,6 +98,29 @@ repository and are in
   on TAI; `SysConfig`, `SysStatus`, `SysState`, `sys::Method`,
   `OffsetSource`, `Action` and `Tuning` are `#[non_exhaustive]`; no type
   of `libc` is in the API. `publish = false` until its first publish.
+  Its `steerers` module, from Anyway Stream's `phc_tools::linux`, finds
+  another program that already steers the clock. Since Anyway Stream's:
+  it says so when it runs in a container, which sees its own processes
+  only, and when a process cannot be read; an unreadable `/proc` is an
+  error (`steerers()`, which hid it, is gone, and `look_for_steerers`
+  returns a `Look`); it knows `anyway-ntpd`, ntpd-rs, `busybox ntpd` and
+  `ptp4l --time_stamping software`; it reads options as getopt does
+  (`chronyd -uproxy` is not `-x`); `phc2sys -c eth1` and an ended
+  program not yet reaped are no steerers of the system clock.
+  With NTP's settings the Kalman servo starts from the readings' noise as
+  the caller measures it (`SysSync::set_noise`): assuming microseconds, it
+  threw out most readings of a public server, whose jitter is
+  milliseconds, and the clock left (13.6 ms RMS on a recorded run, 1.0
+  now). From there it learns the noise both ways, which is for noise that
+  changes later and for a first figure that was wrong. "Locked" allows
+  for the noise, up to 5 ms off and no more
+  (`SysConfig::locked_within_max_ns`).
+- `anyway-ptp-servo`: `Servo::set_measurement_std` (does nothing by
+  default), `KalmanConfig::unknown_noise` (off by default) and
+  `KalmanConfig::ntp()`, whose documentation says which false servers no
+  servo can see through. PTP's settings behave as they did.
+  **Breaking**: a `KalmanConfig` literal without
+  `..KalmanConfig::default()` no longer builds.
 - `anyway-clock-discipline`: published from this release
   (`publish = false` is gone). `make_servo_tuned` panics for a
   `ServoKind` it does not know, now that the enum can grow, and never
