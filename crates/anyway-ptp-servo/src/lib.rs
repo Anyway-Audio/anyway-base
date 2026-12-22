@@ -195,7 +195,9 @@ pub struct Filtered {
     /// The frequency adjustment that keeps the clock at the reference's
     /// rate, ppb.
     pub freq_ppb: f64,
-    /// One standard deviation of `freq_ppb`, ppb.
+    /// One standard deviation of `freq_ppb`, ppb. A filter's output wavers
+    /// slowly when its measurements were wrong together: that belongs in
+    /// this and in `offset_std_ns`, or every wave of it is taken for news.
     pub freq_std_ppb: f64,
     /// One standard deviation of the sample's offset, ns.
     pub offset_std_ns: f64,

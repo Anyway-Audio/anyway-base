@@ -330,11 +330,11 @@ impl KalmanServo {
         if !self.started || dt <= 0.0 {
             return true;
         }
-        let (offset, freq) = (sq(f.offset_std_ns), sq(f.freq_std_ppb));
+        let limit = sq(FILTERED_NEWS);
         let moved = s.offset_ns - (self.theta + self.omega * dt);
         let turned = self.freq - f.freq_ppb - self.omega;
-        sq(moved) > sq(FILTERED_NEWS) * (offset + self.p[0][0] + self.r)
-            || sq(turned) > sq(FILTERED_NEWS) * (freq + self.p[1][1])
+        sq(moved) > limit * (sq(f.offset_std_ns) + self.p[0][0])
+            || sq(turned) > limit * (sq(f.freq_std_ppb) + self.p[1][1])
     }
 
     /// Takes a sample that is filtered already, and the rate that comes with
@@ -767,8 +767,8 @@ mod tests {
             -25_000.0 + if i > 12 { 179_000.0 } else { 0.0 }
         });
         assert!((slewed[2].abs() - 179_000.0).abs() < 1.0, "{slewed:?}");
-        // To within what the sample is good to, in five intervals.
-        assert!(slewed[7].abs() < 1_000.0, "{slewed:?}");
+        // Nearly to what the sample is good to, in six intervals.
+        assert!(slewed[8].abs() < 1_500.0, "{slewed:?}");
     }
 
     /// A filter's output wavers slowly; while it does by no more than its
