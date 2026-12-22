@@ -628,12 +628,20 @@ impl Sdp {
         }
 
         // A packet time of no frames, or of more than a second, is not
-        // believed: 1 ms is taken instead.
+        // believed, and one not given is not known: the packet every
+        // AES67 device sends and receives is taken instead (AES67-2023
+        // 7.2.1), "1 millisecond" as AES67 counts it: 48 frames at 48 kHz
+        // and at 44.1 kHz (where a millisecond would be 44), twice that at
+        // twice either rate. At a rate of neither family, a millisecond.
+        let required = [48_000, 44_100]
+            .iter()
+            .find(|base| sample_rate.is_multiple_of(**base))
+            .map_or(sample_rate / 1000, |base| 48 * (sample_rate / base));
         let frames_per_packet = attribute("ptime")
             .and_then(|p| p.trim().parse::<f64>().ok())
             .map(|ms| crate::round_f64(ms * sample_rate as f64 / 1000.0) as u32)
             .filter(|&frames| frames > 0 && frames <= sample_rate)
-            .unwrap_or((sample_rate / 1000).max(1));
+            .unwrap_or(required.max(1));
 
         let connection = media.connection.or(self.connection)?;
         // Every `ts-refclk` line of the media section, or, when it has none,
@@ -972,7 +980,7 @@ impl StreamInfo {
             "o=- {} {} IN IP4 {}\r\n",
             self.session_id, self.session_version, self.origin
         )?;
-        write!(out, "s={}\r\n", self.name)?;
+        write!(out, "s={}\r\n", SessionName(&self.name))?;
         write!(out, "c=IN IP4 {}/{}\r\n", self.destination, self.ttl)?;
         write!(out, "t=0 0\r\n")?;
         write!(
@@ -1020,6 +1028,27 @@ impl StreamInfo {
 /// The stream in one line for a terminal or a log: its name (shown escaped,
 /// see [`crate::text`]; `name` itself is kept as it came), where it is sent,
 /// its format and packet time, and its clock.
+/// A session's name as its `s=` line holds it: `-` for no name, since
+/// the line is not to be empty (RFC 8866 clause 5.3), and a space for
+/// each NUL, CR or LF, which a line cannot hold (clause 5), so that a
+/// name never adds lines of its own to a description. No allocation.
+struct SessionName<'a>(&'a str);
+
+impl fmt::Display for SessionName<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.0.is_empty() {
+            return f.write_str("-");
+        }
+        let mut rest = self.0;
+        while let Some(at) = rest.find(['\0', '\r', '\n']) {
+            f.write_str(&rest[..at])?;
+            f.write_str(" ")?;
+            rest = &rest[at + 1..];
+        }
+        f.write_str(rest)
+    }
+}
+
 impl fmt::Display for StreamInfo {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let us = self.packet_time_us();
@@ -1590,7 +1619,7 @@ impl Duplicates {
             "o=- {} {} IN IP4 {}\r\n",
             first.session_id, first.session_version, first.origin
         )?;
-        write!(out, "s={}\r\n", first.name)?;
+        write!(out, "s={}\r\n", SessionName(&first.name))?;
         write!(out, "t=0 0\r\n")?;
         write!(out, "a=group:DUP")?;
         for mid in &self.mids {
@@ -2490,6 +2519,46 @@ mod tests {
         assert!(error.contains("\\u{1b}]52"), "{error}");
     }
 
+    /// RFC 8866 clause 5.3: the `s=` line is not empty (a session with
+    /// no name is written `s=-`), and clause 5: a line holds no NUL, CR
+    /// or LF, so a name cannot add lines of its own to the description.
+    #[test]
+    fn a_session_name_cannot_empty_or_break_its_line() {
+        let mut stream = Sdp::parse(DANTE).unwrap().streams().remove(0);
+        let lines = |text: &str| text.split("\r\n").map(String::from).collect::<Vec<_>>();
+        let plain = lines(&stream.to_sdp());
+        for (name, written) in [
+            ("", "s=-"),
+            (
+                "Mix\r\na=recvonly\r\nm=audio 9 RTP/AVP 0",
+                "s=Mix  a=recvonly  m=audio 9 RTP/AVP 0",
+            ),
+            ("a\0b\nc\rd", "s=a b c d"),
+            ("Caf\u{e9} 1", "s=Caf\u{e9} 1"),
+        ] {
+            stream.name = name.into();
+            let text = stream.to_sdp();
+            let got = lines(&text);
+            assert_eq!(got[2], written, "{name:?}");
+            // Nothing else moved: the same lines, the same count.
+            assert_eq!(got.len(), plain.len(), "{name:?}");
+            assert_eq!(got[3..], plain[3..], "{name:?}");
+            let back = Sdp::parse(&text).unwrap().streams();
+            assert_eq!(back.len(), 1, "{name:?}");
+            // Read back, it is the name as written, and is written the
+            // same again.
+            assert_eq!(back[0].name, written[2..], "{name:?}");
+            assert_eq!(back[0].to_sdp(), text, "{name:?}");
+            // The two-leg description writes the name the same way.
+            let mut second = stream.clone();
+            second.destination = Ipv4Addr::new(239, 69, 2, 2);
+            let legs = Duplicates::new(vec!["a".into(), "b".into()], vec![stream.clone(), second]);
+            if let Ok(legs) = legs {
+                assert_eq!(lines(&legs.to_sdp())[2], written, "{name:?}");
+            }
+        }
+    }
+
     #[test]
     fn defaults_and_odd_clocks() {
         let text = "v=0\no=- 1 1 IN IP4 192.0.2.1\ns=x\nc=IN IP4 192.0.2.2\n\
@@ -2497,7 +2566,20 @@ mod tests {
                     a=ts-refclk:localmac=00-11-22-33-44-55\n";
         let s = Sdp::parse(text).unwrap().streams().remove(0);
         assert_eq!((s.encoding, s.channels, s.ttl), (Encoding::L16, 1, 1));
-        assert_eq!(s.frames_per_packet, 44, "1 ms when ptime is absent");
+        // The required packet (AES67-2023 7.2.1) when ptime is absent: at
+        // 44.1 kHz that is 48 frames, not the 44 of a millisecond.
+        assert_eq!(s.frames_per_packet, 48);
+        for (rate, frames) in [
+            (48_000, 48),
+            (96_000, 96),
+            (88_200, 96),
+            (192_000, 192),
+            (32_000, 32),
+        ] {
+            let text = text.replace("L16/44100", &format!("L16/{rate}"));
+            let s = Sdp::parse(&text).unwrap().streams().remove(0);
+            assert_eq!(s.frames_per_packet, frames, "{rate} Hz");
+        }
         assert_eq!(
             s.ref_clock,
             RefClock::Other("localmac=00-11-22-33-44-55".into())

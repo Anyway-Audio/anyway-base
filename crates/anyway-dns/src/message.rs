@@ -101,7 +101,7 @@ pub enum Error {
     /// (that bit is `unicast_response` or `cache_flush`), or an
     /// [`RecordData::Other`] of type OPT (which goes in
     /// [`Message::edns`]) or of a type whose data may hold compressed
-    /// names.
+    /// names; or a text record's key that is not one ([`Txt::push`]).
     Unwritable,
 }
 
@@ -203,8 +203,17 @@ impl Txt {
     }
 
     /// Adds `key=value`, or `key` alone for an attribute with no value;
-    /// [`Error::TooLarge`] if that comes to more than 255 bytes.
+    /// [`Error::TooLarge`] if that comes to more than 255 bytes, and
+    /// [`Error::Unwritable`] if `key` is not a key: RFC 6763 §6.4 has it
+    /// at least one character, of printable US-ASCII (0x20 to 0x7E), and
+    /// without `=`, which is where a reader takes the key to end. The
+    /// value may be any bytes. (A string that is no key and value can
+    /// still be written, with [`Txt::new`].)
     pub fn push(&mut self, key: &str, value: Option<&[u8]>) -> Result<(), Error> {
+        let printable = |b: &u8| (0x20..=0x7e).contains(b) && *b != b'=';
+        if key.is_empty() || !key.as_bytes().iter().all(printable) {
+            return Err(Error::Unwritable);
+        }
         let mut string = Vec::from(key.as_bytes());
         if let Some(value) = value {
             string.push(b'=');
@@ -353,7 +362,7 @@ impl Record {
     /// records are compared in.
     pub fn rdata(&self) -> Vec<u8> {
         let mut out = Vec::new();
-        write_rdata(&mut out, &self.data, None);
+        write_rdata(&mut out, &self.data, None, false);
         out
     }
 
@@ -481,6 +490,14 @@ pub struct Message {
     /// When read: the records left out because their owner name or data
     /// could not be read, though where they ended could. Not written.
     pub skipped: usize,
+    /// Written for a resolver that is not multicast DNS (a reply to a
+    /// legacy query): the names inside SRV and NSEC data go in full, as
+    /// a unicast DNS server writes them (RFC 6762 §18.14, "name
+    /// compression MUST NOT be performed on SRV records"; RFC 2782, RFC
+    /// 4034 §4.1.1). Owner names and the name in a PTR are compressed
+    /// either way (RFC 1035). Not read: always `false` in a message
+    /// parsed.
+    pub legacy: bool,
 }
 
 fn u16_at(buf: &[u8], at: usize) -> Result<u16, Error> {
@@ -665,7 +682,7 @@ impl Message {
             .chain(&self.authorities)
             .chain(&self.additionals)
         {
-            write_record(&mut out, record, table.as_deref_mut())?;
+            write_record(&mut out, record, table.as_deref_mut(), self.legacy)?;
         }
         if let Some(edns) = &self.edns {
             out.push(0);
@@ -861,6 +878,7 @@ fn write_record<'a>(
     out: &mut Vec<u8>,
     record: &'a Record,
     mut table: Option<&mut Compression<'a>>,
+    legacy: bool,
 ) -> Result<(), Error> {
     if record.class & CLASS_TOP_BIT != 0 {
         return Err(Error::Unwritable);
@@ -877,15 +895,23 @@ fn write_record<'a>(
     out.extend_from_slice(&record.ttl.to_be_bytes());
     let length_at = out.len();
     out.extend_from_slice(&[0, 0]);
-    write_rdata(out, &record.data, table);
+    write_rdata(out, &record.data, table, legacy);
     let length = u16::try_from(out.len() - length_at - 2).map_err(|_| Error::TooLarge)?;
     out[length_at..length_at + 2].copy_from_slice(&length.to_be_bytes());
     Ok(())
 }
 
 /// The data of a record, at the end of `out`, names compressed when
-/// there is a table.
-fn write_rdata<'a>(out: &mut Vec<u8>, data: &'a RecordData, table: Option<&mut Compression<'a>>) {
+/// there is a table; but for `legacy` ([`Message::legacy`]) the names in
+/// SRV and NSEC data in full.
+fn write_rdata<'a>(
+    out: &mut Vec<u8>,
+    data: &'a RecordData,
+    table: Option<&mut Compression<'a>>,
+    legacy: bool,
+) {
+    // The table for a name inside SRV or NSEC data.
+    let inside = |table| if legacy { None } else { table };
     match data {
         RecordData::A(address) => out.extend_from_slice(&address.octets()),
         RecordData::Aaaa(address) => out.extend_from_slice(&address.octets()),
@@ -899,11 +925,11 @@ fn write_rdata<'a>(out: &mut Vec<u8>, data: &'a RecordData, table: Option<&mut C
             for field in [priority, weight, port] {
                 out.extend_from_slice(&field.to_be_bytes());
             }
-            name::write(out, target, table);
+            name::write(out, target, inside(table));
         }
         RecordData::Txt(txt) => out.extend_from_slice(txt.rdata()),
         RecordData::Nsec { next, types } => {
-            name::write(out, next, table);
+            name::write(out, next, inside(table));
             write_type_bitmap(out, types);
         }
         RecordData::Other { data, .. } => out.extend_from_slice(data),
@@ -1213,6 +1239,35 @@ mod tests {
         let mut long = Txt::default();
         assert_eq!(long.push("k", Some(&[b'v'; 254])), Err(Error::TooLarge));
         assert!(long.is_empty());
+    }
+
+    /// RFC 6763 §6.4: a key is at least one character, of printable
+    /// US-ASCII (0x20 to 0x7E) but for `=`, which ends it.
+    #[test]
+    fn a_txt_key_that_is_not_one_is_refused() {
+        let mut text = Txt::default();
+        for bad in [
+            "",
+            "a=b",
+            "=",
+            "caf\u{e9}",
+            "tab\tkey",
+            "nul\0",
+            "del\u{7f}",
+        ] {
+            assert_eq!(
+                text.push(bad, Some(b"1")),
+                Err(Error::Unwritable),
+                "{bad:?}"
+            );
+            assert_eq!(text.push(bad, None), Err(Error::Unwritable), "{bad:?}");
+        }
+        assert!(text.is_empty());
+        // Spaces are allowed (if unwise), and any byte in a value.
+        text.push("a key", Some(&[0, b'=', 0xff])).unwrap();
+        text.push("~!", None).unwrap();
+        assert_eq!(text.get("a key"), Some(Some(&[0, b'=', 0xff][..])));
+        assert_eq!(text.get("~!"), Some(None));
     }
 
     #[test]
