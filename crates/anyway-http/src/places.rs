@@ -43,8 +43,9 @@ const LOOPBACK_SHARE: usize = 8;
 enum Doing {
     /// It waits for a request, of which nothing has come.
     Idle(Instant),
-    /// A request has begun to come.
-    Arriving(Instant),
+    /// A request comes: since when, and when the last of it that counts
+    /// came ([`Seat::arriving`]).
+    Arriving(Instant, Instant),
     /// It has one, whole.
     Busy,
 }
@@ -181,22 +182,24 @@ impl Table {
             .filter(|(_, e)| helps(e))
             .filter_map(|(i, e)| {
                 let held = self.seats.held(e.ip);
-                // Those that wait before those whose request is coming,
-                // and these only of an address that holds many: a request
-                // that is begun and not ended would else hold a seat for
-                // the price of a byte.
-                let (idle, from) = match e.doing {
-                    Doing::Idle(from) => (true, from),
-                    Doing::Arriving(from) if held >= many => (false, from),
+                // First those that wait; then those whose request has
+                // begun and stopped, which would hold a seat for the price
+                // of a byte; last those whose request comes, but slowly:
+                // who sends a byte now and then could else hold it as long
+                // as the reader lets him, and come back.
+                let old = |from: Instant| from <= since;
+                let (rank, from) = match e.doing {
+                    Doing::Idle(from) if old(from) => (2, from),
+                    Doing::Arriving(_, last) if old(last) => (1, last),
+                    Doing::Arriving(begun, _) if old(begun + rule.after) => (0, begun),
                     _ => return None,
                 };
                 // Two more than the newcomer's address, or the newcomer
                 // could be thrown out in its turn, and an address's only
                 // connection by any stranger.
-                let may = from <= since && held >= mine + 2;
-                may.then_some((i, idle, held, from))
+                (held >= mine + 2).then_some((i, rank, held, from))
             })
-            .max_by_key(|&(i, idle, held, from)| (idle, held, Reverse((from, i))))
+            .max_by_key(|&(i, rank, held, from)| (rank, held, Reverse((from, i))))
             .map(|(i, _, held, _)| (i, held))?;
         // What one of many costs its address is little: free. Else who has
         // a few could lose them as fast as anybody comes.
@@ -270,9 +273,18 @@ impl Seat {
         self.set(Doing::Idle(Instant::now()));
     }
 
-    /// The first byte of one is there.
+    /// Some of a request came: its first byte, or, with its head whole,
+    /// some of its body. Not more of a head, which an honest client sends
+    /// in one go.
     pub(crate) fn arriving(&self) {
-        self.set(Doing::Arriving(Instant::now()));
+        let (mut table, now) = (self.places.table(), Instant::now());
+        if let Some(e) = table.entries.iter_mut().find(|e| e.id == self.id) {
+            let begun = match e.doing {
+                Doing::Arriving(begun, _) => begun,
+                _ => now,
+            };
+            e.doing = Doing::Arriving(begun, now);
+        }
     }
 
     /// It has one, whole: it is not closed for another.
@@ -412,14 +424,13 @@ mod tests {
         assert_eq!(t.0.each.len(), 1);
     }
 
-    /// One byte and then silence holds no seat for who holds many, and an
-    /// address with a few is left to its request.
+    /// One byte and then silence holds no seat.
     #[tokio::test]
     async fn a_request_begun_is_no_way_to_keep_seats() {
         let begun = |t: &mut At| {
             let from = t.1;
             for e in &mut t.0.entries {
-                e.doing = Doing::Arriving(from);
+                e.doing = Doing::Arriving(from, from);
             }
         };
         let mut t = full(64);
@@ -428,9 +439,22 @@ mod tests {
         for n in 0..100 {
             assert!(t.take(ip(100 + n), 2000).is_some(), "{n}");
         }
+        // Of an address with a few too, once nothing more has come of it for
+        // a while.
         let mut t = full(7);
         begun(&mut t);
-        assert_eq!(t.take(ip(200), 4000), None);
+        assert_eq!(t.take(ip(200), 900), None);
+        assert!(t.take(ip(200), 4000).is_some());
+        // While its body comes it is left alone for two seconds, whoever's
+        // it is.
+        for each in [7, 64] {
+            let mut t = full(each);
+            for e in &mut t.0.entries {
+                e.doing = Doing::Arriving(t.1, t.1 + Duration::from_millis(1500));
+            }
+            assert_eq!(t.take(ip(200), 1999), None, "{each}");
+            assert!(t.take(ip(200), 2000).is_some(), "{each}");
+        }
         // One that waits goes first, though its address has fewer.
         let mut t = full(64);
         begun(&mut t);
@@ -494,6 +518,46 @@ mod tests {
             }
         }
         lost
+    }
+
+    /// 73 addresses with seven connections each, every one of which sends a
+    /// byte and stops, or sends one now and then, and comes back 20 ms after
+    /// it was closed; and an honest newcomer ten times a second, each from
+    /// an address of its own.
+    #[tokio::test]
+    async fn who_sends_little_keeps_nobody_out() {
+        for now_and_then in [false, true] {
+            let mut t = full(7);
+            for e in &mut t.0.entries {
+                e.doing = Doing::Arriving(t.1, t.1);
+            }
+            let theirs = t.0.entries.iter().map(|e| (e.ip, Some(e.id)));
+            let mut theirs: Vec<(IpAddr, Option<u64>)> = theirs.collect();
+            let mut lost = 0;
+            for step in 0..500u64 {
+                let ms = 2000 + 20 * step;
+                for (ip, id) in &mut theirs {
+                    let there = |id: &u64| t.0.entries.iter().any(|e| e.id == *id);
+                    if !id.as_ref().is_some_and(there) {
+                        *id = t.take(*ip, ms);
+                    }
+                }
+                let now = t.1 + Duration::from_millis(ms);
+                for e in &mut t.0.entries {
+                    e.doing = match e.doing {
+                        Doing::Arriving(begun, _) if now_and_then => Doing::Arriving(begun, now),
+                        Doing::Idle(_) => Doing::Arriving(now, now),
+                        as_it_is => as_it_is,
+                    };
+                }
+                if step % 5 == 0 {
+                    let came = t.take(ip(150 + (step / 5) as u8), ms);
+                    lost += u32::from(came.is_none());
+                    t.leave(came);
+                }
+            }
+            assert_eq!(lost, 0, "{now_and_then}");
+        }
     }
 
     #[tokio::test]

@@ -54,9 +54,11 @@
 //!
 //! A connection waits until the first byte of a request. From then on it
 //! has the reader's deadlines ([`crate::io::READ_TIMEOUT`] for the head,
-//! again for the body), and gives its seat up only if no connection that
-//! waits can, and only of an address that holds 8 or more: a byte and then
-//! silence is no way to keep seats. It is told 503.
+//! again for the body), and gives its seat up, by the same rules, only if
+//! no connection that waits can: first one whose head was not whole after
+//! that second, or of whose body nothing came for one; last one whose body
+//! still comes after two. So neither a byte and then silence nor a byte now
+//! and then is a way to keep seats. It is told 503.
 //!
 //! **Loopback has seats of its own** ([`Server::loopback_seats`]), which
 //! no other address gets, so that the machine's own page and tools are let

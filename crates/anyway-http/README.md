@@ -193,6 +193,8 @@ from a new address, that say nothing):
 | the same, and strangers | 0 of 40 | 0 of 20 |
 | the same, but each sends one byte and stops | 0 of 40 | 0 of 20 |
 | 73 addresses, 7 each, and strangers | 0 of 40 | 0 of 20 |
+| 73 addresses, 7 each, that send one byte and stop | 0 of 40 | 0 of 20 |
+| the same, that send a byte of a body each 0.9 s | 0 of 40 | 0 of 20 |
 | 600 addresses, one each | 37 of 40 | 0 of 20 |
 
 ## Two readers
