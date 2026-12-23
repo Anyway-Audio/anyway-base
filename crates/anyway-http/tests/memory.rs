@@ -5,6 +5,13 @@
 //! measured with a counting allocator: never more than [`Limits::memory`]
 //! says, for a large and for a small set of limits.
 //!
+//! The server is full only for some seconds: an answer that nobody reads is
+//! given up after 5. (The requests that wait here do so for their turn; one
+//! that waits for room is refused after 2.) On a machine that has too little
+//! time for this test they can pass before all is there, so it tries again
+//! until it saw all of it. What was held is within the limit in every try,
+//! full or not.
+//!
 //! Not on macOS, which has only one loopback address; no host may have the
 //! whole of a budget, so one address cannot fill it.
 #![cfg(any(target_os = "linux", target_os = "windows"))]
@@ -61,7 +68,7 @@ unsafe impl GlobalAlloc for Counting {
 static ALLOCATOR: Counting = Counting;
 
 /// `/send`: an answer of the longest there may be. `/make`: the same, once
-/// it may end.
+/// it may end. `/wait`: a short one.
 struct Longest {
     bytes: usize,
     changed: usize,
@@ -70,8 +77,16 @@ struct Longest {
 }
 
 impl Service for Longest {
+    fn longest_answer(&self, request: &Request) -> Option<usize> {
+        // There is room for these: they wait for their turn, however long.
+        request.target().starts_with("/wait").then_some(0)
+    }
+
     fn answer(&self, request: &Request, _: SocketAddr) -> Response {
         let mut r = Response::new(200);
+        if request.target().starts_with("/wait") {
+            return r;
+        }
         // Its head is some 100 bytes.
         r.body = vec![b'x'; self.bytes - 200];
         if request.method() == "POST" {
@@ -81,7 +96,7 @@ impl Service for Longest {
             self.making.fetch_add(1, Ordering::SeqCst);
             // Not for ever, or a test that fails would not end.
             let from = std::time::Instant::now();
-            while !self.end.load(Ordering::SeqCst) && from.elapsed().as_secs() < 20 {
+            while !self.end.load(Ordering::SeqCst) && from.elapsed().as_secs() < 60 {
                 std::thread::sleep(Duration::from_millis(5));
             }
         }
@@ -133,9 +148,36 @@ fn half_a_hello(bytes: usize) -> Vec<u8> {
 struct Measured {
     most: usize,
     limit: usize,
+    /// Why it was not all full at once, if it was not.
+    not_full: Option<String>,
 }
 
-/// Fills a server with these limits, all at once.
+/// Waits until so much more is held, and then until no more comes. No longer
+/// than the server's shortest patience: whether it lost any is asked last.
+async fn held(more: usize, than: isize) -> Result<(), String> {
+    let from = std::time::Instant::now();
+    let mut last = (0, from);
+    loop {
+        let now = LIVE.load(Ordering::SeqCst) - than;
+        if now != last.0 {
+            last = (now, std::time::Instant::now());
+        }
+        let enough = now > more as isize;
+        if enough && last.1.elapsed() >= Duration::from_millis(50) {
+            return Ok(());
+        }
+        if from.elapsed() >= Duration::from_secs(5) {
+            // More than enough, and still coming, is not too little.
+            return match enough {
+                true => Ok(()),
+                false => Err(format!("only {now} of {more} bytes were held in time")),
+            };
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
+/// Fills a server with these limits, all at once if there is time.
 fn fill(limits: Limits) -> Measured {
     let (identity, client) = identity();
     let service = Arc::new(Longest {
@@ -161,6 +203,7 @@ fn fill(limits: Limits) -> Measured {
         let tls = Tls::new(vec![identity]).unwrap().with_limit(10_000, 10_000);
         let server = Server::new(ApiOptions::default(), asked)
             .limits(limits)
+            .slow_handlers(Duration::from_secs(60), |_| ())
             .tls(tls);
         let at = listener.local_addr().unwrap();
         tell.send((at, server.counters(), server.memory())).unwrap();
@@ -174,13 +217,16 @@ fn fill(limits: Limits) -> Measured {
     let changed = (limits.answers - making * limits.answer) / limits.answer_to_change;
     let bodies = limits.bodies / limits.body;
     assert!(changed + making + bodies < seats);
+    // What is left has room for the short answer of one that waits.
+    let left = limits.answers - making * limits.answer - changed * limits.answer_to_change;
+    assert!(left > 4096);
 
     let clients = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
         .build()
         .unwrap();
-    clients.block_on(async {
+    let full = clients.block_on(async {
         let connector = tokio_rustls::TlsConnector::from(Arc::new(client));
         let all = Arc::new(Mutex::new(Vec::new()));
         let mut tasks = tokio::task::JoinSet::new();
@@ -204,11 +250,13 @@ fn fill(limits: Limits) -> Measured {
 
         let get =
             |path: &str| format!("GET {path} HTTP/1.1\r\nHost: localhost\r\n\r\n").into_bytes();
-        async fn say(all: &mut [TlsStream<TcpStream>], what: &[u8]) {
+        let gone = |e: std::io::Error| format!("a connection was closed: {e}");
+        async fn say(all: &mut [TlsStream<TcpStream>], what: &[u8]) -> std::io::Result<()> {
             for c in all {
-                c.write_all(what).await.unwrap();
-                c.flush().await.unwrap();
+                c.write_all(what).await?;
+                c.flush().await?;
             }
+            Ok(())
         }
         tokio::time::sleep(Duration::from_millis(200)).await;
         let seated = LIVE.load(Ordering::SeqCst) / seats as isize;
@@ -220,42 +268,22 @@ fn fill(limits: Limits) -> Measured {
             let each = (now - before) / n as isize;
             println!("  {what}: {each} bytes each");
             before = now;
-            each as usize
+            now
         };
-        // Answers that nobody reads.
-        let rest = &mut all[..];
-        let post = "POST /send HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\n\
-                    Content-Length: 2\r\n\r\n{}";
-        // As many at once as there are calls.
-        for some in rest[..changed].chunks_mut(making) {
-            say(some, post.as_bytes()).await;
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
-        assert!(step("an answer to a change", changed) > limits.answer_to_change);
-        let rest = &mut rest[changed..];
-        say(&mut rest[..making], &get("/make")).await;
-        tokio::time::sleep(Duration::from_millis(200)).await;
-        assert!(step("an answer being made", making) > limits.answer);
-        let rest = &mut rest[making..];
-        let body = format!(
-            "POST /x HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\n\
-             Content-Length: {}\r\n\r\n{}",
-            limits.body,
-            "x".repeat(limits.body - 1)
-        );
-        say(&mut rest[..bodies], body.as_bytes()).await;
-        tokio::time::sleep(Duration::from_millis(200)).await;
-        assert!(step("a body", bodies) > limits.body);
+        let mut at_first = live();
         // The most a seat can take: a request that waits for its turn, with
         // as much behind it as fills its TLS record, and a next record of
-        // which the last byte is missing.
+        // which the last byte is missing. Sealed before the time runs.
         let head = format!(
-            "GET /make?{} HTTP/1.1\r\nHost: localhost\r\n\r\n",
-            "x".repeat(8100)
+            "POST /wait?{} HTTP/1.1\r\nHost: localhost\r\n\
+             Content-Type: application/json\r\nContent-Length: 0\r\n\r\n",
+            "x".repeat(8000)
         );
         let mut first = head.into_bytes();
         first.resize(16_384, b'x');
-        for c in &mut rest[bodies..] {
+        let (rest, waits) = all.split_at_mut(changed + making + bodies);
+        let mut ready = Vec::new();
+        for c in waits {
             let (tcp, tls) = c.get_mut();
             for record in [&first[..], &[b'x'; 16_384]] {
                 std::io::Write::write_all(&mut tls.writer(), record).unwrap();
@@ -264,31 +292,73 @@ fn fill(limits: Limits) -> Measured {
             while tls.wants_write() {
                 tls.write_tls(&mut sealed).unwrap();
             }
-            tcp.write_all(&sealed[..sealed.len() - 1]).await.unwrap();
+            ready.push((tcp, sealed));
         }
-        tokio::time::sleep(Duration::from_millis(600)).await;
-        step("a request that waits", rest.len() - bodies);
+        // Answers that nobody reads.
+        let post = "POST /send HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\n\
+                    Content-Length: 2\r\n\r\n{}";
+        // As many at once as there are calls.
+        for (i, some) in rest[..changed].chunks_mut(making).enumerate() {
+            let n = (i * making + some.len()) * limits.answer_to_change;
+            say(some, post.as_bytes()).await.map_err(gone)?;
+            held(n, at_first).await?;
+        }
+        at_first = step("an answer to a change", changed);
+        let rest = &mut rest[changed..];
+        say(&mut rest[..making], &get("/make"))
+            .await
+            .map_err(gone)?;
+        held(making * limits.answer, at_first).await?;
+        at_first = step("an answer being made", making);
+        let rest = &mut rest[making..];
+        let last = ready.len();
+        for (tcp, sealed) in ready {
+            let most = sealed.len() - 1;
+            tcp.write_all(&sealed[..most]).await.map_err(gone)?;
+        }
+        held(last * 2 * 16_384, at_first).await?;
+        at_first = step("a request that waits", last);
         // Those that wait for their handshake to end.
         let mut waiting = Vec::new();
         for n in 0..limits.waiting_loopback {
             let mut c = tcp(at, n).await;
-            c.write_all(&half_a_hello(8_000)).await.unwrap();
+            c.write_all(&half_a_hello(8_000)).await.map_err(gone)?;
             waiting.push(c);
         }
-        tokio::time::sleep(Duration::from_millis(500)).await;
-        step("a handshake", limits.waiting_loopback);
-        assert_eq!(service.making.load(Ordering::SeqCst), making);
-        assert_eq!(counters.read().refused(), 0, "{:?}", counters.read());
-        service.end.store(true, Ordering::SeqCst);
+        let half = limits.waiting_loopback * 8_000;
+        held(half, at_first).await?;
+        at_first = step("a handshake", limits.waiting_loopback);
+        let body = format!(
+            "POST /x HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\n\
+             Content-Length: {}\r\n\r\n{}",
+            limits.body,
+            "x".repeat(limits.body - 1)
+        );
+        say(rest, body.as_bytes()).await.map_err(gone)?;
+        held(bodies * limits.body, at_first).await?;
+        step("a body", bodies);
+        let counts = counters.read();
+        let made = service.making.load(Ordering::SeqCst);
         // Read one, so that the clients are not said to be unused.
         let _ = tokio::time::timeout(Duration::from_millis(10), all[0].read(&mut [0])).await;
         drop(waiting);
+        if counts.refused() > 0 || counts.cut > 0 || made != making {
+            return Err(format!("{made} answers were being made, {counts:?}"));
+        }
+        Ok(())
     });
+    service.end.store(true, Ordering::SeqCst);
     let most = MOST.load(Ordering::SeqCst) as usize;
     server.shutdown_timeout(Duration::from_secs(5));
     LIVE.store(0, Ordering::SeqCst);
     MOST.store(0, Ordering::SeqCst);
-    Measured { most, limit }
+    Measured {
+        most,
+        limit,
+        not_full: full
+            .err()
+            .map(|why| format!("{why}; {:?}", counters.read())),
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -329,9 +399,18 @@ fn all_that_is_full_at_once_is_within_the_limits() {
         // All clients here are on loopback, so all places are loopback's.
         limits.waiting_loopback += std::mem::take(&mut limits.waiting);
         limits.waiting_per_address = limits.waiting_loopback;
-        let Measured { most, limit } = fill(limits);
-        println!("{name}: {most} of {limit} bytes");
-        assert!(most <= limit, "{name}: {most} of {limit}");
+        let mut tries = 0;
+        let (most, limit) = loop {
+            let m = fill(limits);
+            tries += 1;
+            println!("{name}, try {tries}: {} of {} bytes", m.most, m.limit);
+            assert!(m.most <= m.limit, "{name}: {} of {}", m.most, m.limit);
+            let Some(why) = m.not_full else {
+                break (m.most, m.limit);
+            };
+            println!("  not full: {why}");
+            assert!(tries < 10, "{name}: never full at once: {why}");
+        };
         // It was filled. (Of the few seats of the small one most have a body
         // or an answer, and are not at their worst besides.)
         assert!(most > limit / 10 * 7, "{name}: {most} of {limit}");
