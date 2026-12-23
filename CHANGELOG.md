@@ -133,6 +133,110 @@ Moving from 0.1.0-beta.9:
   use of the best method), `pps::PpsReader` a kernel PPS source, and
   `linux::SystemClock::set_errors` tells the kernel how good the clock
   is, or that it has no time.
+- `anyway-stream-proto`: `Sdp::exclude_sources` gives the sources an
+  exclude-mode source filter shuts out for a group, as
+  `Sdp::include_sources` gives the ones an include filter names.
+  `StreamInfo::source` says in its description that it is not for
+  deciding who may send.
+
+### `anyway-analyzer`
+
+- New crate `anyway-analyzer`: measures AES67 and ST 2110-30/-31 audio
+  streams and the PTP beside them from packets (or, with the `pcap`
+  feature, a pcap or pcapng file's bytes), and reports each check as a
+  verdict that names its clause. Written in Anyway Stream's repository
+  (its pull request 158) and moved here before its first release,
+  because Anyway Route uses it too. `no_std` with `alloc` without the
+  `pcap` feature. Settling: the report's types may still change. The
+  `anyway analyze` command stays in Anyway Stream. Design:
+  `docs/design/analyzer.md`.
+  From its second review, before any release: an outage of about one
+  cycle of sequence numbers or more is counted as its loss, by the RTP
+  timestamp and the time gone; a step of the capture clock that the
+  PTP leader's Syncs show is not held against a stream or the leader's
+  intervals; RTP timestamps are held against the leader's time as each
+  packet comes, so a capture clock that drifts does not move them; a
+  flow to a described address is a stream from its second packet, not
+  its first, silent streams give way when 4096 are followed, and a
+  report gives 256 streams at most one by one; a report that leaves a
+  stream out is never a pass; and every level a bound of the tool's
+  own gives is marked (`OWN_BOUNDS_IN_PART`).
+  From its fourth review: a verdict says whether the whole can be
+  good without its check (`Verdict::required`), and the report lists
+  what was not judged (`not_judged`) and, beside "good", the checks
+  that were not made (`checks_not_made`); a stream seen for less than
+  a whole second is not judged; a described stream that is absent
+  fails (`described_absent`), and one that ends over 1 s before the
+  capture does (`ended_early`); every packet is held against the
+  description, so one packet of another payload type, length or
+  timestamp step fails with its count and time (`format_constant`
+  with no description); two addresses described as one stream sent
+  twice that do not carry the same packets fail (`described_pair`);
+  a frame cut short within its payload is read to its RTP header
+  (`Datagram::cut`) and any frame cut short leaves the whole not
+  judged (`frames_truncated`). From its fifth review: a stream that
+  begins over 1 s after the capture did is said as one that ends early
+  is (`began_late`); another source "took over" only when it began
+  within 1 s after the first stopped, which warns (`source_changed`);
+  IP fragments leave the whole not judged (`frames_not_read`); the
+  source a description names (its source filter, read by
+  `Sdp::include_sources` and `Sdp::exclude_sources`, or its `o=` line
+  when a source heard there matches it) is the described stream, so
+  its absence, late start or early end fails whatever else sends to
+  the address; and a leg of a found pair is expected whole whatever
+  else sends to its address.
+  From its third review: a flow is a stream when its packets go
+  further on in one numbering, not when each is the next, so a stream
+  that loses every other packet from its first is reported with its
+  loss; packets to a described address that belong to no stream that
+  was followed are a verdict of the capture (`described_traffic`), as
+  are a second source there (`described_sources`) and streams left out
+  (`streams_left_out`); every stream is judged and the 256 listed are
+  the worst, not the ones with the most packets; and a report has an
+  `outcome` (`good`, `warn`, `fail`, `not_judged`) made in one place,
+  `Judgement`, which is good only by evidence: a capture with nothing
+  to judge is "not judged". With no PTP in the capture a break's text
+  says that a clock step and a stall cannot be told apart.
+- `anyway-analyzer`: `live`, measuring a stream as a program receives
+  it: a lock-free tap of packet records (`tap`, `TapWriter`,
+  `TapReader`) and `LiveAnalyzer`, which gives a rolling report in
+  windows and says what this way does not see. Windows run on the
+  caller's clock (`poll(now)`), so they close when no packet comes and
+  when the packets' clock steps; a leg with no packet for 1 s fails
+  (`live_arrival`), and so does a window a leg had no packet in; a
+  window the tap dropped records in is said to be not judged
+  (`last_closed`); sequence state is carried between windows, so a
+  packet late across a window's end is not a loss; a report gives 4
+  streams a leg at most. From its third review: a leg is judged
+  by the packets of a stream on it, so packets that make no stream
+  fail it; each window and the totals keep every leg's longest
+  silence and its changes of source, and a silence of over 1 s
+  anywhere in a window fails it (`live_silence`,
+  `live_source_changed`); a poll that comes over 1 s late, or a
+  caller's clock that goes back, leaves its window not judged and is
+  counted (`late_polls`, `caller_clock_back`), and windows go on; and
+  `LiveReport::outcome` is the whole, made by `Judgement`: one window
+  not judged keeps it from being good. From its fourth review: the
+  outcome never turns back (one `Judgement` for the run, shown every
+  judged window, every window that will not be judged, a silence and
+  a change of source when they happen, and what stands for half a
+  second in the windows not yet judged), so a run that ends just
+  after a fault is not good; two legs that do not carry the same
+  packets fail when described as a pair and are otherwise not judged
+  (`live_pair`); `LiveReport` has `not_judged` and `checks_not_made`;
+  `LiveAnalyzer::outcome` gives the outcome without the report; and
+  every report says beside "good" that a stop in its last second is
+  not seen (`LAST_SECOND`, `LIVE_LAST_SECOND`, and the outcome line).
+  From its fifth review: a pair is found within a few packets of a
+  window's start, so a good pair of long packets no longer fails or
+  goes "not judged" there; a window the caller's clock left unjudged
+  still fails for the packets lost in it; a window not judged for a
+  receiver clock that changed says so.
+  PTP path delay is kept
+  as a series for each requester, with a new verdict,
+  `ptp_path_delay_jumps`. A measurement of senders that send 2 or 4
+  packets a wake (`tests/burst_capture.rs`; the answer is in the
+  design document, "Packets sent in bursts").
 
 ### `anyway-link-core`
 

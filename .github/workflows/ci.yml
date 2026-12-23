@@ -114,6 +114,23 @@ jobs:
         env:
           ANYWAY_STREAM_MDNS_TESTS: "1"
         run: cargo test -p anyway-dns --features test-hooks --test driver_loopback -- --include-ignored --nocapture
+      # anyway-analyzer on a capture tcpdump makes of datagrams sent over
+      # loopback (an RTP stream and PTP messages in domain 110, to
+      # 127.0.0.1) in a network namespace of its own: what a real capture
+      # file holds that one built in a test does not (tcpdump's own
+      # header, link type and times). The test program is built first and
+      # run as root there, since capturing needs it. Seconds.
+      - name: The analyzer on a loopback capture
+        run: |
+          command -v tcpdump >/dev/null || sudo apt-get install -y --no-install-recommends tcpdump
+          program=$(cargo test -p anyway-analyzer --test loopback_capture --no-run --message-format=json \
+            | python3 -c 'import json,sys; print([m["executable"] for m in map(json.loads, sys.stdin) if m.get("executable") and m["target"]["name"] == "loopback_capture"][0])')
+          sudo unshare -n sh -c "ip link set lo up && ANYWAY_ANALYZER_CAPTURE_TESTS=1 '$program' --ignored --nocapture"
+          sudo chown -R "$(id -u):$(id -g)" target
+      # The analyzer with no capture-file reader: packets handed over one
+      # by one.
+      - name: The analyzer without its features
+        run: cargo test -p anyway-analyzer --no-default-features
       # A Cortex-M4F target has no `std`, so a `std` use in any crate (or
       # in a dependency it gains) fails the build. Then the browser's
       # target, which the routing page's module is built for.
@@ -233,7 +250,7 @@ jobs:
           FUZZ_TOOLCHAIN: nightly-2026-12-01
         run: |
           failed=0
-          for target in rtp sdp sap ptp rtsp dns_wire dns_message pcm_decode link http_head http_host http_page http_token pairing_line pairing_messages pairing_limits key_change trust_book; do
+          for target in rtp sdp sap ptp rtsp dns_wire dns_message pcm_decode link http_head http_host http_page http_token pairing_line pairing_messages pairing_limits key_change trust_book analyzer; do
             scripts/fuzz-quiet.sh "$target" "$SECONDS_EACH" "$RUNNER_TEMP/corpus/$target" || failed=1
           done
           exit "$failed"

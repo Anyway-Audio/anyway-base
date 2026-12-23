@@ -10,7 +10,7 @@ version = "0.0.0"
 edition = "2021"
 license = "AGPL-3.0-or-later"
 publish = false
-description = "Fuzz targets for the parsers of network input in anyway-stream-proto, anyway-dns, anyway-link-core, anyway-http and anyway-trust. Not published."
+description = "Fuzz targets for the parsers of network input in anyway-stream-proto, anyway-dns, anyway-link-core, anyway-http and anyway-trust, and for anyway-analyzer. Not published."
 
 [package.metadata]
 cargo-fuzz = true
@@ -28,6 +28,8 @@ tokio = { version = "1.44", default-features = false, features = ["io-util", "rt
 anyway-trust = { path = "../crates/anyway-trust" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# The analyzer reads capture files and frames (no I/O is used).
+anyway-analyzer = { path = "../crates/anyway-analyzer" }
 
 [workspace]
 
@@ -153,6 +155,13 @@ bench = false
 [[bin]]
 name = "trust_book"
 path = "fuzz_targets/trust_book.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "analyzer"
+path = "fuzz_targets/analyzer.rs"
 test = false
 doc = false
 bench = false

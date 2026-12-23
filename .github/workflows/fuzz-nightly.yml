@@ -31,7 +31,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [rtp, sdp, sap, ptp, rtsp, dns_wire, dns_message, pcm_decode, link, http_head, http_host, http_page, http_token, pairing_line, pairing_messages, pairing_limits, key_change, trust_book]
+        target: [rtp, sdp, sap, ptp, rtsp, dns_wire, dns_message, pcm_decode, link, http_head, http_host, http_page, http_token, pairing_line, pairing_messages, pairing_limits, key_change, trust_book, analyzer]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:

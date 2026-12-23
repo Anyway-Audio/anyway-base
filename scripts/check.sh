@@ -56,6 +56,9 @@ cargo test -p anyway-stream-proto --release --lib -- --ignored --exact pcm::test
 step "mDNS drivers on loopback"
 ANYWAY_STREAM_MDNS_TESTS=1 cargo test -p anyway-dns --features test-hooks --test driver_loopback -- --include-ignored
 
+step "The analyzer without its features"
+cargo test -p anyway-analyzer --no-default-features
+
 step "No standard library, and WebAssembly"
 cargo build --workspace --lib --no-default-features --target thumbv7em-none-eabihf
 cargo build --workspace --lib --no-default-features --target wasm32-unknown-unknown
