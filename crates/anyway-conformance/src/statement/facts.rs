@@ -696,9 +696,22 @@ impl Facts {
         )
     }
 
+    /// The level of the statements that tell whether a document is
+    /// implemented: "shall", or "should" where the facts have none of
+    /// those of it.
+    pub(super) fn told_by(&self, document: &str) -> Option<Level> {
+        let of = |s: &&Section| s.document.as_deref() == Some(document);
+        let has = |level| {
+            let mut all = self.sections.iter().filter(of).flat_map(|s| &s.statements);
+            all.any(|s| s.level == level)
+        };
+        [Level::Shall, Level::Should].into_iter().find(|&l| has(l))
+    }
+
     /// Where one section names its document, every one that says more
     /// than information does, one name for each document, and each has a
-    /// requirement: without one nothing says whether it is implemented.
+    /// requirement or a recommendation: without one nothing says whether it
+    /// is implemented.
     fn documents_are_told(&self, out: &mut Vec<String>) {
         let key = self.standard.key();
         let all = self.documents();
@@ -718,12 +731,10 @@ impl Facts {
             if let Some(other) = all[..i].iter().find(|o| designation(o) == designation(one)) {
                 out.push(format!("{key}: `{other}` and `{one}` are one document"));
             }
-            let asks = (self.sections.iter())
-                .filter(|s| s.document.as_deref() == Some(*one))
-                .flat_map(|s| &s.statements)
-                .any(|s| s.level == Level::Shall);
-            if !asks {
-                out.push(format!("{key}: `{one}` has no `shall` statement"));
+            if self.told_by(one).is_none() {
+                out.push(format!(
+                    "{key}: `{one}` has no `shall` and no `should` statement"
+                ));
             }
         }
     }

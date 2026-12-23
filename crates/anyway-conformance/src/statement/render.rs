@@ -155,7 +155,7 @@ impl Claim {
             None => standard.document().to_string(),
             Some(d) if self != Claim::Unavailable && d.implemented.is_empty() => {
                 return format!(
-                    "{who} makes no claim: no requirement of {} is answered yes on evidence.",
+                    "{who} makes no claim: nothing asked by {} is answered yes on evidence.",
                     d.not.join(", ")
                 );
             }
@@ -240,7 +240,8 @@ impl Claim {
 #[derive(Default)]
 struct Documents<'a> {
     /// Those of which at least one requirement that binds is answered yes
-    /// on evidence.
+    /// on evidence; or one recommendation, of a document that the facts
+    /// have no requirement of.
     implemented: Vec<&'a str>,
     /// The others.
     not: Vec<&'a str>,
@@ -251,15 +252,17 @@ impl<'a> Documents<'a> {
     fn of(facts: &'a Facts, mode: Mode) -> Option<Documents<'a>> {
         let open: BTreeSet<&str> = open(facts, mode).iter().map(|(s, _)| &*s.id).collect();
         let met = |document: &str| {
+            let told_by = facts.told_by(document);
             facts
                 .sections
                 .iter()
                 .filter(|s| s.document.as_deref() == Some(document) && facts.applies(s, mode))
                 .flat_map(|s| &s.statements)
                 .any(|s| {
-                    s.level == Level::Shall
+                    Some(s.level) == told_by
                         && s.answer_in(mode) == super::Answer::Yes
                         && !open.contains(&*s.id)
+                        && !facts.shown_by(s).is_empty()
                 })
         };
         let all = facts.documents();

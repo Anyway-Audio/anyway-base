@@ -842,6 +842,27 @@ fn a_family_is_claimed_document_by_document() {
     );
     assert!(index.contains("| implements all but DOC-2, with 2 departures"));
 
+    // Where a document has no requirement here, a recommendation tells; not
+    // where it has one.
+    for (level, claimed) in [("should", true), ("may", false)] {
+        s.edit(
+            file,
+            "id = \"8-1\"\nlevel = \"shall\"",
+            &format!("id = \"8-1\"\nlevel = \"{level}\""),
+        );
+        if claimed {
+            assert!(out("st2059-2.md").contains("Example Clock implements DOC-3, with"));
+        } else {
+            let why = s.job().files().unwrap_err();
+            assert!(why.contains("`DOC-3` has no `shall`"), "{why}");
+        }
+        s.edit(
+            file,
+            &format!("id = \"8-1\"\nlevel = \"{level}\""),
+            "id = \"8-1\"\nlevel = \"shall\"",
+        );
+    }
+
     // Partial is not yes: with no yes at all there is no claim.
     s.edit(
         file,
@@ -849,7 +870,7 @@ fn a_family_is_claimed_document_by_document() {
         "answer = \"partial\"\nevidence = [\"test:the_example_test\"]\nnote = \"Half\"\n\n[[untied]]",
     );
     let page = out("st2059-2.md");
-    let none = "**As delivered:** Example Clock makes no claim: no requirement of DOC-1 v1, DOC-2, \
+    let none = "**As delivered:** Example Clock makes no claim: nothing asked by DOC-1 v1, DOC-2, \
                 DOC-3 is answered yes on evidence.";
     assert!(page.contains(none), "{page}");
     assert!(out("README.md").contains("| DOC-1 v1, DOC-2, DOC-3 | no claim | implements all but"));
@@ -891,7 +912,7 @@ fn documents_named_by_halves_are_refused() {
         (section("2", "IS-08 v1.1", shall), "are one document"),
         (
             section("2", "IS-09", &info),
-            "`IS-09` has no `shall` statement",
+            "`IS-09` has no `shall` and no `should` statement",
         ),
     ] {
         let told = problems(&[section("1", "IS-08 v1.0", shall), other]);

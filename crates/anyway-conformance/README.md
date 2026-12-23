@@ -58,7 +58,8 @@ cargo run --features statement -- statement \
 - Where the standard is a family of documents (NMOS), each section names
   its own with `document`, `IS-08 v1.0` say. The title then names every
   document with rows, and the claim, in each column, those with at least
-  one requirement answered yes on evidence there; the others stand in a
+  one requirement answered yes on evidence there (a recommendation, of a
+  document with no requirement here); the others stand in a
   line "Not implemented". Once one section names its document, each does
   that has more than information, under one name for each document.
 - Facts about one part of a standard only say so with `part`: the claim
