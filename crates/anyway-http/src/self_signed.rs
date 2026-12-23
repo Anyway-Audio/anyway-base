@@ -91,7 +91,10 @@ impl SelfMade {
         params.is_ca = IsCa::ExplicitNoCa;
         params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
         params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
-        let key = KeyPair::generate().map_err(|_| TlsError::NotMade)?;
+        // Said, not left to rcgen, whose own choice is P-384: dearer some
+        // twenty times to sign with on a small device.
+        let key =
+            KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).map_err(|_| TlsError::NotMade)?;
         let certificate = params.self_signed(&key).map_err(|_| TlsError::NotMade)?;
         Ok(SelfMade {
             certificate: certificate.der().to_vec(),
@@ -137,6 +140,10 @@ mod tests {
         let now = SystemTime::now();
         let made = SelfMade::new(&["stage-1.example", "Desk.example"], now).unwrap();
         assert!(made.identity().is_ok());
+        // P-256, as this module says (ring takes a key only as what it is).
+        let p256 = &ring::signature::ECDSA_P256_SHA256_ASN1_SIGNING;
+        let rng = ring::rand::SystemRandom::new();
+        assert!(ring::signature::EcdsaKeyPair::from_pkcs8(p256, made.key(), &rng).is_ok());
         assert_eq!(made.fingerprint().len(), 32 * 3 - 1);
         let other = SelfMade::new(&["stage-1.example"], now).unwrap();
         assert_ne!(made.key(), other.key());

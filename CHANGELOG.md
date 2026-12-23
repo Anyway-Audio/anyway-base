@@ -98,7 +98,8 @@ repository and are in
   `api::Server::tls`, `page::Pool::with_tls`), certificates changed with
   no restart (`Tls::replace`), and a device's own certificate (feature
   `self-signed`). A connection holds no seat before its handshake is
-  done. Off by default.
+  done, and so many handshakes begin in a second (`Tls::with_limit`): the
+  others wait, addresses in turn. Off by default.
 - `anyway-http`: access tokens, the resource server's side of AMWA IS-10
   (feature `auth`: `auth::Authorizer`, `api::Server::tls_and_tokens`).
   Over HTTPS only. Off by default.

@@ -600,4 +600,27 @@ mod tests {
         drop((second, third));
         assert!(places.table().seats.is_empty());
     }
+
+    /// The shape (`docs/design/http-tls.md`): to keep a new client out takes
+    /// as many addresses as there are seats; one fewer, and it gets in.
+    #[tokio::test]
+    async fn shape_of_a_seat() {
+        let far = |n: u32| IpAddr::from([198, 18, (n >> 8) as u8, n as u8]);
+        for (addresses, gets_in) in [(508, false), (507, true)] {
+            let mut t = At::new();
+            t.2 = SeatLimits::default();
+            t.3.loopback = None;
+            for n in 0..508 {
+                assert!(t.take(far(n % addresses), 0).is_some());
+            }
+            assert_eq!(t.take(ip(1), 5000).is_some(), gets_in, "{addresses}");
+        }
+        // Not for those that have a request, or are a WebSocket: these are
+        // the service's to bound.
+        let mut t = full(64);
+        for e in &mut t.0.entries {
+            e.doing = Doing::Busy;
+        }
+        assert_eq!(t.take(ip(200), 5000), None);
+    }
 }

@@ -33,17 +33,42 @@ of 2026-11-20.
 | Path form | A path not in its normal form is refused (400), not normalised | The path checked is then the path the service sees. A client that encodes what needs no encoding is refused |
 | Clock | No grace for `exp`, `iat`, `nbf`; a clock before 2026 is no clock (503) | IS-10 gives no grace. A device a second behind its authorization server refuses a token made that very second, if it has `iat` |
 
-## A slow or flooding client
+## Who may take what from whom
 
-An API connection holds a handshake place, not a seat, until its
-handshake is done: 64 places, 16 for an address, 5 s each. A newcomer that
-finds none closes the oldest of the address that has the most. On the
-page listener an unfinished handshake is a connection without a head and
-gives way by the rules that were there.
+Four things are scarce. For each, who gets it from whom, and what it costs
+to keep a new honest client out for as long as one likes. Two rounds of
+review found the same kind of hole, a place that nobody could take, so
+each line has a test of its own that counts the addresses (`shape_of_*`,
+`room_among_the_handshakes`).
 
-Not bounded: the processor time of whole handshakes. Each costs the
-device a signature, and an address may begin them as fast as it can. The
-peer filter (local subnets) is what stands before it.
+| Scarce | Who may take it from whom | Addresses it takes to shut a new client out |
+|---|---|---|
+| **Waiting place** for a TLS handshake (256; 64 more for loopback) | A slow client's goes first. Else the address with the most gives its latest up, known or not, to one with two fewer. A known address with none gets a stranger's | 256, a place each |
+| **Turn** of a handshake (10 a second; as many more for loopback) | None is taken: addresses take turns, those served in the last 10 minutes first but for every fourth turn, a new client before strangers that had one | 100 that had no turn yet, for the 10 s a client is given (25 beside known ones that ask too); for longer, as many new ones each 10 s |
+| **Seat** of a connection (512, of which 4 are loopback's) | From an address with two more: first who waits, then a request that stopped, then one that comes slowly. Not from a request being answered, nor from a WebSocket | 508, a seat each; but **8** where the program lets anybody open WebSockets (64 each) |
+| **Handler place** for the service's answer (16) | None is taken: first come, first served | 1, if a client may ask for what takes the service over 5 s 16 times; else none, one waits |
+
+An address is not a machine. A machine on the LAN can take unused IPv4
+addresses, and gives itself IPv6 ones at will. So an IPv6 /64 counts as one
+where turns are taken, and has half of the seats and of the waiting places
+at most: a machine that has two prefixes (the link-local one is one) can
+fill both halves. The peer filter and a token are what keep strangers out;
+these rules keep the rest from being shut out by a few.
+
+Known means: a handshake finished and a good request answered in the last
+10 minutes. It costs one `GET` where no token is asked for, so it gives an
+earlier turn and never a place that cannot be taken.
+
+Between its turn and its end a handshake is given four times what the
+latest took (their median), between 250 ms and 2 s, before its place may
+go: a small device with an RSA key is slower than a desktop.
+
+What is not bounded: the processor time of answers, and the page
+listener's rules, which are its own and older.
+
+**Later.** A list of address ranges the operator calls known for ever, so
+that after a restart in the middle of a flood the plant's own controllers
+still go first.
 
 ## Size
 

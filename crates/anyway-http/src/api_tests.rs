@@ -538,6 +538,104 @@ async fn a_request_that_arrives_slowly_is_answered() {
     assert_eq!(others.iter().filter(|o| o.is_none()).count(), 1);
 }
 
+/// Who gives way among the connections that wait for their handshake.
+#[cfg(feature = "tls")]
+#[test]
+fn room_among_the_handshakes() {
+    use std::net::IpAddr;
+    let ip = |n: usize| IpAddr::from([198, 18, (n >> 8) as u8, n as u8]);
+    let one = |n: usize| Held {
+        ip: ip(n),
+        known: false,
+        silent: false,
+        slow: false,
+    };
+    let known = |n: usize| Held {
+        known: true,
+        ..one(n)
+    };
+    // An address at its share: its own oldest slow one, else nobody.
+    let mut held = vec![one(1); MAX_HANDSHAKES_PER_ADDRESS];
+    assert_eq!(room(&held, ip(2), false), Room::Free);
+    assert_eq!(room(&held, ip(1), false), Room::None);
+    held[3].silent = true;
+    held[5].slow = true;
+    assert_eq!(room(&held, ip(1), false), Room::Of(3));
+
+    // The review's case: four addresses that were served once, and then
+    // fill every place. Whoever comes, they give way, the latest first.
+    let crowd: Vec<_> = (0..MAX_HANDSHAKES).map(|n| known(n % 4)).collect();
+    for newcomer in [true, false] {
+        assert_eq!(room(&crowd, ip(9), newcomer), Room::Of(MAX_HANDSHAKES - 1));
+    }
+    // Among equal crowds strangers do first.
+    let mut mixed = crowd.clone();
+    mixed
+        .iter_mut()
+        .filter(|h| h.ip == ip(1))
+        .for_each(|h| h.known = false);
+    assert_eq!(room(&mixed, ip(9), false), Room::Of(MAX_HANDSHAKES - 3));
+    // The shape: as many addresses as there are places keep a new client
+    // out; one fewer, and it gets in.
+    for (addresses, wanted) in [
+        (MAX_HANDSHAKES, Room::None),
+        (MAX_HANDSHAKES - 1, Room::Of(MAX_HANDSHAKES - 1)),
+    ] {
+        let held: Vec<_> = (0..MAX_HANDSHAKES).map(|n| known(n % addresses)).collect();
+        assert_eq!(room(&held, ip(1000), false), wanted, "{addresses}");
+    }
+    // Not for one that has nearly as many.
+    let mut even: Vec<_> = (0..MAX_HANDSHAKES).map(|n| known(n / 2)).collect();
+    assert_eq!(room(&even, ip(0), true), Room::None);
+    even[7].slow = true;
+    assert_eq!(room(&even, ip(0), false), Room::Of(7));
+
+    // Everybody has one: only a known newcomer gets a place, a stranger's.
+    let mut held: Vec<_> = (0..MAX_HANDSHAKES).map(one).collect();
+    let last = MAX_HANDSHAKES - 1;
+    assert_eq!(room(&held, ip(1000), false), Room::None);
+    held[last].known = true;
+    assert_eq!(room(&held, ip(1000), true), Room::Of(last - 1));
+    // But not for one that holds a place already: known addresses would
+    // else take every stranger's, one after the other.
+    held[5].known = true;
+    assert_eq!(room(&held, ip(5), true), Room::None);
+    held[5].known = false;
+    let all_known: Vec<_> = (0..MAX_HANDSHAKES).map(known).collect();
+    assert_eq!(room(&all_known, ip(1000), true), Room::None);
+    // Slow ones go first, strangers' before.
+    held[last].slow = true;
+    assert_eq!(room(&held, ip(1000), false), Room::Of(last));
+    held[9].slow = true;
+    assert_eq!(room(&held, ip(1000), false), Room::Of(9));
+
+    // Loopback has its own, whatever the others hold, and they not its.
+    let local = IpAddr::from([127, 0, 0, 1]);
+    assert_eq!(room(&all_known, local, true), Room::Free);
+    let here = Held {
+        ip: local,
+        ..known(0)
+    };
+    let mut held = vec![here; LOOPBACK_HANDSHAKES];
+    assert_eq!(room(&held, ip(1), false), Room::Free);
+    assert_eq!(
+        room(&held, IpAddr::from([127, 0, 0, 2]), true),
+        Room::Of(LOOPBACK_HANDSHAKES - 1)
+    );
+    held.extend(&all_known);
+    assert_eq!(room(&held, ip(1000), true), Room::None);
+
+    // An IPv6 /64 has half, and gives way among itself.
+    let six = |net: u16, n: usize| IpAddr::from([0x2001, 0xdb8, 0, net, 0, 0, 0, n as u16]);
+    let mut held: Vec<_> = (0..MAX_HANDSHAKES / 2).map(one).collect();
+    held.iter_mut()
+        .enumerate()
+        .for_each(|(n, h)| h.ip = six(1, n));
+    assert_eq!(room(&held, six(1, 999), false), Room::None);
+    assert_eq!(room(&held, six(2, 1), false), Room::Free);
+    assert_eq!(room(&held, ip(1), false), Room::Free);
+}
+
 /// One byte and then silence: closed for a newcomer, and told why.
 #[tokio::test]
 async fn a_request_that_stops_gives_way() {

@@ -30,6 +30,30 @@
 //! asks for an RSA and an ECDSA one. Each connection gets the first its
 //! client can check. [`Tls::replace`] changes them while the listener runs.
 //!
+//! **How many handshakes.** Each costs the device a signature, with an RSA
+//! key some 11 to 15 ms of a small ARM core, and who asks for one pays
+//! nothing. So one [`Tls`] begins at most [`HANDSHAKES_PER_SECOND`], and
+//! [`HANDSHAKES_AT_ONCE`] after a quiet time ([`Tls::with_limit`]),
+//! whatever the number of its listeners. A connection's turn is taken when
+//! its first message is there and before anything is computed for it; one
+//! that says nothing takes none, and one turn is for one connection, also
+//! when it is asked to begin again. Past the limit a connection waits. The
+//! turns go
+//!
+//! - to the addresses that lately (10 minutes) finished a handshake and had
+//!   a good request answered before all others, but for every fourth turn;
+//! - among these and among those, to the address whose last turn is the
+//!   longest ago, so one that asks much delays mostly itself;
+//! - for loopback from a budget of its own of the same size.
+//!
+//! What stays possible: LAN addresses by the dozen that ask without end
+//! make a stranger wait for all of theirs, some fifty of them 5 s at 10 a
+//! second, and hundreds longer than it is given (10 s on an API listener,
+//! what is left of 5 s on a page's). An address that was served lately
+//! still gets through, until as many as these have been served too. A
+//! registry, which hundreds of nodes come back to after a power cut, wants
+//! a higher limit: 100 a second, say.
+//!
 //! **HSTS** is off until asked for ([`Hsts`]), as it can lock a browser
 //! out of a device.
 
@@ -50,11 +74,25 @@ use rustls::{ServerConfig, SignatureAlgorithm, SupportedCipherSuite};
 use tokio::net::TcpStream;
 
 use crate::conn::Conn;
+use crate::turns::Turns;
 
-/// How long a client has, from the accept, to finish its TLS handshake on
-/// an API listener. A page listener counts the handshake in its
+/// How long a client of an API listener has to send its first message,
+/// from the accept, and again to finish its handshake, from its turn. A
+/// page listener counts both, and the wait between them, in its
 /// [`crate::page::WebOptions::head_timeout`].
 pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long a connection of an API listener waits for its turn.
+pub const TURN_TIMEOUT: Duration = Duration::from_secs(10);
+/// The most handshakes begun in one second ([`Tls::with_limit`]).
+pub const HANDSHAKES_PER_SECOND: u32 = 10;
+/// The most handshakes begun at once after a quiet time
+/// ([`Tls::with_limit`]).
+pub const HANDSHAKES_AT_ONCE: u32 = 20;
+/// The most of a first message that is waited for before its turn: a
+/// ClientHello with a post-quantum key is under 2 KiB.
+const FIRST_MESSAGE_BYTES: usize = 4096;
+/// How often a first message begun is looked at again.
+const LOOK: Duration = Duration::from_millis(10);
 /// The most certificates and keys read from one file, in bytes.
 const MAX_PEM_BYTES: u64 = 256 * 1024;
 
@@ -281,6 +319,7 @@ impl Hsts {
 pub struct Tls {
     config: Arc<RwLock<Arc<ServerConfig>>>,
     hsts: Hsts,
+    turns: Turns,
 }
 
 impl fmt::Debug for Tls {
@@ -299,7 +338,16 @@ impl Tls {
         Ok(Tls {
             config: Arc::new(RwLock::new(config(identities)?)),
             hsts: Hsts::Off,
+            turns: Turns::new(HANDSHAKES_PER_SECOND, HANDSHAKES_AT_ONCE),
         })
+    }
+
+    /// The same, beginning at most `per_second` handshakes a second and
+    /// `at_once` after a quiet time (each at least 1). See the module: what
+    /// a device can pay for is one thing, how many clients it has another.
+    pub fn with_limit(mut self, per_second: u32, at_once: u32) -> Tls {
+        self.turns = Turns::new(per_second, at_once);
+        self
     }
 
     /// The same with `hsts`. Read [`Hsts`] first.
@@ -322,13 +370,49 @@ impl Tls {
         self.hsts
     }
 
-    /// The server's side of the handshake. **No deadline**: the caller
-    /// owes one, and a bound on how many run ([`crate::api::Server`] and
-    /// [`crate::page::Pool`] have both).
+    pub(crate) fn turns(&self) -> &Turns {
+        &self.turns
+    }
+
+    /// The server's side of a connection's beginning: waits for its first
+    /// message, then for its turn, then does the handshake. **No
+    /// deadline**: the caller owes one, and a bound on how many wait
+    /// ([`crate::api::Server`] and [`crate::page::Pool`] have both).
     pub async fn accept(&self, stream: TcpStream) -> io::Result<Conn> {
+        if first_message(&stream).await? {
+            self.turns.turn(stream.peer_addr()?.ip()).await;
+        }
+        self.handshake(stream).await
+    }
+
+    /// The handshake itself, whose turn it is.
+    pub(crate) async fn handshake(&self, stream: TcpStream) -> io::Result<Conn> {
         let config = Arc::clone(&self.config.read().unwrap_or_else(|e| e.into_inner()));
         let stream = tokio_rustls::TlsAcceptor::from(config).accept(stream);
         Ok(Conn::tls(stream.await?))
+    }
+}
+
+/// Waits until the first message of a connection is there, or as much of it
+/// as is waited for, without taking it: whether it can be a TLS handshake
+/// (RFC 8446 section 5.1). One that cannot is refused by its first byte, at
+/// no cost.
+pub(crate) async fn first_message(stream: &TcpStream) -> io::Result<bool> {
+    let mut seen = [0; 5 + FIRST_MESSAGE_BYTES];
+    loop {
+        match stream.peek(&mut seen).await? {
+            0 => return Err(io::ErrorKind::UnexpectedEof.into()),
+            _ if seen[0] != 0x16 => return Ok(false),
+            n => {
+                let length = usize::from(u16::from_be_bytes([seen[3], seen[4]]));
+                if n >= 5 && n >= 5 + length.min(FIRST_MESSAGE_BYTES) {
+                    return Ok(true);
+                }
+            }
+        }
+        // What is there was not taken, so the stream does not say when more
+        // of it comes.
+        tokio::time::sleep(LOOK).await;
     }
 }
 
