@@ -131,6 +131,7 @@ fn the_retired_rows() {
             Product::Route => &[
                 "ptp.clock-identity",
                 "ptp.profile-identifier",
+                "ptp.follower-priority",
                 "nmos.second-leg",
             ],
             _ => &[],

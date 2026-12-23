@@ -838,7 +838,10 @@ pub const DEPARTURES: &[Departure] = &[
         "Off under strict in Stream from 0.1.0-beta.11",
     ),
     Departure {
-        retired: &[(Product::Stream, "0.1.0-beta.10")],
+        retired: &[
+            (Product::Stream, "0.1.0-beta.10"),
+            (Product::Route, "0.1.0-beta.4"),
+        ],
         ..d(
             "ptp.follower-priority",
             "(none)",
