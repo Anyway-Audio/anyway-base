@@ -189,7 +189,6 @@ pub const LOOPBACK_HANDSHAKES: usize = MAX_HANDSHAKES_PER_ADDRESS;
 #[cfg(feature = "tls")]
 const HELLO_PROTECTED: Duration = Duration::from_millis(250);
 /// How long the end of a TLS connection may take to write.
-#[cfg(feature = "tls")]
 const GOODBYE_TIMEOUT: Duration = Duration::from_millis(250);
 /// How long the last answer of a connection is given to arrive: what its
 /// client still sends is read and dropped until it closes, as unread bytes
@@ -932,6 +931,15 @@ enum Place {
 /// One of the refusals being written.
 struct Refusing(Arc<AtomicUsize>);
 
+impl Refusing {
+    /// A place of the few for that, if fewer than `most` are taken.
+    fn take<S>(ctx: &Ctx<S>, most: usize) -> Option<Refusing> {
+        let before = ctx.refusing.fetch_add(1, Ordering::Relaxed);
+        let refusing = Refusing(ctx.refusing.clone());
+        (before < most).then_some(refusing)
+    }
+}
+
 impl Drop for Refusing {
     fn drop(&mut self) {
         self.0.fetch_sub(1, Ordering::Relaxed);
@@ -949,13 +957,11 @@ impl Place {
             return Some(Place::Seat(seat));
         }
         count(&ctx.counters.seats);
-        let before = ctx.refusing.fetch_add(1, Ordering::Relaxed);
-        let refusing = Refusing(ctx.refusing.clone());
-        (before < refusals(&ctx.options.seats)).then_some(Place::Refusal(refusing))
+        Refusing::take(ctx, refusals(&ctx.options.seats)).map(Place::Refusal)
     }
 
     async fn serve<S: Service>(self, stream: Conn, peer: SocketAddr, ctx: &Ctx<S>) {
-        match &self {
+        match self {
             Place::Seat(seat) => connection(stream, peer, seat, ctx).await,
             Place::Refusal(_) => turned_away(stream, ctx).await,
         }
@@ -1431,12 +1437,12 @@ enum Unanswered {
     Panicked,
 }
 
-async fn connection<S: Service>(stream: Conn, peer: SocketAddr, seat: &Seat, ctx: &Ctx<S>) {
+async fn connection<S: Service>(stream: Conn, peer: SocketAddr, seat: Seat, ctx: &Ctx<S>) {
     let local = stream.local_addr().ok().map(|a| canonical(a.ip()));
     let mut stream = Pieces::new(stream);
-    let (request, carry) = match requests(&mut stream, peer, local, seat, ctx).await {
+    let (request, carry) = match requests(&mut stream, peer, local, &seat, ctx).await {
         Next::Upgrade(it) => *it,
-        next => return goodbye(&mut stream, matches!(next, Next::Said), ctx).await,
+        next => return goodbye(&mut stream, matches!(next, Next::Said), seat, ctx).await,
     };
     if let Err(limit) = seat.open(&ctx.options.seats, &ctx.sockets) {
         count(&ctx.counters.websockets);
@@ -1446,7 +1452,7 @@ async fn connection<S: Service>(stream: Conn, peer: SocketAddr, seat: &Seat, ctx
         let after = HANDLER_SLOW.as_secs().to_string();
         answer.headers.push(("Retry-After", after));
         ctx.send(&mut stream, answer, true).await;
-        return goodbye(&mut stream, true, ctx).await;
+        return goodbye(&mut stream, true, seat, ctx).await;
     }
     let asked = ctx.ask(request, peer, move |service, request| {
         let upgrade = service.upgrade(&request, peer);
@@ -1463,16 +1469,23 @@ async fn connection<S: Service>(stream: Conn, peer: SocketAddr, seat: &Seat, ctx
         }
         Err(why) => ctx.unanswered(&mut stream, why).await,
     }
-    goodbye(&mut stream, true, ctx).await;
+    goodbye(&mut stream, true, seat, ctx).await;
 }
 
 /// The end of a connection. A TLS one says that it ends, so that its client
 /// can tell the end of an answer from one cut short. After an answer it
-/// waits a moment for the client to close, too ([`LINGER`]).
-async fn goodbye<S>(stream: &mut Pieces<Conn>, said: bool, ctx: &Ctx<S>) {
+/// waits a moment for the client to close, too ([`LINGER`]): not in its seat,
+/// which its client may want back at once, but in one of the places for those
+/// that are told there is none, while half of these are free.
+async fn goodbye<S>(stream: &mut Pieces<Conn>, said: bool, seat: Seat, ctx: &Ctx<S>) {
     if !said && !stream.get_ref().is_tls() {
         return;
     }
+    let elsewhere = match said {
+        true => Refusing::take(ctx, refusals(&ctx.options.seats) / 2),
+        false => None,
+    };
+    let _seat = elsewhere.is_none().then_some(seat);
     let ended = tokio::time::timeout(GOODBYE_TIMEOUT, stream.shutdown()).await;
     if !said || !matches!(ended, Ok(Ok(()))) {
         return;

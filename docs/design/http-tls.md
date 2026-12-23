@@ -188,7 +188,9 @@ server:
 - a connection closed with bytes of its client unread is reset by the system,
   which drops an answer on its way. So the last answer's connection is read
   for up to 1 s more, up to one body and 16 KiB, until the client closes; one
-  that goes on sending past that can lose it.
+  that goes on sending past that can lose it. Its seat is free by then: it
+  waits in one of the 32 places for those that are told there is no seat,
+  of which it may have half, and past that in its seat.
 
 ## Size
 

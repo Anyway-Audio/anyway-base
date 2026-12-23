@@ -1052,6 +1052,11 @@ async fn deaf(at: SocketAddr, bytes: usize) -> TcpStream {
     c.write_all(get(&format!("/{bytes}")).as_bytes())
         .await
         .unwrap();
+    // Its beginning is there: the server holds the rest.
+    timeout(Duration::from_secs(10), c.readable())
+        .await
+        .expect("an answer")
+        .unwrap();
     c
 }
 
@@ -1311,5 +1316,25 @@ async fn a_change_is_made_though_its_client_went() {
     tokio::time::sleep(Duration::from_millis(100)).await;
     // `/go` was called: what it says is there for the next.
     assert_eq!(status(&ask(at, &get("/wait")).await), "200");
+    task.abort();
+}
+
+/// Its seat is free for a client that comes back as soon as it has its
+/// answer, while the old connection still waits for its end.
+#[tokio::test]
+async fn a_seat_is_free_when_its_answer_is_there() {
+    let mut options = ApiOptions::default();
+    options.seats.per_address = 1;
+    let (at, _, task) = run(Counting::default(), |s| s, options).await;
+    let mut old = Vec::new();
+    for _ in 0..10 {
+        let mut c = TcpStream::connect(at).await.unwrap();
+        c.write_all(LAST.as_bytes()).await.unwrap();
+        let mut out = String::new();
+        c.read_to_string(&mut out).await.unwrap();
+        assert_eq!(status(&out), "200");
+        // Not closed on this side.
+        old.push(c);
+    }
     task.abort();
 }
