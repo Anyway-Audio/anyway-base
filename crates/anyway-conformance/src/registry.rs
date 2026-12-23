@@ -430,8 +430,8 @@ const STREAM_GAPS: &[(Product, &str)] = &[(Product::Stream, "0.1.0-beta.11")];
 /// How many rows the registry has.
 pub const DEPARTURE_COUNT: usize = DEPARTURES.len();
 
-/// The registry. Design 2.2: 35 D, 9 O and 2 X rows against the current
-/// editions (the 46 departures), 5 E rows, 18 G rows, and the S rows that
+/// The registry. Design 2.2: 36 D, 9 O and 2 X rows against the current
+/// editions (the 47 departures), 5 E rows, 18 G rows, and the S rows that
 /// have IDs.
 pub const DEPARTURES: &[Departure] = &[
     // --- On by default (D): 35 ---
@@ -853,6 +853,20 @@ pub const DEPARTURES: &[Departure] = &[
         "what can be configured can be written",
         "ER 1009 5.14 and 5.15: no host on the network changes a clock over PTP",
         None,
+    ),
+    noted(
+        d(
+            "st2110-10.fragments",
+            "(none)",
+            Kind::D,
+            STREAM.with(ROUTE),
+            &[cl(St::St2110_10, ST2110_10, "6.3", Shall)],
+            "a stream whose packets are larger than its interface takes (a VPN's 1,420 bytes, say) is sent in fragments, with a warning",
+            "no fragment leaves a sender",
+            "Many receivers put fragments together, and such a stream plays today",
+            Some("--conformance"),
+        ),
+        "Refused under strict in Stream from 0.1.0-beta.11; before that it was sent with no warning",
     ),
     d(
         "nmos.no-reapply",

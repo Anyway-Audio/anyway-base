@@ -12,6 +12,14 @@ repository and are in
 
 ## Unreleased
 
+- `anyway-stream-proto`: a channel order reads and writes `AES3`, the
+  symbol SMPTE ST 2110-31 adds for one AES3 signal (`ChannelGroup::Aes3`).
+  An order with it used to be refused, so every channel read as Undefined.
+  `ChannelOrder::needs_am824` says whether an order has one: only an AM824
+  stream may declare it.
+- `anyway-conformance`: a new row, `st2110-10.fragments`, with the switch
+  `--conformance`: a stream whose packets are larger than its interface
+  takes is sent in fragments. A statement for ST 2110-10 has to name it.
 - `anyway-conformance`: `ptp.records-kept`, `ptp.stated-interval`,
   `ptp.listen-floor` and `ptp.first-delay-req` have a switch,
   `--conformance`: off under strict in Anyway Stream from 0.1.0-beta.11.
