@@ -74,6 +74,10 @@ fn is_a_host(ip: IpAddr) -> bool {
 /// where the machine has it. (One set up to bind to any, `ip_nonlocal_bind` on
 /// Linux, calls all of them its own, and none is called.)
 ///
+/// Not known as its own is that of a second interface which has no other
+/// address (a second port on the same switch that has got none yet), called
+/// through the first: which interfaces there are is taken from the same list.
+///
 /// With an interface named the connection's two ends would not tell: another
 /// address of this machine is the one it is made from.
 fn is_own_link_local(addr: SocketAddr) -> bool {
