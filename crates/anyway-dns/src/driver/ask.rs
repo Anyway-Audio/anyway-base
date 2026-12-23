@@ -18,7 +18,7 @@ use std::collections::hash_map::RandomState;
 use std::hash::BuildHasher;
 use std::io::{self, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream, UdpSocket};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender, TrySendError};
 use std::sync::{Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -26,7 +26,8 @@ use std::time::{Duration, Instant};
 use super::system::system_dns;
 use crate::name::Name;
 use crate::unicast::{
-    Ask, DomainService, DomainState, UnicastBrowser, UnicastEvent, UnicastLimits,
+    Ask, DnsNetwork, DomainService, DomainState, Incomplete, UnicastBrowser, UnicastEvent,
+    UnicastLimits,
 };
 
 /// How often the system is asked again for its servers and domains.
@@ -35,6 +36,9 @@ const LOOK_AGAIN: Duration = Duration::from_secs(30);
 const HEAR_EVERY: Duration = Duration::from_millis(10);
 /// The longest answer over UDP that is read: more than was asked for.
 const MOST_BYTES: usize = 4_096;
+/// Events that wait in the channel; more wait in the browser, bounded by
+/// [`UnicastLimits::max_events`].
+const EVENTS: usize = 64;
 /// Packets read of one socket in one turn: what is no answer is passed
 /// over, but not for ever.
 const PACKETS: usize = 64;
@@ -45,9 +49,13 @@ const PACKETS: usize = 64;
 #[non_exhaustive]
 pub struct DnsBrowseConfig {
     /// The servers to ask; `None`: the system's own ([`system_dns`]), as
-    /// they are at the time.
+    /// they are at the time, each about the domains it is for. A server
+    /// given without domains is asked about all of the system's.
     pub servers: Option<Vec<SocketAddr>>,
     /// The domains to look in; `None`: the system's own search domains.
+    /// One given without servers is asked of those that the system has for
+    /// it, or of the only ones there are. Where there are several and none
+    /// is for it, it is not asked, and [`DnsBrowseState::trouble`] says so.
     pub domains: Option<Vec<Name>>,
     /// The bounds.
     pub limits: UnicastLimits,
@@ -62,9 +70,15 @@ pub struct DnsBrowseState {
     pub domains: Vec<(Name, DomainState)>,
     /// All that is found.
     pub services: Vec<DomainService>,
-    /// Why no question can go out now, in the system's words: no way to a
-    /// server (the network is not up yet), or its servers cannot be read.
-    /// It goes on trying.
+    /// What is listed and not whole.
+    pub incomplete: Vec<Incomplete>,
+    /// The time of this state, on the clock of
+    /// [`DomainService::unconfirmed_since`]: ms since the browse began.
+    pub at: u64,
+    /// Why not all that should be can be asked now: no way to a server (the
+    /// network is not up yet), the system's servers cannot be read, no
+    /// server is known for a domain; or the browse has failed. But for the
+    /// last ([`DnsBrowse::is_running`]) it goes on trying.
     pub trouble: Option<String>,
     /// What was left out at a bound ([`UnicastBrowser::dropped`]).
     pub dropped: u64,
@@ -83,12 +97,18 @@ pub struct DnsBrowse {
 impl DnsBrowse {
     /// Looks for `service` (`_nmos-query._tcp`). It starts without a
     /// network too, and asks until there is one. Nothing is sent to a
-    /// multicast group.
+    /// multicast group. Events that nobody takes are left out from some
+    /// number on, and [`UnicastEvent::EventsDropped`] says so.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput`: [`UnicastBrowser::new`]'s. Or no thread can be made.
     pub fn start(service: &str, config: DnsBrowseConfig) -> io::Result<DnsBrowse> {
-        let (told, events) = mpsc::channel();
+        let mut browser = UnicastBrowser::new(service, config.limits.clone())
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
+        let (told, events) = mpsc::sync_channel(EVENTS);
         let (stop, stopped) = mpsc::channel();
         let state = Arc::new(Mutex::new(DnsBrowseState::default()));
-        let mut browser = UnicastBrowser::new(service, config.limits.clone());
         // A person's own word for both is enough.
         let named = config.servers.is_some() && config.domains.is_some();
         browser.ask_private_names_anywhere(named);
@@ -98,6 +118,7 @@ impl DnsBrowse {
             open: Vec::new(),
             random: Random(RandomState::new(), 0),
             told,
+            waiting: None,
             state: Arc::clone(&state),
             began: Instant::now(),
             trouble: [None, None],
@@ -126,7 +147,17 @@ impl DnsBrowse {
     /// How it stands now.
     pub fn state(&self) -> DnsBrowseState {
         let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        state.clone()
+        let mut state = state.clone();
+        if !self.is_running() {
+            state.trouble = Some("the browse has failed and asks nothing more".into());
+        }
+        state
+    }
+
+    /// Whether it still asks. It ends by itself only by a fault of its own:
+    /// start another.
+    pub fn is_running(&self) -> bool {
+        self.thread.as_ref().is_some_and(|t| !t.is_finished())
     }
 }
 
@@ -161,7 +192,9 @@ struct Run {
     config: DnsBrowseConfig,
     open: Vec<(Ask, Way, Instant)>,
     random: Random,
-    told: Sender<UnicastEvent>,
+    told: SyncSender<UnicastEvent>,
+    /// The next event, while the channel is full.
+    waiting: Option<UnicastEvent>,
     state: Arc<Mutex<DnsBrowseState>>,
     began: Instant,
     /// Of reading the system's servers, and of sending.
@@ -208,25 +241,24 @@ impl Run {
     /// The servers and domains there are now.
     fn look(&mut self) {
         let given = (self.config.servers.clone(), self.config.domains.clone());
-        let (servers, domains) = match given {
-            (Some(servers), Some(domains)) => (servers, domains),
-            (servers, domains) => {
-                let system = match system_dns() {
-                    Ok(system) => system,
-                    Err(e) => {
-                        self.trouble[0] = Some(e.to_string());
-                        return;
-                    }
-                };
-                self.trouble[0] = None;
-                (
-                    servers.unwrap_or(system.servers),
-                    domains.unwrap_or(system.domains),
-                )
+        self.trouble[0] = None;
+        let networks = if let (Some(servers), Some(domains)) = given {
+            [DnsNetwork::new(servers, domains)].into()
+        } else {
+            match system_dns() {
+                Ok(system) => {
+                    let (networks, trouble) = networks(given.0, given.1, system);
+                    self.trouble[0] = trouble;
+                    networks
+                }
+                Err(e) => {
+                    self.trouble[0] = Some(e.to_string());
+                    return;
+                }
             }
         };
         let now = self.now();
-        self.browser.set_network(now, &servers, &domains);
+        self.browser.set_network(now, &networks);
     }
 
     fn put(&mut self, ask: Ask) {
@@ -302,17 +334,58 @@ impl Run {
     }
 
     fn tell(&mut self) {
-        while let Some(event) = self.browser.poll_event() {
-            // (Nobody listens any more: it is being dropped.)
-            let _ = self.told.send(event);
+        while let Some(event) = self.waiting.take().or_else(|| self.browser.poll_event()) {
+            // (Or nobody listens any more: it is being dropped.)
+            if let Err(TrySendError::Full(event)) = self.told.try_send(event) {
+                self.waiting = Some(event);
+                break;
+            }
         }
+        let at = self.now();
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let domains = self.browser.domains();
         state.domains = domains.map(|(name, s)| (name.clone(), s)).collect();
         state.services = self.browser.services().cloned().collect();
+        state.incomplete = self.browser.incomplete().cloned().collect();
+        state.at = at;
         state.trouble = self.trouble.iter().flatten().next().cloned();
         state.dropped = self.browser.dropped();
     }
+}
+
+/// Which servers are asked about which domains, where a person named only
+/// the one or the other, or neither; and what cannot be asked.
+fn networks(
+    servers: Option<Vec<SocketAddr>>,
+    domains: Option<Vec<Name>>,
+    system: Vec<DnsNetwork>,
+) -> (Vec<DnsNetwork>, Option<String>) {
+    if let Some(servers) = servers {
+        let own = system.into_iter().flat_map(|n| n.domains).collect();
+        return ([DnsNetwork::new(servers, own)].into(), None);
+    }
+    let Some(domains) = domains else {
+        return (system, None);
+    };
+    let mut trouble = None;
+    let mut with: Vec<&DnsNetwork> = system.iter().filter(|n| !n.servers.is_empty()).collect();
+    with.dedup_by(|a, b| a.servers == b.servers);
+    let mut all = Vec::new();
+    for domain in domains {
+        let of = system.iter().filter(|n| n.domains.contains(&domain));
+        let mut servers: Vec<SocketAddr> = of.flat_map(|n| n.servers.iter().copied()).collect();
+        if let ([only], true) = (with.as_slice(), servers.is_empty()) {
+            servers.clone_from(&only.servers);
+        }
+        // (Not asked, rather than asked of a network it is not of.)
+        if servers.is_empty() && !with.is_empty() {
+            trouble = Some(alloc::format!(
+                "which DNS server is for {domain} is not known: name one"
+            ));
+        }
+        all.push(DnsNetwork::new(servers, [domain].into()));
+    }
+    (all, trouble)
 }
 
 /// A socket for one question.
@@ -371,4 +444,37 @@ fn ask_over_tcp(server: SocketAddr, query: &[u8], within: Duration) -> io::Resul
     let mut answer = alloc::vec![0; usize::from(u16::from_be_bytes(length))];
     read(&mut answer)?;
     Ok(answer)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_domain_is_asked_of_the_servers_it_is_for_and_of_no_others() {
+        let at = |n: u8| SocketAddr::from(([192, 0, 2, n], 53));
+        let name = |text: &str| Name::new(text).unwrap();
+        let network = |n: &[u8], d: &[&str]| {
+            let servers = n.iter().map(|n| at(*n)).collect();
+            DnsNetwork::new(servers, d.iter().map(|d| name(d)).collect())
+        };
+        // A café's network, and a VPN with its office's domain.
+        let cafe = network(&[1], &[]);
+        let vpn = network(&[2, 3], &["office.example"]);
+        let system = || [cafe.clone(), vpn.clone()].to_vec();
+        assert_eq!(networks(None, None, system()), (system(), None));
+        // A server that a person named is asked about what is looked in.
+        let named = networks(Some([at(9)].into()), None, system());
+        assert_eq!(named, ([network(&[9], &["office.example"])].into(), None));
+        // A domain: of its own servers; and of none that may not know it.
+        let of = |d: &str, system| networks(None, Some([name(d)].into()), system);
+        assert_eq!(of("Office.example", system()).0[0].servers, vpn.servers);
+        let (all, trouble) = of("hall.example", system());
+        assert!(all[0].servers.is_empty() && trouble.unwrap().contains("hall.example"));
+        // Where there is one set of servers, there is nothing to choose.
+        let twice = [cafe.clone(), network(&[], &["x.example"]), cafe.clone()];
+        let (all, trouble) = of("hall.example", twice.to_vec());
+        assert_eq!((&all[0].servers, trouble), (&cafe.servers, None));
+        assert_eq!(of("hall.example", Vec::new()).1, None);
+    }
 }

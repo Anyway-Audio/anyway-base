@@ -33,10 +33,14 @@ So it is lifted, not written a second time: the browse goes into
   `/etc/resolv.conf` (with systemd-resolved its local stub, 127.0.0.53,
   which is why a server on loopback is allowed). On Windows
   `GetAdaptersAddresses` gives the servers and the suffix of each adapter.
+- **A domain is asked only of the servers it came with.** A VPN's domain is
+  not asked of the café's router. Where a person names a domain and no
+  server, and the system has several with none for it, nothing is asked and
+  the state says why.
   On macOS `/etc/resolv.conf` is written by the system for its first
   resolver; whether that is enough with a VPN is UNVERIFIED.
 - A person can name both (`--dns-server`, `--dns-domain`), as in Stream.
-- At most 3 servers and 4 domains. Read again every 30 s, since a laptop
+- At most 4 domains, and 3 servers for each. Read again every 30 s, since a laptop
   moves.
 - Never for `local`: that is multicast DNS's (RFC 6762 section 3).
 - Asked for: `_nmos-query._tcp.<domain>` to read, `_nmos-register._tcp` to
@@ -51,13 +55,17 @@ So it is lifted, not written a second time: the browse goes into
 - **Names of a private network stay on it.** A domain without a dot, one
   under `home.arpa`, `internal`, `test`, `localhost`, `invalid`, or those
   that networks use all the same (`lan`, `home`, `corp`, `private`,
-  `intranet`, `localdomain`) is asked only of a server on this computer or at
+  `intranet`, `localdomain`, `fritz.box`, `mshome.net`) is asked only of a server on this computer or at
   a private address: not of 8.8.8.8 by a laptop that still has its office's
   domain. Unless a person named both. The same for each host that a record
   names, or whoever holds a zone could have this computer ask the internet
-  about names of its own network. Under `local` nothing is asked of any
+  about names of its own network: one that looks private, or is under a
+  private domain this computer looks in. Both the domain and the name have
+  to be allowed. Under `local` nothing is asked of any
   server. What is not known: where a server at a private address, or
-  systemd-resolved's on 127.0.0.53, passes a question on to. A resolver of
+  systemd-resolved's on 127.0.0.53, passes a question on to. "Near" can be a
+  stranger's router, and some providers have their servers in 100.64/10,
+  which counts as near for Tailscale's sake. A resolver of
   the site at a public address (IPv6 without ULA) counts as the internet.
 
 ## How it asks
@@ -65,9 +73,18 @@ So it is lifted, not written a second time: the browse goes into
 One question a message (PTR, then SRV and TXT, then A and AAAA). TCP when an
 answer is cut short. 2 s for an answer, two tries, then the next server.
 Asked again after the records' time to live, not sooner than 30 s and not
-later than 5 min; after no server answered, 5 s later, then twice as long
-each time up to 60 s (a computer may start before its network). CNAME records are not
-followed: the host of an SRV record may not be one (RFC 2782).
+later than 5 min. A time to live of 0 is not "gone", as in multicast DNS,
+but "for this answer only": dnsmasq gives it to all its own names, and the
+first version found nothing there. After a round in which no server answered:
+5 s later, then twice as long each time up to 60 s (a computer may start
+before its network). CNAME records are not followed: the host of an SRV
+record may not be one (RFC 2782).
+
+What was found stays while no server confirms it, marked with the time since
+when: no server answers, there are others now, or none. The laptop may have
+moved, and then the address is somebody else's: it is shown as not sure, and
+not called as if it were known. A server that says "there is none" ends it.
+An instance that lacks a record is said to be there and not whole.
 
 Rules that hold from the start, from the review of Stream's code
 (2026-12-23), where a forged session could be listed and played:
@@ -84,7 +101,8 @@ Rules that hold from the start, from the review of Stream's code
    more would give whoever guesses another chance.
 
 Bounds: 8 questions at once, 64 instances for each domain, 8 addresses each,
-64 KiB for an answer; what is over is counted. An IPv6 link-local address is
+64 KiB for an answer, 256 events that nobody took; what is over is counted or
+said. An IPv6 link-local address is
 left out: a DNS record cannot say on which link it is.
 
 ## What a hostile answer can do

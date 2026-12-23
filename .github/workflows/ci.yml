@@ -126,6 +126,10 @@ jobs:
             | jq -r 'select(.target.name? == "unicast_driver") | .executable // empty')
           sudo unshare -n "$test" --ignored --nocapture --exact \
             a_browse_started_before_the_network_finds_it_later
+          # A real dnsmasq as it comes (its own names live for 0 s).
+          sudo apt-get install -y --no-install-recommends dnsmasq-base
+          sudo unshare -n sh -c 'ip link set lo up; exec "$0" "$@"' "$test" --ignored --nocapture \
+            --exact a_registry_in_a_real_dnsmasq_is_found
       # anyway-analyzer on a capture tcpdump makes of datagrams sent over
       # loopback (an RTP stream and PTP messages in domain 110, to
       # 127.0.0.1) in a network namespace of its own: what a real capture

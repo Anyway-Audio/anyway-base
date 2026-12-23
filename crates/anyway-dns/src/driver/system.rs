@@ -11,60 +11,56 @@ use std::net::SocketAddr;
 use std::net::{IpAddr, SocketAddrV6};
 
 use crate::name::Name;
+use crate::unicast::DnsNetwork;
 
 /// The most of each that is given: more is left out.
 const MOST: usize = 16;
 #[cfg(any(unix, test))]
 const DNS_PORT: u16 = 53;
 
-/// The DNS servers and search domains of this computer, in its own order.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-#[non_exhaustive]
-pub struct SystemDns {
-    /// The servers, each once. One on loopback is this system's own
-    /// resolver (systemd-resolved: 127.0.0.53).
-    pub servers: Vec<SocketAddr>,
-    /// The domains that names are looked up in, each once. Often none.
-    pub domains: Vec<Name>,
-}
+/// What one network gives, put together: each once, bounded, and only what
+/// can be read.
+#[derive(Default)]
+struct Given(DnsNetwork);
 
-impl SystemDns {
+impl Given {
     fn server(&mut self, server: SocketAddr) {
-        if self.servers.len() < MOST && !self.servers.contains(&server) {
-            self.servers.push(server);
+        let servers = &mut self.0.servers;
+        if servers.len() < MOST && !servers.contains(&server) {
+            servers.push(server);
         }
     }
 
     fn domain(&mut self, text: &str) {
-        // (The root says "in no domain". One that cannot be read is left
-        // out.)
+        // (The root says "in no domain".)
         let name = Name::new(text).ok().filter(|n| !n.is_root());
-        if let Some(name) = name {
-            if self.domains.len() < MOST && !self.domains.contains(&name) {
-                self.domains.push(name);
-            }
+        let domains = &mut self.0.domains;
+        if let Some(name) = name.filter(|n| domains.len() < MOST && !domains.contains(n)) {
+            domains.push(name);
         }
     }
 }
 
-/// Reads them from the system, as they are now: a laptop moves, so read
-/// again from time to time.
+/// The DNS servers this computer is set up with, each with the domains it
+/// is for, in the system's own order. Read from the system as it is now: a
+/// laptop moves, so read again from time to time.
 ///
-/// On Unix from `/etc/resolv.conf` (none there: no server, no error). On
-/// macOS that file has the first resolver only, not those a VPN adds for
-/// its own domains. On Windows from each network adapter that is up; the
-/// "DNS suffix search list" of a group policy is not read.
-///
-/// Which server knows which domain is not told, where the system has it.
-pub fn system_dns() -> io::Result<SystemDns> {
+/// On Unix from `/etc/resolv.conf`, whose servers are for all its domains
+/// (none there: nothing, and no error). systemd-resolved's is this
+/// computer's own, 127.0.0.53, and knows by itself which server a VPN's
+/// domain is for. On macOS the file has the first resolver only, not those
+/// a VPN adds for its own domains. On Windows one for each network adapter
+/// that is up, with its own suffix; the "DNS suffix search list" of a group
+/// policy, which belongs to no adapter, is not read.
+pub fn system_dns() -> io::Result<Vec<DnsNetwork>> {
     read::read()
 }
 
 /// From the text of a `resolv.conf`. As the system's resolver reads it, the
 /// last of `domain` and `search` counts.
 #[cfg(any(unix, test))]
-fn resolv_conf(text: &str) -> SystemDns {
-    let mut found = SystemDns::default();
+fn resolv_conf(text: &str) -> DnsNetwork {
+    let mut found = Given::default();
     for line in text.lines() {
         // (A comment begins its line, or follows a space.)
         let words = line.split_whitespace();
@@ -76,17 +72,17 @@ fn resolv_conf(text: &str) -> SystemDns {
                 }
             }
             Some("search") => {
-                found.domains.clear();
+                found.0.domains.clear();
                 words.for_each(|d| found.domain(d));
             }
             Some("domain") => {
-                found.domains.clear();
+                found.0.domains.clear();
                 words.take(1).for_each(|d| found.domain(d));
             }
             _ => {}
         }
     }
-    found
+    found.0
 }
 
 /// An address, `fe80::1%2` too. One whose zone is an interface's name is
@@ -116,7 +112,7 @@ fn index_of(name: &str) -> Option<u32> {
 
 #[cfg(unix)]
 mod read {
-    use super::{resolv_conf, SystemDns};
+    use super::{resolv_conf, DnsNetwork};
     use alloc::string::String;
     use alloc::vec::Vec;
     use std::io::{self, Read};
@@ -124,21 +120,21 @@ mod read {
     /// Longer than any that a person or a system writes.
     const MOST_BYTES: u64 = 64 * 1024;
 
-    pub(super) fn read() -> io::Result<SystemDns> {
+    pub(super) fn read() -> io::Result<Vec<DnsNetwork>> {
         let file = match std::fs::File::open("/etc/resolv.conf") {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(SystemDns::default()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
             file => file?,
         };
         let mut bytes = Vec::new();
         file.take(MOST_BYTES).read_to_end(&mut bytes)?;
-        Ok(resolv_conf(&String::from_utf8_lossy(&bytes)))
+        Ok([resolv_conf(&String::from_utf8_lossy(&bytes))].into())
     }
 }
 
 #[cfg(windows)]
 #[allow(unsafe_code)] // One system call and the list it writes; each block says why it is sound.
 mod read {
-    use super::SystemDns;
+    use super::{DnsNetwork, Given};
     use alloc::string::String;
     use alloc::vec::Vec;
     use std::io;
@@ -158,7 +154,7 @@ mod read {
     /// an old default that nobody answers at.
     const NOBODY: [u16; 4] = [0xfec0, 0, 0, 0xffff];
 
-    pub(super) fn read() -> io::Result<SystemDns> {
+    pub(super) fn read() -> io::Result<Vec<DnsNetwork>> {
         let flags = GAA_FLAG_SKIP_UNICAST
             | GAA_FLAG_SKIP_ANYCAST
             | GAA_FLAG_SKIP_MULTICAST
@@ -184,7 +180,7 @@ mod read {
                 // SAFETY: the call succeeded, so `list` is the head of a
                 // list that lies in `buffer`, which outlives the reading.
                 ERROR_SUCCESS => return Ok(unsafe { collect(list) }),
-                ERROR_NO_DATA => return Ok(SystemDns::default()),
+                ERROR_NO_DATA => return Ok(Vec::new()),
                 ERROR_BUFFER_OVERFLOW => buffer = alloc::vec![0; size as usize / 8 + 1_024],
                 code => return Err(io::Error::from_raw_os_error(code as i32)),
             }
@@ -196,7 +192,7 @@ mod read {
     ///
     /// `list` is null, or the head of a list that `GetAdaptersAddresses`
     /// wrote, unchanged and alive.
-    unsafe fn collect(list: *const IP_ADAPTER_ADDRESSES_LH) -> SystemDns {
+    unsafe fn collect(list: *const IP_ADAPTER_ADDRESSES_LH) -> Vec<DnsNetwork> {
         let mut adapters = Vec::new();
         let mut at = list;
         // SAFETY: every pointer followed is null or one the system wrote
@@ -209,8 +205,9 @@ mod read {
         }
         // The one that Windows prefers first.
         adapters.sort_by_key(|a| a.Ipv4Metric.min(a.Ipv6Metric));
-        let mut found = SystemDns::default();
+        let mut networks = Vec::new();
         for adapter in adapters {
+            let mut found = Given::default();
             let mut next = adapter.FirstDnsServerAddress;
             // SAFETY: as above.
             while let Some(server) = unsafe { next.as_ref() } {
@@ -227,8 +224,9 @@ mod read {
                 let units: Vec<u16> = units.take_while(|u| *u != 0).collect();
                 found.domain(&String::from_utf16_lossy(&units));
             }
+            networks.push(found.0);
         }
-        found
+        networks
     }
 
     /// # Safety
@@ -265,10 +263,10 @@ mod read {
 
 #[cfg(not(any(unix, windows)))]
 mod read {
-    use super::SystemDns;
+    use super::DnsNetwork;
     use std::io;
 
-    pub(super) fn read() -> io::Result<SystemDns> {
+    pub(super) fn read() -> io::Result<Vec<DnsNetwork>> {
         Err(io::ErrorKind::Unsupported.into())
     }
 }
@@ -327,8 +325,9 @@ mod tests {
     /// Prints nothing of it: what a computer is set up with is its owner's.
     #[test]
     fn this_computers_own_is_read() {
-        let found = system_dns().expect("it can be read");
-        assert!(found.servers.iter().all(|s| s.port() == 53));
-        assert!(found.domains.iter().all(|d| !d.is_root()));
+        for network in system_dns().expect("it can be read") {
+            assert!(network.servers.iter().all(|s| s.port() == 53));
+            assert!(network.domains.iter().all(|d| !d.is_root()));
+        }
     }
 }

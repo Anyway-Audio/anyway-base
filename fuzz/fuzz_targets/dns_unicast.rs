@@ -12,7 +12,7 @@
 use std::collections::BTreeSet;
 use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 
-use anyway_dns::unicast::{Ask, UnicastBrowser, UnicastEvent, UnicastLimits};
+use anyway_dns::unicast::{Ask, DnsNetwork, UnicastBrowser, UnicastEvent, UnicastLimits};
 use anyway_dns::{Message, Name, Record, RecordData, Txt, TYPE_A, TYPE_PTR, TYPE_SRV, TYPE_TXT};
 use libfuzzer_sys::fuzz_target;
 
@@ -98,9 +98,11 @@ fuzz_target!(|data: &[u8]| {
     let mut limits = UnicastLimits::default();
     limits.max_instances = 2;
     limits.max_addresses = 2;
-    let mut b = UnicastBrowser::new("_x._tcp", limits);
+    let mut b = UnicastBrowser::new("_x._tcp", limits).unwrap();
     let domains = ["example.com", "example.org", "studio.lan"].map(|d| Name::new(d).unwrap());
-    b.set_network(0, &[server(1), server(2)], &domains[..1]);
+    let first = DnsNetwork::new([server(1), server(2)].into(), domains[..1].to_vec());
+    let mut networks = vec![first];
+    b.set_network(0, &networks);
     let (mut now, mut number) = (0u64, 0u16);
     let mut open: Vec<Ask> = Vec::new();
     let mut has: BTreeSet<String> = BTreeSet::new();
@@ -112,11 +114,21 @@ fuzz_target!(|data: &[u8]| {
         };
         while let Some(ask) = b.poll_ask(now, &mut random) {
             assert!(!ask.query.is_empty());
-            let about = Message::parse(&ask.query).unwrap().questions[0]
-                .name
-                .to_string();
+            let question = Message::parse(&ask.query).unwrap().questions[0].clone();
+            let about = question.name.to_string();
             let about = about.trim_end_matches('.').to_ascii_lowercase();
             assert!(!about.ends_with("local"), "that is multicast DNS's");
+            // (Another domain's record may name such a host.)
+            let list = question.record_type == TYPE_PTR;
+            if let Some(domain) = about.strip_prefix("_x._tcp.").filter(|_| list) {
+                let is =
+                    |n: &&DnsNetwork| n.domains.iter().any(|d| d.to_string().starts_with(domain));
+                let of = networks
+                    .iter()
+                    .filter(is)
+                    .any(|n| n.servers.contains(&ask.server));
+                assert!(of, "{domain} is asked of another network's server");
+            }
             assert!(
                 ask.server.ip().is_loopback() || !about.ends_with("lan"),
                 "{about} is told"
@@ -133,8 +145,16 @@ fuzz_target!(|data: &[u8]| {
             0 => now += [1, 700, 2_000, 30_000, 700_000][usize::from(s.byte() % 5)],
             1 => {
                 let how = s.byte();
-                let servers: Vec<SocketAddr> = (0..how & 3).map(server).collect();
-                b.set_network(now, &servers, &domains[usize::from(how >> 2 & 3).min(3)..]);
+                // (Each domain in one of two networks, or in both.)
+                networks = (0..2)
+                    .map(|n| {
+                        let some = how >> (4 * n);
+                        let servers = (0..some & 3).map(|k| server(k + n)).collect();
+                        let from = usize::from(some >> 2 & 3).min(3);
+                        DnsNetwork::new(servers, domains[from..].to_vec())
+                    })
+                    .collect();
+                b.set_network(now, &networks);
             }
             2 if !open.is_empty() => {
                 let n = usize::from(s.byte()) % open.len();
@@ -178,7 +198,7 @@ fuzz_target!(|data: &[u8]| {
             assert!(match event {
                 UnicastEvent::Found(s) => has.insert(s.name.to_string().to_lowercase()),
                 UnicastEvent::Updated(s) => has.contains(&s.name.to_string().to_lowercase()),
-                UnicastEvent::Lost { name } => has.remove(&name.to_string().to_lowercase()),
+                UnicastEvent::Lost { name, .. } => has.remove(&name.to_string().to_lowercase()),
                 _ => true,
             });
         }

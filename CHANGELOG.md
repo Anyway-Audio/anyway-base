@@ -22,7 +22,9 @@ repository and are in
   believed only about what was asked, TCP when it is cut short, the next
   server when one is silent. A name of a private network (`lan`,
   `home.arpa`, `internal`...) is not asked of a server on the internet, and
-  one under `local` of none. DNSSEC is not checked.
+  one under `local` of none; a domain only of the servers it came with
+  (`DnsNetwork`). What no server confirms any more stays and is marked
+  (`unconfirmed_since`). DNSSEC is not checked.
 - **Added** `anyway-dns`, feature `std`: `driver::DnsBrowse`, that browse on
   real sockets, each question from a port of its own, on a thread; it starts
   without a network and asks until there is one. `driver::system_dns` reads

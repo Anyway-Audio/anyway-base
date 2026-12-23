@@ -7,7 +7,10 @@
 use std::collections::BTreeSet;
 use std::net::{IpAddr, SocketAddr};
 
-use anyway_dns::unicast::{Ask, DomainState, UnicastBrowser, UnicastEvent as Event, UnicastLimits};
+use anyway_dns::unicast::{
+    Ask, DnsNetwork, DomainState, Missing, UnicastBrowser, UnicastError, UnicastEvent as Event,
+    UnicastLimits,
+};
 use anyway_dns::{Message, Name, Record, RecordData, Txt, TYPE_PTR, TYPE_SRV};
 
 const SERVICE: &str = "_nmos-query._tcp";
@@ -18,6 +21,10 @@ fn name(text: &str) -> Name {
 
 fn server(n: u8) -> SocketAddr {
     SocketAddr::from(([192, 0, 2, n], 53))
+}
+
+fn network(servers: &[SocketAddr], domains: &[Name]) -> [DnsNetwork; 1] {
+    [DnsNetwork::new(servers.to_vec(), domains.to_vec())]
 }
 
 /// A server's records; `None`: it says nothing.
@@ -83,9 +90,9 @@ struct Net {
 
 impl Net {
     fn new(servers: &[u8]) -> Net {
-        let mut b = UnicastBrowser::new(SERVICE, UnicastLimits::default());
+        let mut b = UnicastBrowser::new(SERVICE, UnicastLimits::default()).unwrap();
         let servers: Vec<SocketAddr> = servers.iter().map(|n| server(*n)).collect();
-        b.set_network(0, &servers, &[name("example.com")]);
+        b.set_network(0, &network(&servers, &[name("example.com")]));
         Net {
             b,
             now: 0,
@@ -143,8 +150,9 @@ impl Net {
 fn words(events: &[Event]) -> Vec<String> {
     let word = |e: &Event| match e {
         Event::Found(s) => format!("found {} at {:?}:{}", s.instance, s.addresses, s.port),
+        Event::Updated(s) if s.unconfirmed_since.is_some() => format!("in doubt {}", s.instance),
         Event::Updated(s) => format!("updated {} at {:?}:{}", s.instance, s.addresses, s.port),
-        Event::Lost { name } => format!("lost {name}"),
+        Event::Lost { name, .. } => format!("lost {name}"),
         other => format!("{other:?}"),
     };
     events.iter().map(word).collect()
@@ -184,15 +192,16 @@ fn a_registry_in_a_zone_is_found_followed_and_lost() {
     assert_eq!(words(&events), ["lost hall._nmos-query._tcp.example.com"]);
     // None: asked again after five minutes.
     let events = n.zone(500_000, &Zone::default());
-    assert_eq!((events.len(), n.state()), (1, DomainState::None));
+    assert_eq!((events.len(), n.state()), (1, DomainState::Nothing));
     let asked = n.asked.len();
     n.zone(779_000, &Zone::default());
     assert_eq!(n.asked.len(), asked);
     // Another network: at once.
-    n.b.set_network(n.now, &[server(2)], &[name("example.com")]);
-    assert_eq!(n.zone(n.now + 10, &left).len(), 1);
+    n.b.set_network(n.now, &network(&[server(2)], &[name("example.com")]));
+    let events = n.zone(n.now + 10, &left);
+    assert_eq!(words(&events), ["found van at [2001:db8::5]:80"]);
     // With no domain there is nothing to ask, and nothing found.
-    n.b.set_network(n.now, &[server(2)], &[]);
+    n.b.set_network(n.now, &network(&[server(2)], &[]));
     assert_eq!(words(&n.zone(n.now + 1, &left)).len(), 1);
     assert_eq!(
         (n.b.next_deadline(n.now), n.b.services().count()),
@@ -244,7 +253,7 @@ fn only_the_answer_to_an_open_question_is_taken() {
         m.answers = zone.0[1..].to_vec();
         m.write().ok()
     });
-    assert_eq!((events, n.state()), (vec![], DomainState::None));
+    assert_eq!((events, n.state()), (vec![], DomainState::Nothing));
     // Nor an instance of another service, or of another domain.
     let list = format!("{SERVICE}.example.com");
     let foreign = Zone::default()
@@ -385,18 +394,37 @@ fn a_silent_or_broken_server_is_followed_by_the_next() {
     };
     assert_eq!(n.run(100, &old).len(), 1);
 
-    // All are silent: what was found stands for ten minutes, and they are
-    // asked again, ever more seldom, up to once a minute.
+    // All are silent: what was found stays, in doubt, and they are asked
+    // again, ever more seldom, up to once a minute.
     let mut n = Net::new(&[1]);
     assert_eq!(n.zone(100, &zone).len(), 1);
-    assert_eq!(n.run(500_000, &|_| None), []);
+    let events = n.run(500_000, &|_| None);
+    assert_eq!(words(&events), ["in doubt hall"]);
+    let since = |n: &Net| n.b.services().next().unwrap().unconfirmed_since;
+    let at = since(&n).unwrap();
+    assert!((120_000..130_000).contains(&at), "{at}");
+    assert_eq!(n.run(8 * 3_600_000, &|_| None), []);
+    assert_eq!((n.state(), since(&n)), (DomainState::Silent, Some(at)));
+    assert!(n.asked.len() < 5 + 2 * 8 * 60, "{}", n.asked.len());
+    // One is back: as before.
+    let events = n.zone(n.now + 70_000, &zone);
+    assert_eq!(words(&events), ["updated hall at [198.51.100.3]:8010"]);
+    assert_eq!(since(&n), None);
+    // The computer is somewhere else: with no server, or another one that is
+    // silent, or says that there is none.
+    n.b.set_network(n.now, &network(&[], &[name("example.com")]));
+    let events = n.zone(n.now + 1_000, &zone);
+    assert_eq!(words(&events), ["in doubt hall"]);
     assert_eq!(
-        (n.state(), n.b.services().count()),
-        (DomainState::Silent, 1)
+        (n.state(), n.b.next_deadline(n.now)),
+        (DomainState::NotAsked, None)
     );
-    let events = n.run(700_000, &|_| None);
+    let at = since(&n);
+    n.b.set_network(n.now, &network(&[server(8)], &[name("example.com")]));
+    assert_eq!(n.run(n.now + 60_000, &|_| None), []);
+    assert_eq!((n.state(), since(&n)), (DomainState::Silent, at));
+    let events = n.zone(n.now + 70_000, &Zone::default());
     assert_eq!(words(&events), ["lost hall._nmos-query._tcp.example.com"]);
-    assert!(n.asked.len() < 5 + 2 * 13, "{}", n.asked.len());
     // Silent from the start (the network is not up yet): found soon after
     // the server can be reached.
     let mut n = Net::new(&[1]);
@@ -411,7 +439,7 @@ fn a_silent_or_broken_server_is_followed_by_the_next() {
         let list = m.questions[0].record_type == TYPE_PTR;
         list.then(|| m.write().unwrap())
     };
-    assert_eq!(n.run(200_000, &half), []);
+    assert_eq!(words(&n.run(200_000, &half)), ["in doubt hall"]);
     assert_eq!(n.state(), DomainState::Has(1));
 }
 
@@ -482,24 +510,24 @@ fn what_is_kept_and_asked_is_bounded() {
     assert!(n.b.dropped() >= 136 + 43);
     // A record that lives for ever is asked for again in five minutes, one
     // that is over at once after half a minute.
-    for (ttl, again) in [(u32::MAX, 300_000), (1, 30_000)] {
+    for (ttl, again) in [(u32::MAX, 300_000), (1, 30_000), (0, 30_000)] {
         let mut zone = Zone::default().registry("hall", "198.51.100.3", 80);
         zone.0.iter_mut().for_each(|r| r.ttl = ttl);
         let mut n = Net::new(&[1]);
-        n.zone(again - 1, &zone);
+        assert_eq!(n.zone(again - 1, &zone).len(), 1, "{ttl}: it counts");
         assert_eq!(n.asked.len(), 5, "{ttl}");
-        n.zone(again, &zone);
+        assert_eq!(n.zone(again, &zone), [], "{ttl}");
         assert_eq!(n.asked.len(), 10, "{ttl}");
     }
     // Servers and domains; and never `local`, nor the root.
-    let mut b = UnicastBrowser::new(SERVICE, UnicastLimits::default());
+    let mut b = UnicastBrowser::new(SERVICE, UnicastLimits::default()).unwrap();
     let domains: Vec<Name> = ["local", "a.LOCAL", ".", "one.example", "ONE.example", "lan"]
         .iter()
         .map(|d| name(d))
         .chain((0..9).map(|k| name(&format!("{k}.example"))))
         .collect();
     let servers: Vec<SocketAddr> = (1..9).map(server).collect();
-    b.set_network(0, &servers, &domains);
+    b.set_network(0, &network(&servers, &domains));
     let browsed: Vec<String> = b.domains().map(|(d, _)| d.to_string()).collect();
     assert_eq!(browsed, ["one.example", "lan", "0.example", "1.example"]);
 }
@@ -532,7 +560,7 @@ fn whatever_the_servers_say_it_holds() {
                     let some: Vec<SocketAddr> = (1..=1 + below(3) as u8).map(server).collect();
                     let domains = [name("example.com"), name("example.org")];
                     let k = 1 + below(2) as usize;
-                    n.b.set_network(n.now, &some, &domains[..k]);
+                    n.b.set_network(n.now, &network(&some, &domains[..k]));
                 }
                 1 => n.now += [1, 500, 2_000, 60_000, 400_000][below(5) as usize],
                 2 if !open.is_empty() => {
@@ -565,7 +593,7 @@ fn whatever_the_servers_say_it_holds() {
                 assert!(match event {
                     Event::Found(s) => has.insert(s.name.to_string()),
                     Event::Updated(s) => has.contains(&s.name.to_string()),
-                    Event::Lost { name } => has.remove(&name.to_string()),
+                    Event::Lost { name, .. } => has.remove(&name.to_string()),
                     _ => true,
                 });
             }
@@ -573,7 +601,7 @@ fn whatever_the_servers_say_it_holds() {
             assert_eq!(has, now, "seed {seed}");
         }
         // The network is well again: all is found.
-        n.b.set_network(n.now, &[server(9)], &[name("example.com")]);
+        n.b.set_network(n.now, &network(&[server(9)], &[name("example.com")]));
         n.zone(n.now + 310_000, &honest);
         assert_eq!(n.b.services().count(), 2, "seed {seed}");
     }
@@ -631,7 +659,7 @@ fn one_question_about_a_name_is_open_at_a_time() {
     let zone = zone.with("host.example.net", 120, address("198.51.100.1"));
     let mut net = Net::new(&[1]);
     let domains = [name("example.com"), name("example.org")];
-    net.b.set_network(0, &[server(1)], &domains);
+    net.b.set_network(0, &network(&[server(1)], &domains));
     let mut open: Vec<Ask> = Vec::new();
     let mut most = 0;
     for _ in 0..1_000 {
@@ -676,6 +704,8 @@ fn a_private_networks_names_are_not_asked_of_the_internet() {
     let private = [
         "lan",
         "studio",
+        "fritz.box",
+        "x.mshome.net",
         "corp.internal",
         "Studio.HOME.arpa",
         "a.b.corp",
@@ -683,13 +713,13 @@ fn a_private_networks_names_are_not_asked_of_the_internet() {
         "hall.test",
     ];
     let first = |servers: &[SocketAddr], domain: &str, anywhere| {
-        let mut b = UnicastBrowser::new(SERVICE, UnicastLimits::default());
+        let mut b = UnicastBrowser::new(SERVICE, UnicastLimits::default()).unwrap();
         b.ask_private_names_anywhere(anywhere);
-        b.set_network(0, servers, &[name(domain)]);
+        b.set_network(0, &network(servers, &[name(domain)]));
         let ask = b.poll_ask(0, &mut || 1);
         assert!(b.next_deadline(0).is_none_or(|at| at > 0), "it would spin");
         let state = b.domains().next().unwrap().1;
-        (ask.map(|a| a.server), state == DomainState::Kept)
+        (ask.map(|a| a.server), state == DomainState::NotAsked)
     };
     for domain in private {
         assert_eq!(first(&[public], domain, false), (None, true), "{domain}");
@@ -706,15 +736,43 @@ fn a_private_networks_names_are_not_asked_of_the_internet() {
         "arpa.example",
         "lan.example.com",
         "home.example",
+        "studio.box",
+        "studio.net",
     ] {
         assert_eq!(first(&[public], domain, false).0, Some(public), "{domain}");
     }
 
-    // The near one is silent: the next question does not go to the other.
-    // And when the network has only that one, what was found goes.
+    // The near one is silent, from the start or after it gave the list and
+    // the host: the internet's hears nothing, whichever comes first.
+    for domain in private {
+        let near: SocketAddr = near[1].parse().unwrap();
+        for servers in [[near, public], [public, near]] {
+            for host in ["", "desk.", "a.b.desk."] {
+                let host = format!("{host}{domain}");
+                let some = Zone::default()
+                    .with(
+                        &format!("{SERVICE}.{domain}"),
+                        60,
+                        RecordData::Ptr(name(&format!("Secret.{SERVICE}.{domain}"))),
+                    )
+                    .with(&format!("Secret.{SERVICE}.{domain}"), 60, srv(0, 80, &host));
+                for silent in [true, false] {
+                    let mut n = Net::new(&[]);
+                    n.b.set_network(0, &network(&servers, &[name(domain)]));
+                    n.run(200_000, &|ask| {
+                        let m = some.answer(&ask.query);
+                        (!silent && !m.answers.is_empty()).then(|| m.write().unwrap())
+                    });
+                    let all_near = n.asked.iter().all(|(s, ..)| *s == near);
+                    assert!(n.asked.len() > 5 && all_near, "{domain} {host}");
+                }
+            }
+        }
+    }
+    // And when the network has only that one, nothing is asked any more.
     let near: SocketAddr = "192.168.0.1:53".parse().unwrap();
     let mut n = Net::new(&[]);
-    n.b.set_network(0, &[near, public], &[name("lan")]);
+    n.b.set_network(0, &network(&[near, public], &[name("lan")]));
     n.run(400_000, &|_| None);
     assert!(n.asked.len() > 10 && n.asked.iter().all(|(s, ..)| *s == near));
     assert_eq!(n.state(), DomainState::Silent);
@@ -733,13 +791,14 @@ fn a_private_networks_names_are_not_asked_of_the_internet() {
         )
         .with("x.lan", 60, address("192.0.2.7"));
     assert_eq!(n.zone(500_000, &lan).len(), 1);
-    n.b.set_network(500_000, &[public], &[name("lan")]);
+    n.b.set_network(500_000, &network(&[public], &[name("lan")]));
     let events = n.zone(501_000, &lan);
-    assert_eq!(words(&events), ["lost x._nmos-query._tcp.lan"]);
-    assert_eq!(n.state(), DomainState::Kept);
+    assert_eq!(words(&events), ["in doubt x"]);
+    assert_eq!(n.state(), DomainState::NotAsked);
 
     // A record that names a host here, or under `local`: not asked for.
-    for host in ["hall.lan", "hall.local", "hall"] {
+    // (Nor one under a private domain that this computer looks in.)
+    for host in ["hall.lan", "hall.local", "hall", "nas.studio"] {
         let instance = format!("hall.{SERVICE}.example.com");
         let zone =
             Zone::default()
@@ -749,12 +808,166 @@ fn a_private_networks_names_are_not_asked_of_the_internet() {
         zone.0[1].data = srv(0, 80, host);
         assert_eq!(zone.0[1].name, name(&instance));
         let mut n = Net::new(&[]);
-        n.b.set_network(0, &[public], &[name("example.com")]);
+        let domains = [name("example.com"), name("studio")];
+        n.b.set_network(0, &network(&[public], &domains));
         let events = n.run(1_000, &|ask| {
             let m = zone.answer(&ask.query);
             assert_ne!(m.questions[0].name, name(host));
             m.write().ok()
         });
         assert_eq!(events.len(), 1, "the other one is found");
+    }
+}
+
+#[test]
+fn a_domain_is_asked_only_of_the_servers_it_came_with() {
+    // The café's network, and the office's VPN with its domain; both have
+    // one domain too.
+    let networks = [
+        DnsNetwork::new(
+            vec![server(1)],
+            vec![name("cafe.example"), name("both.example")],
+        ),
+        DnsNetwork::new(vec![server(2), server(3)], vec![name("office.example")]),
+        DnsNetwork::new(vec![server(4)], vec![name("both.example")]),
+        DnsNetwork::new(vec![], vec![name("none.example")]),
+    ];
+    let mut n = Net::new(&[]);
+    n.b.set_network(0, &networks);
+    let asked = std::cell::RefCell::new(BTreeSet::new());
+    let mut run = |networks: &[DnsNetwork]| {
+        n.b.set_network(n.now, networks);
+        asked.borrow_mut().clear();
+        n.run(n.now + 400_000, &|ask| {
+            let about = Message::parse(&ask.query).unwrap().questions[0]
+                .name
+                .to_string();
+            let domain = about
+                .trim_start_matches(SERVICE)
+                .trim_matches('.')
+                .to_string();
+            asked.borrow_mut().insert((domain, ask.server));
+            None
+        });
+        let states: Vec<_> = n.b.domains().map(|d| d.1).collect();
+        (asked.borrow().clone(), states)
+    };
+    let of = |d: &str, k| (format!("{d}.example"), server(k));
+    let all = [
+        of("both", 1),
+        of("both", 4),
+        of("cafe", 1),
+        of("office", 2),
+        of("office", 3),
+    ];
+    let (asked_now, states) = run(&networks);
+    assert_eq!(asked_now, BTreeSet::from(all));
+    let silent = DomainState::Silent;
+    assert_eq!(states, [silent, silent, silent, DomainState::NotAsked]);
+    // The VPN ends: nobody else is asked about its domain.
+    let (asked_now, _) = run(&networks[..1]);
+    assert_eq!(asked_now, BTreeSet::from([of("both", 1), of("cafe", 1)]));
+}
+
+#[test]
+fn what_contradicts_itself_is_an_error_at_the_start() {
+    let new = |service: &str, change: &dyn Fn(&mut UnicastLimits)| {
+        let mut limits = UnicastLimits::default();
+        change(&mut limits);
+        UnicastBrowser::new(service, limits).map(|_| ())
+    };
+    for service in [
+        "nmos-query",
+        "_nmos-query",
+        "nmos._tcp",
+        "",
+        "_a._tcp.local",
+        "_a._tcp.",
+    ] {
+        let made = new(service, &|_| ());
+        let good = service == "_a._tcp.";
+        assert_eq!(
+            made.err(),
+            (!good).then_some(UnicastError::BadService),
+            "{service}"
+        );
+    }
+    for change in [
+        &(|l: &mut UnicastLimits| l.soonest = 600_000) as &dyn Fn(&mut UnicastLimits),
+        &|l| l.latest = 10_000,
+        &|l| l.after_silence = 60_001,
+        &|l| l.max_silence = u64::MAX,
+        &|l| l.soonest = 0,
+        &|l| l.answer_within = 0,
+        &|l| l.tries = 0,
+        &|l| l.at_once = 0,
+        &|l| l.max_events = 0,
+        &|l| l.max_servers = 0,
+    ] {
+        assert_eq!(new(SERVICE, change), Err(UnicastError::BadLimits));
+    }
+    // The ends of what is good, and of the clock.
+    let mut limits = UnicastLimits::default();
+    (limits.soonest, limits.latest) = (1, 366 * 86_400_000);
+    let mut b = UnicastBrowser::new(SERVICE, limits).unwrap();
+    b.set_network(u64::MAX - 5, &network(&[server(1)], &[name("example.com")]));
+    assert!(b.poll_ask(u64::MAX - 5, &mut || 1).is_some());
+    b.handle_timeout(u64::MAX);
+    assert!(b.poll_ask(u64::MAX, &mut || 1).is_some());
+}
+
+#[test]
+fn events_that_nobody_takes_are_bounded_and_that_is_said() {
+    let mut limits = UnicastLimits::default();
+    limits.max_events = 10;
+    let mut n = Net::new(&[1]);
+    n.b = UnicastBrowser::new(SERVICE, limits).unwrap();
+    n.b.set_network(0, &network(&[server(1)], &[name("example.com")]));
+    let mut zone = Zone::default();
+    for k in 0..25 {
+        zone = zone.registry(&format!("hall{k}"), "192.0.2.7", 80);
+    }
+    for _ in 0..200 {
+        while let Some(ask) = n.next() {
+            let bytes = zone.answer(&ask.query).write().unwrap();
+            n.b.answer(0, ask.id, ask.server, &bytes);
+        }
+    }
+    let events: Vec<Event> = std::iter::from_fn(|| n.b.poll_event()).collect();
+    assert_eq!(events[0], Event::EventsDropped);
+    assert!(events.len() <= 10 && !events[1..].contains(&Event::EventsDropped));
+    assert_eq!(n.b.services().count(), 25, "the list has all");
+}
+
+#[test]
+fn one_that_is_listed_and_not_whole_is_said_to_be_so() {
+    let whole = Zone::default().registry("hall", "192.0.2.7", 80);
+    let cases = [(1, Missing::Srv), (2, Missing::Txt), (3, Missing::Address)];
+    for (without, missing) in cases {
+        let mut zone = whole.clone();
+        zone.0.remove(without);
+        let mut n = Net::new(&[1]);
+        assert_eq!(n.zone(1_000, &zone), []);
+        assert_eq!(n.state(), DomainState::Incomplete(1), "{missing:?}");
+        let said: Vec<_> =
+            n.b.incomplete()
+                .map(|i| (i.name.to_string(), i.missing))
+                .collect();
+        assert_eq!(
+            said,
+            [("hall._nmos-query._tcp.example.com".into(), missing)]
+        );
+        // Beside one that is whole; and when it is mended.
+        let two = zone.registry("van", "192.0.2.8", 80);
+        assert_eq!(n.zone(301_000, &two).len(), 1);
+        assert_eq!(
+            (n.state(), n.b.incomplete().count()),
+            (DomainState::Has(1), 1)
+        );
+        n.zone(602_000, &whole);
+        assert_eq!(
+            (n.state(), n.b.incomplete().count()),
+            (DomainState::Has(1), 0)
+        );
     }
 }

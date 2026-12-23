@@ -196,6 +196,94 @@ fn nobody_there_is_silent_and_no_domain_asks_nothing() {
     assert!(browse.state().domains.is_empty());
 }
 
+#[test]
+fn a_mistake_is_said_at_the_start_and_events_that_nobody_takes_are_bounded() {
+    let mut bad = DnsBrowseConfig::default();
+    bad.limits.soonest = 600_000;
+    for made in [
+        DnsBrowse::start("nmos-query", DnsBrowseConfig::default()),
+        DnsBrowse::start(SERVICE, bad),
+    ] {
+        assert_eq!(made.err().unwrap().kind(), std::io::ErrorKind::InvalidInput);
+    }
+    let server = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let mut config = DnsBrowseConfig::default();
+    config.servers = Some(vec![server.local_addr().unwrap()]);
+    config.domains = Some(vec![name("example.com")]);
+    (config.limits.max_instances, config.limits.max_events) = (80, 2);
+    std::thread::spawn(move || {
+        let (zone, mut buf) = (zone(80), [0; 2048]);
+        while let Ok((length, from)) = server.recv_from(&mut buf) {
+            let m = answer(&zone, &buf[..length]);
+            server.send_to(&m.write().unwrap(), from).unwrap();
+        }
+    });
+    let browse = DnsBrowse::start(SERVICE, config).unwrap();
+    let from = Instant::now();
+    while browse.state().services.len() < 80 {
+        assert!(from.elapsed() < LONG, "{:?}", browse.state());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let state = browse.state();
+    assert!(browse.is_running() && state.trouble.is_none() && state.incomplete.is_empty());
+    let events: Vec<_> =
+        std::iter::from_fn(|| browse.recv_timeout(Duration::from_secs(1))).collect();
+    assert!(events.contains(&UnicastEvent::EventsDropped));
+    assert!(events.len() < 70, "{}", events.len());
+}
+
+/// A real dnsmasq as it comes: it gives its own names a time to live of 0.
+/// In a namespace of its own, with `dnsmasq` installed:
+///
+/// ```sh
+/// unshare -rn sh -c 'ip link set lo up; cargo test -p anyway-dns --features std \
+///   --test unicast_driver -- --ignored --exact a_registry_in_a_real_dnsmasq_is_found'
+/// ```
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "needs dnsmasq, and a network namespace of its own"]
+fn a_registry_in_a_real_dnsmasq_is_found() {
+    let routes = std::fs::read_to_string("/proc/net/route").unwrap();
+    assert!(routes.lines().count() <= 1, "not in a namespace of its own");
+    let mut dnsmasq = std::process::Command::new("dnsmasq")
+        .args([
+            "--no-daemon",
+            "--conf-file=/dev/null",
+            "--no-resolv",
+            "--no-hosts",
+        ])
+        .args([
+            "--port=5300",
+            "--listen-address=127.0.0.1",
+            "--bind-interfaces",
+        ])
+        .args([
+            "--user=root",
+            "--group=root",
+            "--pid-file=",
+            "--local=/site.example/",
+        ])
+        .arg("--ptr-record=_nmos-query._tcp.site.example,hall._nmos-query._tcp.site.example")
+        .arg("--srv-host=hall._nmos-query._tcp.site.example,host.site.example,8010")
+        .arg("--txt-record=hall._nmos-query._tcp.site.example,api_proto=http,pri=10")
+        .arg("--host-record=host.site.example,192.0.2.7")
+        .spawn()
+        .expect("dnsmasq is installed");
+    let mut config = DnsBrowseConfig::default();
+    config.servers = Some(vec!["127.0.0.1:5300".parse().unwrap()]);
+    config.domains = Some(vec![name("site.example")]);
+    let browse = DnsBrowse::start(SERVICE, config).unwrap();
+    let event = browse.recv_timeout(LONG);
+    let state = browse.state();
+    dnsmasq.kill().unwrap();
+    dnsmasq.wait().unwrap();
+    let Some(UnicastEvent::Found(found)) = event else {
+        panic!("{event:?}, {state:?}");
+    };
+    assert_eq!(found.addresses, [Ipv4Addr::new(192, 0, 2, 7)]);
+    assert_eq!(found.txt.get("pri"), Some(Some(&b"10"[..])));
+}
+
 const ROLE: &str = "ANYWAY_DNS_LATE_SERVER";
 
 /// The DNS server in the other namespace: what the test below starts. By

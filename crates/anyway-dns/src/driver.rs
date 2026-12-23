@@ -144,7 +144,7 @@ use std::vec::Vec;
 
 pub use ask::{DnsBrowse, DnsBrowseConfig, DnsBrowseState};
 pub use interfaces::{list_interfaces, InterfaceChoice, InterfaceInfo};
-pub use system::{system_dns, SystemDns};
+pub use system::system_dns;
 
 use crate::browser::{BrowseEvent, BrowseLimits, Browser, Dropped, Held};
 use crate::lookup::{
