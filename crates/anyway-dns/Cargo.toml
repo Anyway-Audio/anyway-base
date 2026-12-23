@@ -36,6 +36,8 @@ libc = { version = "0.2", optional = true }
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.101", optional = true, features = [
     "Win32_Foundation",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_NetworkManagement_Ndis",
     "Win32_Networking_WinSock",
     "Win32_System_IO",
 ] }
@@ -53,6 +55,10 @@ test-hooks = ["std"]
 [[test]]
 name = "driver_loopback"
 required-features = ["test-hooks"]
+
+[[test]]
+name = "unicast_driver"
+required-features = ["std"]
 
 # On port 5353 beside the system's responder: run by hand only (see the
 # file).

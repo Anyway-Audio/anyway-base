@@ -76,6 +76,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "dns_unicast"
+path = "fuzz_targets/dns_unicast.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "dns_message"
 path = "fuzz_targets/dns_message.rs"
 test = false
