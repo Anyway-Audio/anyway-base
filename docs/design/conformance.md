@@ -339,7 +339,7 @@ does not list a row that has a switch as residual, so Route has to add it.
 older-edition rows and 18 shortfalls. Eleven of the D rows and seven of the shortfalls were added on
 2026-12-22, found while the statements for IEEE 1588, ST 2059-2 and NMOS were written, and
 `nmos.dns-registry-first` on 2026-12-23. Of those
-`nmos.cors-listed`, `ptp.sync-required`, `ptp.records-kept`, `ptp.stated-interval`,
+`nmos.cors-listed`, `nmos.dns-registry-first`, `ptp.sync-required`, `ptp.records-kept`, `ptp.stated-interval`,
 `ptp.listen-floor`, `ptp.first-delay-req` and `st2110-10.fragments` have a switch; under strict the
 others are residual.
 
