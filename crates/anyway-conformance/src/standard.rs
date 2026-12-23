@@ -60,7 +60,9 @@ pub enum Standard {
     St2022_7,
     /// AES70-1, -2 and -3, 2024 editions.
     Aes70,
-    /// AMWA IS-04, IS-05, BCP-002, BCP-003-01, IS-10.
+    /// AMWA IS-04, IS-05 and BCP-002. The rows for BCP-003-01 (TLS) and
+    /// IS-10 (authorization) are under this key too; no product has either,
+    /// so the name, which a claim is made of, does not say them.
     Nmos,
     /// RFC 6762 and RFC 6763.
     Mdns,
@@ -141,7 +143,7 @@ impl Standard {
             Standard::St2110_31 => "SMPTE ST 2110-31:2022",
             Standard::St2022_7 => "SMPTE ST 2022-7:2019",
             Standard::Aes70 => "AES70-1, AES70-2 and AES70-3, 2024 editions",
-            Standard::Nmos => "AMWA IS-04 v1.3, IS-05 v1.1 and v1.2, BCP-002, BCP-003-01, IS-10",
+            Standard::Nmos => "AMWA IS-04 v1.3, IS-05 v1.1 and v1.2, BCP-002",
             Standard::Mdns => "RFC 6762, RFC 6763",
             Standard::Sap => "RFC 2974",
             Standard::Ieee802 => "IEEE 802-2024 8.4",

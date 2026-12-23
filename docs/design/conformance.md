@@ -88,7 +88,7 @@ repo (paradiso). Every other repo already depends on Stream's crates: Route on
 | `st2110-10`, `st2110-30`, `st2110-31` | ST 2110-10:2022, -30:2025, -31:2022 | |
 | `st2022-7` | ST 2022-7:2019 | |
 | `aes70` | AES70-1, -2, -3, 2024 editions | |
-| `nmos` | AMWA IS-04 v1.3, IS-05 v1.1 and v1.2, BCP-002, BCP-003-01, IS-10 | |
+| `nmos` | AMWA IS-04 v1.3, IS-05 v1.1 and v1.2, BCP-002 | BCP-003-01 (TLS) and IS-10 (authorization) are not built: their rows are under this key, and a claim does not name them |
 | `mdns` | RFC 6762, RFC 6763 | |
 | `sap` | RFC 2974 | |
 | `ieee802` | IEEE 802-2024 8.4 (local addresses) | Identity only |

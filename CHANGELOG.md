@@ -24,6 +24,15 @@ repository and are in
   FAULTY, DISABLED and PASSIVE.
 - `anyway-conformance`: `nmos.second-leg` is retired for Anyway Route from
   0.1.0-beta.4: a Receiver's second leg is received.
+- `anyway-conformance`, statements: evidence of a new kind, `run:`, is a
+  recorded run of software alone (a test tool, say), which had to be
+  called `hardware:`. `without_statement = "left out"` in `product.toml`
+  leaves the tables of the standards that have no statement off the page,
+  for a product that has few of the switches they name. **Breaking** for
+  code that matches on `Evidence` or builds `ProductFacts` itself.
+- `anyway-conformance`: the name of the NMOS standards, which a claim is
+  made of, no longer has BCP-003-01 and IS-10 in it: no product has built
+  either. Their rows stay.
 - `anyway-conformance`: `ptp.clock-identity` and `ptp.profile-identifier`
   are retired for Anyway Route from 0.1.0-beta.4, which runs the PTP
   service of Anyway Stream 0.1.0-beta.9.
