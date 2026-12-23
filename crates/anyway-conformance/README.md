@@ -66,7 +66,8 @@ cargo run --features statement -- statement \
   (`needs`, a matrix that can be empty and every key not known are
   refused), under a name that is in one workflow only;
   `base:CRATE NAME` a test of a crate of this repository; `hardware:` the
-  heading of a record in the product's documents. `doc:` shows only a
+  heading of a record in the product's documents, and `run:` the same for
+  a run of software alone. `doc:` shows only a
   statement that asks for a document, and `code:` shows nothing. That a
   test shows what the statement says is for review.
 - One piece of evidence carries at most 8 requirements by itself; past

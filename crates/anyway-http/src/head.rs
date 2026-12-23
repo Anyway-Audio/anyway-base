@@ -101,17 +101,34 @@ impl core::fmt::Debug for Secret {
 }
 
 /// A request target without its `access_token` parameters (RFC 6750
-/// section 2.3), whose values are secrets.
+/// section 2.3), whose values are secrets. The parts of a query are told
+/// apart at `&` and at `;`, as some servers do.
 pub fn without_token(target: &str) -> String {
     let Some((path, query)) = target.split_once('?') else {
         return target.to_string();
     };
     let mut out = path.to_string();
     let mut sep = '?';
-    for part in query.split('&').filter(|p| !is_token_parameter(p)) {
-        out.push(sep);
-        out.push_str(part);
-        sep = '&';
+    let mut rest = Some(query);
+    while let Some(from) = rest {
+        let end = from.find(['&', ';']);
+        let part = &from[..end.unwrap_or(from.len())];
+        if !is_token_parameter(part) {
+            out.push(sep);
+            out.push_str(part);
+            sep = '&';
+        }
+        rest = end.map(|end| {
+            // What stood before a part that stays goes with it.
+            if sep != '?' {
+                sep = if from[end..].starts_with(';') {
+                    ';'
+                } else {
+                    '&'
+                };
+            }
+            &from[end + 1..]
+        });
     }
     out
 }
@@ -156,6 +173,14 @@ fn has_token(value: &str, token: &str) -> bool {
 /// Parses a complete head (through its blank line). `Err` is the status to
 /// refuse it with.
 pub fn parse_head(head: &[u8]) -> Result<(UncheckedRequest, usize), u16> {
+    parse_head_within(head, MAX_BODY_BYTES)
+}
+
+/// [`parse_head`], refusing a body longer than `longest`.
+pub(crate) fn parse_head_within(
+    head: &[u8],
+    longest: usize,
+) -> Result<(UncheckedRequest, usize), u16> {
     let mut headers = [httparse::EMPTY_HEADER; MAX_HEADERS];
     let mut parsed = httparse::Request::new(&mut headers);
     match parsed.parse(head) {
@@ -256,7 +281,7 @@ pub fn parse_head(head: &[u8]) -> Result<(UncheckedRequest, usize), u16> {
         r.websocket_key = Some(key.filter(|k| !k.is_empty()).ok_or(400u16)?);
     }
     let length = length.unwrap_or(0);
-    if length > MAX_BODY_BYTES {
+    if length > longest {
         return Err(413);
     }
     Ok((r, length))
@@ -286,6 +311,11 @@ impl Response {
             body: Vec::new(),
             send_body: true,
         }
+    }
+
+    /// Whether the body itself is sent.
+    pub(crate) fn sends_body(&self) -> bool {
+        self.send_body && self.status != 204
     }
 
     /// An error with its reason as plain text.
@@ -330,6 +360,15 @@ pub fn reason(status: u16) -> &'static str {
 /// The bytes of an answer. Header values are the handler's own; a CR or LF
 /// in one (there should be none) is written as a space.
 pub fn encode(r: &Response, close: bool) -> Vec<u8> {
+    let mut out = encode_head(r, close);
+    if r.sends_body() {
+        out.extend_from_slice(&r.body);
+    }
+    out
+}
+
+/// [`encode`] without the body.
+pub(crate) fn encode_head(r: &Response, close: bool) -> Vec<u8> {
     let mut out = format!("HTTP/1.1 {} {}\r\n", r.status, reason(r.status)).into_bytes();
     for (name, value) in &r.headers {
         let value: String = value
@@ -346,9 +385,6 @@ pub fn encode(r: &Response, close: bool) -> Vec<u8> {
     } else {
         b"Connection: keep-alive\r\n\r\n"
     });
-    if r.send_body && r.status != 204 {
-        out.extend_from_slice(&r.body);
-    }
     out
 }
 
@@ -484,6 +520,16 @@ mod tests {
         );
         assert_eq!(without_token(&r.target), "/ws?a=1&b");
         assert_eq!(without_token("/ws?access_token=made-up"), "/ws");
+        for (target, want) in [
+            ("/a?x=1;access_token=s", "/a?x=1"),
+            ("/a?access_token=s;x=1", "/a?x=1"),
+            ("/a?x=1;y=2&z;w", "/a?x=1;y=2&z;w"),
+            ("/a?x=1&access%5Ftoken=s;y=2", "/a?x=1;y=2"),
+            ("/a?", "/a?"),
+            ("/a?&", "/a?&"),
+        ] {
+            assert_eq!(without_token(target), want);
+        }
         assert!(!format!("{r:?}").contains("made-up"));
         // Two are a request that two readers could read two ways.
         assert_eq!(

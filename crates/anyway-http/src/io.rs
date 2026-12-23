@@ -12,7 +12,8 @@ use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::time::timeout;
 
-use crate::head::{MAX_HEAD_BYTES, UncheckedRequest, parse_head};
+use crate::head::{MAX_BODY_BYTES, MAX_HEAD_BYTES, UncheckedRequest, parse_head_within, reason};
+use crate::queue::Hold;
 
 /// How long a head, once begun, or a body may take to arrive.
 pub const READ_TIMEOUT: Duration = Duration::from_secs(5);
@@ -115,17 +116,26 @@ pub async fn read_unchecked<S: AsyncRead + AsyncWrite + Unpin>(
     stream: &mut S,
     carry: &mut Vec<u8>,
 ) -> Result<UncheckedRequest, ReadError> {
-    read_telling(stream, carry, || ()).await
+    let read = read_within(stream, carry, MAX_BODY_BYTES, None, || ());
+    read.await.map_err(|stop| match stop {
+        Stop::Closed => ReadError::Closed,
+        Stop::Refused(status, _) => ReadError::Refused(status),
+    })
 }
 
 /// [`read_unchecked`], calling `came` when the first byte of the request is
 /// there (from then on the deadlines of a request count, not that of an
 /// idle connection), when its head is whole, and at each part of its body.
-pub(crate) async fn read_telling<S: AsyncRead + AsyncWrite + Unpin>(
+///
+/// A body is at most `longest` bytes, held of `memory` before it is read, and
+/// the request refused when there is no room for them.
+pub(crate) async fn read_within<S: AsyncRead + AsyncWrite + Unpin>(
     stream: &mut S,
     carry: &mut Vec<u8>,
+    longest: usize,
+    memory: Option<&Hold>,
     mut came: impl FnMut(),
-) -> Result<UncheckedRequest, ReadError> {
+) -> Result<UncheckedRequest, Stop> {
     if !carry.is_empty() {
         came();
     }
@@ -136,7 +146,7 @@ pub(crate) async fn read_telling<S: AsyncRead + AsyncWrite + Unpin>(
             break i + 4;
         }
         if carry.len() >= MAX_HEAD_BYTES {
-            return Err(ReadError::Refused(431));
+            return Err(refused(431));
         }
         let mut buf = [0u8; 2048];
         let room = (MAX_HEAD_BYTES - carry.len()).min(buf.len());
@@ -145,16 +155,16 @@ pub(crate) async fn read_telling<S: AsyncRead + AsyncWrite + Unpin>(
             // Nothing yet: an idle connection.
             None => match timeout(IDLE_TIMEOUT, read).await {
                 Ok(r) => r,
-                Err(_) => return Err(ReadError::Closed),
+                Err(_) => return Err(Stop::Closed),
             },
             // A head begun finishes by its one deadline.
             Some(by) => match tokio::time::timeout_at(by, read).await {
                 Ok(r) => r,
-                Err(_) => return Err(ReadError::Refused(408)),
+                Err(_) => return Err(refused(408)),
             },
         };
         match got {
-            Ok(0) | Err(_) => return Err(ReadError::Closed),
+            Ok(0) | Err(_) => return Err(Stop::Closed),
             Ok(n) => {
                 carry.extend_from_slice(&buf[..n]);
                 if head_by.is_none() {
@@ -164,24 +174,47 @@ pub(crate) async fn read_telling<S: AsyncRead + AsyncWrite + Unpin>(
             }
         }
     };
-    let (mut request, length) = parse_head(&carry[..end]).map_err(ReadError::Refused)?;
-    carry.drain(..end);
+    let (mut request, length) = parse_head_within(&carry[..end], longest).map_err(refused)?;
+    // What stays is what was read past the head, in a buffer of its size.
+    *carry = carry.split_off(end);
+    // All its room at once, before any of it is read, and before its client
+    // is told to go on: bodies that hold a part each and wait for the rest
+    // would keep each other from it.
+    if let Some(memory) = memory
+        && length > 0
+        && !memory.grow(length).await
+    {
+        return Err(Stop::Refused(503, NO_MEMORY));
+    }
     if request.expect_continue
         && carry.len() < length
         && !write_all(stream, b"HTTP/1.1 100 Continue\r\n\r\n").await
     {
-        return Err(ReadError::Closed);
+        return Err(Stop::Closed);
     }
     came();
+    let mut body = Vec::new();
+    if memory.is_some() {
+        body.reserve_exact(length);
+    }
     let read = async {
-        while carry.len() < length {
-            let mut buf = [0u8; 8192];
-            let want = (length - carry.len()).min(buf.len());
+        let here = length.min(carry.len());
+        if here > 0 {
+            body.extend(carry.drain(..here));
+            carry.shrink_to_fit();
+        }
+        while body.len() < length {
+            // Small: every connection's task has room for it all the time.
+            let mut buf = [0u8; 2048];
+            let want = (length - body.len()).min(buf.len());
             match stream.read(&mut buf[..want]).await {
-                Ok(0) | Err(_) => return Err(ReadError::Closed),
+                Ok(0) | Err(_) => return Err(Stop::Closed),
                 Ok(n) => {
-                    carry.extend_from_slice(&buf[..n]);
+                    body.extend_from_slice(&buf[..n]);
                     came();
+                    if let Some(memory) = memory {
+                        memory.moved(n);
+                    }
                 }
             }
         }
@@ -190,13 +223,88 @@ pub(crate) async fn read_telling<S: AsyncRead + AsyncWrite + Unpin>(
     match timeout(READ_TIMEOUT, read).await {
         Ok(Ok(())) => {}
         Ok(Err(e)) => return Err(e),
-        Err(_) => return Err(ReadError::Refused(408)),
+        Err(_) => return Err(refused(408)),
     }
-    // The body goes with its memory: what stays for the next request is
-    // what was read past this one, in a buffer of its own size.
-    let next = carry.split_off(length);
-    request.body = std::mem::replace(carry, next);
+    request.body = body;
     Ok(request)
+}
+
+/// Why no request was read, and what to tell the client.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Stop {
+    /// As [`ReadError::Closed`].
+    Closed,
+    /// As [`ReadError::Refused`], with the reason.
+    Refused(u16, &'static str),
+}
+
+fn refused(status: u16) -> Stop {
+    Stop::Refused(status, reason(status))
+}
+
+/// Why a body is refused that there is no memory for.
+pub(crate) const NO_MEMORY: &str = "there is no memory for another request's body now";
+
+/// The pieces of [`write_within`].
+const PIECE_BYTES: usize = 8 * 1024;
+
+/// How an answer went.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Went {
+    Whole,
+    /// The client closed.
+    Gone,
+    /// So many bytes went, and then it gave way to others.
+    GaveWay(usize),
+    /// So many bytes went, and then too few for too long.
+    TooSlow(usize),
+}
+
+/// Writes `parts`, telling `memory` of each piece that went, for as long as
+/// the client takes them at the least rate or is not [`WRITE_TIMEOUT`]
+/// behind it, and `memory` need not go to another.
+pub(crate) async fn write_within<S: AsyncWrite + Unpin>(
+    stream: &mut S,
+    parts: [&[u8]; 2],
+    memory: &Hold,
+) -> Went {
+    let mut sent = 0;
+    for mut part in parts {
+        while !part.is_empty() {
+            let write = async {
+                let n = stream.write(&part[..part.len().min(PIECE_BYTES)]).await?;
+                if n == 0 {
+                    return Err(std::io::ErrorKind::WriteZero.into());
+                }
+                // TLS holds a sealed copy of what the system did not take:
+                // of one piece, not of all.
+                stream.flush().await?;
+                Ok::<usize, std::io::Error>(n)
+            };
+            let by = memory.paid() + WRITE_TIMEOUT;
+            let mut write = std::pin::pin!(tokio::time::timeout_at(by, write));
+            let mut gives_way = std::pin::pin!(memory.wanted());
+            let wrote = std::future::poll_fn(|cx| {
+                if let Poll::Ready(wrote) = write.as_mut().poll(cx) {
+                    return Poll::Ready(match wrote {
+                        Ok(Ok(n)) => Ok(n),
+                        Ok(Err(_)) => Err(Went::Gone),
+                        Err(_) => Err(Went::TooSlow(sent)),
+                    });
+                }
+                let gone = gives_way.as_mut().poll(cx);
+                gone.map(|()| Err(Went::GaveWay(sent)))
+            });
+            let n = match wrote.await {
+                Ok(n) => n,
+                Err(why) => return why,
+            };
+            sent += n;
+            memory.moved(n);
+            part = &part[n..];
+        }
+    }
+    Went::Whole
 }
 
 /// Writes bytes within [`WRITE_TIMEOUT`]; false if it could not.
@@ -214,7 +322,7 @@ pub async fn write_all<S: AsyncWrite + Unpin>(stream: &mut S, bytes: &[u8]) -> b
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::head::{MAX_BODY_BYTES, MAX_HEAD_BYTES};
+    use crate::head::parse_head;
     use tokio::io::AsyncReadExt;
 
     /// A stream on which `bytes` were sent, and then closed.

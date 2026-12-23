@@ -144,10 +144,7 @@ tell of changes to Anyway Control made with them.
 ## Licence
 
 GNU Affero General Public License, version 3 or later
-(AGPL-3.0-or-later): see [LICENSE](LICENSE). Versions of
-`anyway-stream-proto` and `anyway-dns` published before the change of
-licence keep the licence they were published under (MPL-2.0, from
-`0.1.0-alpha.3` to `0.1.0-beta.2`).
+(AGPL-3.0-or-later): see [LICENSE](LICENSE).
 
 A product that cannot meet the AGPL's terms can ask for a commercial
 exception: [COMMERCIAL.md](COMMERCIAL.md). Contributions come in under

@@ -38,8 +38,12 @@ What it holds now:
 - `sd`: what the browser and the responder share: `ServiceType`,
   `IfIndex`, `Transmit`, `MDNS_PORT` and `MDNS_GROUP_V4`.
 
-- `driver` (feature `std`): the browser and the responder on real
-  IPv4 UDP sockets, run by one thread (below).
+- `lookup`: the addresses (A and AAAA) of one host name in `local`, as a
+  state machine with no I/O, for a program that was given the name and
+  never browsed for the device. All that is told is given: two devices
+  with one name are a `conflict`, not chosen between.
+- `driver` (feature `std`): all three on real IPv4 UDP sockets, run by
+  one thread (below).
 
 ## Browser
 
@@ -94,7 +98,8 @@ responder and any number of browses, with a small handle API:
 `Mdns::start(MdnsConfig)`, `browse(types) -> BrowseHandle` (events with
 `next_event`, `recv_timeout`; dropped, it stops), `register(spec) ->
 Registration` (`update`, `unregister`, `instance`, `is_live`, events;
-dropped, its goodbye goes out), `stats`, `shutdown`. Cloning an `Mdns`
+dropped, its goodbye goes out), `lookup(host, purpose, within)`
+(waits for the addresses of one name), `stats`, `shutdown`. Cloning an `Mdns`
 shares it; it stops with the last handle.
 
 - The socket: port 5353 with `SO_REUSEADDR` and `SO_REUSEPORT`, to share
@@ -180,7 +185,5 @@ Alpha: expect the interface to change.
 - 0.1.0-alpha.1: the first release.
 
 Licensed under the [GNU Affero General Public License, version 3 or
-later](LICENSE) (AGPL-3.0-or-later) from the release after 0.1.0-beta.1;
-versions already published keep the licence they were published under (the
-Mozilla Public License 2.0 for 0.1.0-beta.1). Commercial licences: see
+later](LICENSE) (AGPL-3.0-or-later). Commercial licences: see
 [COMMERCIAL.md](https://github.com/Anyway-Audio/anyway-stream/blob/main/COMMERCIAL.md).

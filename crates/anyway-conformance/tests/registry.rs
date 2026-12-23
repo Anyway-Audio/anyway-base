@@ -11,8 +11,8 @@ fn count(kind: Kind) -> usize {
 
 #[test]
 fn the_counts_of_the_design() {
-    // 46 departures against the current editions: 35 D, 9 O and 2 X.
-    assert_eq!(count(Kind::D), 35);
+    // 47 departures against the current editions: 36 D, 9 O and 2 X.
+    assert_eq!(count(Kind::D), 36);
     assert_eq!(count(Kind::O), 9);
     assert_eq!(count(Kind::X), 2);
     // 5 older-edition rows and 18 shortfalls (the control network row
@@ -123,6 +123,16 @@ fn the_retired_rows() {
                 "ptp.profile-identifier",
                 "ptp.follower-priority",
                 "aes67.master-ranges",
+                "ptp.leap-flags",
+                "ptp.priority2-fixed",
+                "st2059-2.fixed-values",
+                "st2059-2.pdelay-interval",
+            ],
+            Product::Route => &[
+                "ptp.clock-identity",
+                "ptp.profile-identifier",
+                "ptp.follower-priority",
+                "nmos.second-leg",
             ],
             _ => &[],
         };

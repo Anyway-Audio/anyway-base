@@ -56,6 +56,10 @@ pub enum ChannelGroup {
     Surround222,
     /// `SGRP`: four channels, one SDI audio group.
     SdiGroup,
+    /// `AES3`: two channels, the subframes of one AES3 signal, PCM or not
+    /// (SMPTE ST 2110-31 clause 6.2, Table 2). For an AM824 stream only;
+    /// see [`ChannelOrder::needs_am824`].
+    Aes3,
     /// `Unn`: `nn` channels (1 to 64) whose grouping is undefined.
     Undefined(u8),
 }
@@ -65,7 +69,10 @@ impl ChannelGroup {
     pub fn channels(self) -> u16 {
         match self {
             ChannelGroup::Mono => 1,
-            ChannelGroup::DualMono | ChannelGroup::Stereo | ChannelGroup::MatrixStereo => 2,
+            ChannelGroup::DualMono
+            | ChannelGroup::Stereo
+            | ChannelGroup::MatrixStereo
+            | ChannelGroup::Aes3 => 2,
             ChannelGroup::Surround51 => 6,
             ChannelGroup::Surround71 => 8,
             ChannelGroup::Surround222 => 24,
@@ -76,7 +83,7 @@ impl ChannelGroup {
 
     /// The group a symbol of Table 1 names, written as the table writes it
     /// (`M`, `DM`, `ST`, `LtRt`, `51`, `71`, `222`, `SGRP`, or `U` and two
-    /// digits from `U01` to `U64`). `None` for anything else.
+    /// digits from `U01` to `U64`), or ST 2110-31's `AES3`. `None` for anything else.
     pub fn parse(symbol: &str) -> Option<ChannelGroup> {
         Some(match symbol {
             "M" => ChannelGroup::Mono,
@@ -87,6 +94,7 @@ impl ChannelGroup {
             "71" => ChannelGroup::Surround71,
             "222" => ChannelGroup::Surround222,
             "SGRP" => ChannelGroup::SdiGroup,
+            "AES3" => ChannelGroup::Aes3,
             _ => {
                 let digits = symbol.strip_prefix('U')?;
                 if digits.len() != 2 || !digits.bytes().all(|b| b.is_ascii_digit()) {
@@ -119,6 +127,7 @@ impl fmt::Display for ChannelGroup {
             ChannelGroup::Surround71 => f.write_str("71"),
             ChannelGroup::Surround222 => f.write_str("222"),
             ChannelGroup::SdiGroup => f.write_str("SGRP"),
+            ChannelGroup::Aes3 => f.write_str("AES3"),
             ChannelGroup::Undefined(n) => write!(f, "U{n:02}"),
         }
     }
@@ -155,7 +164,7 @@ impl fmt::Display for ChannelOrderError {
             ChannelOrderError::Symbol(symbol) => write!(
                 f,
                 "`{}` is not a channel grouping symbol of SMPTE ST 2110-30 Table 1 \
-                 (M, DM, ST, LtRt, 51, 71, 222, SGRP, or U01 to U64)",
+                 (M, DM, ST, LtRt, 51, 71, 222, SGRP, or U01 to U64), nor ST 2110-31's AES3",
                 crate::text::shown(symbol)
             ),
             ChannelOrderError::TooMany => write!(f, "more than {MAX_GROUPS} channel groups"),
@@ -222,6 +231,13 @@ impl ChannelOrder {
     /// The groups, first channel first, as declared.
     pub fn groups(&self) -> &[ChannelGroup] {
         &self.groups
+    }
+
+    /// Whether the order has a group only an AM824 stream can have:
+    /// [`ChannelGroup::Aes3`], which ST 2110-31 adds to the symbols of ST
+    /// 2110-30. A sender of PCM must not declare one.
+    pub fn needs_am824(&self) -> bool {
+        self.groups.contains(&ChannelGroup::Aes3)
     }
 
     /// How many channels the groups declare.
@@ -461,6 +477,7 @@ mod tests {
             ("71", 8),
             ("222", 24),
             ("SGRP", 4),
+            ("AES3", 2),
             ("U01", 1),
             ("U02", 2),
             ("U10", 10),
@@ -493,6 +510,27 @@ mod tests {
             ChannelOrder::parse("51, ST").unwrap().to_string(),
             "SMPTE2110.(51,ST)"
         );
+    }
+
+    /// ST 2110-31 clause 6.2, Table 2: AES3 stands beside Table 1's symbols,
+    /// two subframe sequences each, and says that the stream is AM824.
+    #[test]
+    fn aes3_groups_go_with_those_of_st_2110_30_and_need_am824() {
+        let order = ChannelOrder::parse("SMPTE2110.(ST,AES3,AES3)").unwrap();
+        assert_eq!(order.channels(), 6);
+        assert!(order.needs_am824());
+        assert_eq!(order.to_string(), "SMPTE2110.(ST,AES3,AES3)");
+        assert_eq!(
+            order.for_stream(5),
+            [
+                ChannelGroup::Stereo,
+                ChannelGroup::Aes3,
+                ChannelGroup::Undefined(1)
+            ]
+        );
+        assert!(ChannelGroup::Aes3.is_defined());
+        assert!(!ChannelOrder::parse("ST,SGRP").unwrap().needs_am824());
+        assert!(ChannelOrder::parse("aes3").is_err());
     }
 
     #[test]

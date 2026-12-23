@@ -10,7 +10,170 @@ and `0.1.0-beta.4` (`anyway-dns`) were made from Anyway Stream's
 repository and are in
 [its CHANGELOG](https://github.com/Anyway-Audio/anyway-stream/blob/main/CHANGELOG.md).
 
-## Unreleased
+## 0.1.0-beta.12
+
+Nine crates, at one number. Eight are published with this release, by the
+"Publish" run. `anyway-analyzer` is a new name on crates.io and is not
+published yet: the owner publishes it by hand, so it may come some days
+after the others, from this tag.
+`anyway-clock-discipline`, `anyway-link-core`, `anyway-ptp-servo`,
+`anyway-trust` and `anyway-analyzer` carry no change of their own.
+
+Moving from 0.1.0-beta.11:
+
+- **Breaking** `anyway-conformance`, for code that matches on `Evidence`
+  or builds `ProductFacts`: statements can name a run as evidence (`run:`)
+  and a product may be without a statement (`without_statement`). The list
+  of changes is below, by crate.
+- `anyway-http` has a limit on memory (`Server::limits`) and, behind the
+  feature `client`, a client; a request that finds no room is answered 503
+  with `Retry-After`. A program that moves to this server reads the entry
+  "a program that moves to this server must" below.
+- `anyway-dns` can look up the addresses of one host name
+  (`Mdns::lookup`), and a browse that loses a device gives its place to a
+  new one.
+
+- `anyway-stream-proto`: a channel order reads and writes `AES3`, the
+  symbol SMPTE ST 2110-31 adds for one AES3 signal (`ChannelGroup::Aes3`).
+  An order with it used to be refused, so every channel read as Undefined.
+  `ChannelOrder::needs_am824` says whether an order has one: only an AM824
+  stream may declare it.
+- `anyway-conformance`: a new row, `st2110-10.fragments`, with the switch
+  `--conformance`: a stream whose packets are larger than its interface
+  takes is sent in fragments. A statement for ST 2110-10 has to name it.
+- `anyway-conformance`: `ptp.records-kept`, `ptp.stated-interval`,
+  `ptp.listen-floor` and `ptp.first-delay-req` have a switch,
+  `--conformance`: off under strict in Anyway Stream from 0.1.0-beta.11.
+  A product that takes this version must carry the rows out, or show them
+  as residual.
+- `anyway-conformance`: `ptp.priority2-fixed`, `ptp.leap-flags`,
+  `st2059-2.fixed-values` and `st2059-2.pdelay-interval` are retired for
+  Anyway Stream from 0.1.0-beta.11. `st2059-2.fixed-values` names
+  priority1 and priority2 too, which could not be set before that. `ptp.port-states` names the states that are missing:
+  FAULTY, DISABLED and PASSIVE.
+- `anyway-conformance`: `nmos.second-leg` is retired for Anyway Route from
+  0.1.0-beta.4: a Receiver's second leg is received.
+- `anyway-conformance`, statements: evidence of a new kind, `run:`, is a
+  recorded run of software alone (a test tool, say), which had to be
+  called `hardware:`. `without_statement = "left out"` in `product.toml`
+  leaves the tables of the standards that have no statement off the page,
+  for a product that has few of the switches they name. **Breaking** for
+  code that matches on `Evidence` or builds `ProductFacts` itself.
+- `anyway-conformance`: the name of the NMOS standards, which a claim is
+  made of, no longer has BCP-003-01 and IS-10 in it: no product has built
+  either. Their rows stay.
+- `anyway-conformance`: `ptp.clock-identity` and `ptp.profile-identifier`
+  are retired for Anyway Route from 0.1.0-beta.4, which runs the PTP
+  service of Anyway Stream 0.1.0-beta.9.
+- `anyway-conformance`: `ptp.follower-priority` is retired for Anyway
+  Route from 0.1.0-beta.4 too, with Anyway Stream 0.1.0-beta.10.
+- `anyway-conformance`: `nmos.no-reapply` says what is left of it in
+  Anyway Route from 0.1.0-beta.4: the same activation again starts the
+  stream again, with a bound on how often.
+- `anyway-conformance`: `aes67.late-burst` is against ST 2110-31 5.6 too,
+  which asks for the sender timing of AES67 7.5. Strict for `st2110-31`
+  alone now turns it off, and a statement for ST 2110-31 has to name it.
+- `anyway-dns`: the addresses of one host name can be looked up, for a
+  program that was given a `.local` name and never browsed for the device:
+  `Mdns::lookup(host, purpose, within)`, `Mdns::start_lookup`, and
+  `lookup::Lookups`, the state machine with no I/O. It asks for A and AAAA
+  records together and gives every address it is told, with its interface;
+  two IPv4 or two link-local IPv6 addresses on one network are a
+  `conflict`, not chosen between. `LookupFor::Reading` is quick; `LookupFor::Changing` listens for
+  1.1 s, for a caller about to change something on the device.
+- `anyway-dns`, browsing: **devices that lose their power give their
+  places to new ones.** An instance's SRV and address live two minutes,
+  its PTR and TXT 75, and until those ran out it held its place in a full
+  table: where whole crews of devices come and go, new ones were not
+  found for more than an hour. One that has not resolved for 10 s now
+  gives way when there is no room otherwise, the longest silent first; one
+  that resolves never does. A device that was reached once gives way only
+  to one that says how it is reached, not to a name alone, so that forged
+  names take no places of devices that are cut off for some minutes. A
+  name alone is asked beside the table, where a quarter of
+  `max_resolving` more are held for it. Forged devices complete with
+  their addresses still take the places of silent ones.
+- `anyway-dns`, browsing: a device that found no place, or gave its place,
+  **is asked for again** once there is one, 10 s later, and then less and
+  less often for 75 minutes. It was only found again when it spoke up
+  itself or at the next regular question, up to an hour later.
+- `anyway-dns`: `BrowseLimits::max_bytes` bounds what a browser holds in
+  bytes (default: no bound but the counts), so that a program that must
+  hold thousands of instances need not let a hostile host fill each of
+  them with 12 KB. At the bound, a device's changed record replaces the
+  old one at once and needs room for the difference only; where a longer
+  TXT record finds none, the old one is kept, so the device stays. Sending the
+  questions of a large browse no longer copies all known answers at once
+  (1.17 MB at 4,389 instances, now 0.13).
+- `anyway-dns`: what a browse drops can be told. `Dropped::refused` counts
+  the instances that found no place (while it rises, some on the network
+  are missing) and `Dropped::gave_way` those that gave theirs;
+  `Browser::held` says how much is held; `DriverStats::browses` gives both
+  for each browse that runs. The driver told nothing of it before.
+- `anyway-http`: `api::Limits`, set by `Server::limits`, says what an API's
+  server may hold at once: seats, handlers, connections that wait for
+  their TLS handshake, the longest body and all bodies, the longest answer
+  and all answers being sent. `Server::memory` adds them up: 79.1 MB as
+  they are, 4.6 MB for a small device; with all of it full 72.3 and 3.4 MB
+  were measured. `Server::handlers` goes before `Limits::handlers`,
+  whichever is given first.
+- `anyway-http`, limits a program may now meet, each with a setting: all
+  bodies being received or worked on may take 8 MB (`Limits::bodies`) and
+  all answers 22 MB (`Limits::answers`), of which room is held for the
+  longest that a request may get before the service is asked: what the
+  service says (`Service::longest_answer`), or else 1,000,000 bytes for a
+  `GET`, `HEAD` or `OPTIONS` (`Limits::answer`) and 64 KiB for any other
+  (`Limits::answer_to_change`). Who finds no room for two seconds is told
+  503, and nothing was done. An answer that is longer than that is not
+  sent: the client is told 500, and for a change the true status with no
+  body. The page listener has no limit on an answer, as before.
+- `anyway-http`: **a slow body or answer can be cut** when the memory for
+  them is used up: one that moves at less than 16 KiB a second and is two
+  seconds behind that, or, after half a second, one of an address that has
+  more than a quarter of it. With nobody waiting an answer is given up when its client is
+  five seconds behind that rate; until now each had five seconds in all, so
+  a slow client now gets a long one whole. What is cut is counted
+  (`Counts::cut`) and told (`Server::lost_answers`).
+- `anyway-http`: an API's server answers a WebSocket upgrade that has a body
+  with 400. The body was the program's to hold, counted by nobody.
+- `anyway-http`: after the last answer to a change, or with bytes of the
+  client unread, an API's server waits for up to a second until its client
+  closes, so that the answer is not lost. It holds no seat from others
+  meanwhile.
+- `anyway-http`, **a program that moves to this server must**:
+  - say in `Service::longest_answer` how long an answer may be. **Its
+    lists do**, as they know their length: a list that says nothing holds
+    a megabyte, of which there are 16 for all. A registry answers a
+    `POST` with the resource it was sent, so it says the length of the
+    request's body and what it adds; without that the client gets the
+    status and no body when that is over 64 KiB;
+  - change nothing in `Service::upgrade`: its client can be told 404
+    afterwards;
+  - set `Limits::answer` where a list can be over 1,000,000 bytes, as one
+    that grows with the number of devices.
+- **Security** `anyway-http`: a client may send 8 KiB before its TLS
+  handshake is done, and is closed after that. In 0.1.0-beta.11 it could
+  have the server keep 64 KiB of a first message that never ended, about
+  4 MB in all at the usual limit on turns (estimated). Only a program that
+  turned TLS on is affected. With no setting; for both listeners.
+- **Added** `anyway-http`: a client (feature `client`, off by default):
+  requests, a kept connection (`Session`) and the opening of a WebSocket,
+  each under a bound in bytes and one deadline; HTTPS with `tls` on too,
+  believing only the authorities and keys the operator names. No redirect
+  is followed, a request that changes something is never sent twice, and an
+  access token goes over TLS only. It never connects to this machine, by
+  loopback or by one of its own addresses, unless the program opens that by
+  name.
+  A connection that carried a request body is closed on our side after its
+  answer, whatever the server does: no request follows a body on it. Not
+  tried on Windows or under TLS.
+- **Changed** `anyway-http` (`auth`): an authorization server's answers are
+  read by the client's reader. Refused now, and read before: an answer in a
+  content coding (nobody asked for one), one whose status line comes after
+  an empty line, a `Content-Length` with a sign (`+2`), and a chunked body
+  without the empty line at its end.
+- `anyway-http`: `head::without_token` also takes an `access_token` out that
+  follows a `;`, so that it does not reach a log.
 
 ## 0.1.0-beta.11
 

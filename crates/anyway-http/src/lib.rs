@@ -11,11 +11,15 @@ extern crate alloc;
 #[macro_use]
 extern crate std;
 
+#[cfg(any(feature = "client", feature = "auth"))]
+mod answer;
 #[cfg(feature = "tokio")]
 pub mod api;
 #[cfg(feature = "auth")]
 pub mod auth;
 pub mod authority;
+#[cfg(feature = "client")]
+pub mod client;
 #[cfg(feature = "tokio")]
 pub mod conn;
 pub mod guard;
@@ -27,12 +31,16 @@ pub mod hosts;
 #[cfg(feature = "tokio")]
 pub mod io;
 #[cfg(feature = "tokio")]
+mod limits;
+#[cfg(feature = "tokio")]
 pub mod page;
 #[cfg(feature = "tokio")]
 pub mod peers;
 #[cfg(feature = "tokio")]
 mod places;
 pub mod prefix;
+#[cfg(feature = "tokio")]
+mod queue;
 pub mod seats;
 #[cfg(feature = "self-signed")]
 pub mod self_signed;

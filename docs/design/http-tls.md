@@ -45,7 +45,7 @@ numbers as what a crowd, a fault or a small attacker runs into, not as
 what stops somebody who is on the network and means it: against him there
 are the peer filter and access tokens.
 
-Five things are scarce. For each, who gets it from whom, and how many
+Six things are scarce. For each, who gets it from whom, and how many
 addresses it takes to keep a new honest client out for as long as one
 likes: this decides where such a server can be put. Three rounds of review
 found the same kind of hole, a place that nobody could take, so each line
@@ -58,7 +58,18 @@ has a test of its own that counts the addresses (`shape_of_*`,
 | **Turn** of a handshake (10 a second; as many more for loopback) | None is taken: addresses take turns, those served in the last 10 minutes first but for every fourth turn, a new client before strangers that had one | 100 that had no turn yet, for the 10 s a client is given (25 beside known ones that ask too); for longer, as many new ones each 10 s |
 | **Seat** of a connection (512, 384 of them for one /64; 4 are loopback's) | From an address with two more: first who waits, then a request that stopped, then one that comes slowly. Not from a request being answered, nor from a WebSocket | 268: 16 with the WebSockets there may be, 252 with a seat each (508 where there are no WebSockets) |
 | **WebSocket** (half of the seats, 16 an address, half of all for one /64; as many more for loopback) | None is taken: it lasts until it ends | 16, and then only new WebSockets are kept out |
-| **Handler place** for the service's answer (16) | None is taken: addresses take turns | **1**, where a client may ask 16 times for what takes the service over 5 s; else none can, one waits for others' quick answers |
+| **Body** of a request: all its bytes, before it is read (8 MB) | Addresses take turns, those with more than a quarter last, and nobody overtakes. From one that is slow; after half a second also from the address that has the most, where that is over a quarter. Not from one that is whole | 4, with a quarter each, that send at 16 KiB a second or more and come back all the time. An honest small body beside them waits, up to 2 s: accepted |
+| **Call** of the service: a place (16) and room for the longest answer it may get (22 MB, reads at most three quarters), both at once and before the service is asked | The same rule. A place is never taken; the room is, once the answer is being sent, which is then cut | Reads: 4, that read some 16 answers of 1 MB at 16 KiB a second each: **two megabits a second together**. An honest phone on weak Wi-Fi reads no faster, so it cannot cost more. Changes: 4, that make changes with long answers and read them so. Either: **1**, where a client may ask 16 times for what takes the service over 5 s |
+
+**Slow** means under 16 KiB a second, and 2 s behind that; what an answer
+moved at once pays for up to 4 s more. Who has waited 2 s for room is told
+503, whether or not a place is free meanwhile; for a place a request waits
+as long as calls end.
+
+A head that only announces a body holds the body's room until it is slow. It
+costs who sends it almost nothing, and keeps others waiting: 0.13 to 0.19 s on
+average and 0.95 s at most, simulated with 3 to 5 addresses that announce 256
+KiB sixteen times each, all the time.
 
 Inside one /64 its addresses are weighed against each other, so there **one
 machine can shut out new clients of its own /64** (128 addresses for the
@@ -73,13 +84,14 @@ IPv6 /64, each opening six connections at once and keeping two WebSockets:
 | Turns | A first handshake for each within 3 s when alone, within 10 s beside ten IPv4 addresses that never stop asking | 54 s beside those ten |
 | Seats | All 300. With every seat taken, a crowd of a few addresses gives way to it, not it to the crowd | 256: eight clients refused |
 | WebSockets | All 100 (128 for one /64) | 16 |
-| Handler places | Its requests take turns as 16 addresses do; quick answers make nobody wait for long | as one address |
+| Calls | Its requests take turns as 16 addresses do; quick answers make nobody wait for long | as one address |
+| Bytes | At once for every client six bodies of 16 KiB and six answers of 50 kB, or one body of 64 KiB and one answer of 250 kB | no limit |
 
 A site of hundreds needs higher numbers, on IPv4 as on IPv6, and all of
 them can be set: seats (`ApiOptions::seats`), WebSockets
-(`Server::websockets`), handshakes a second (`Tls::with_limit`). The
-waiting places are a constant for now: 300 clients that come at once are
-served in several rounds of trying again.
+(`Server::websockets`), handshakes a second (`Tls::with_limit`), waiting
+places and bytes (`Server::limits`). With the usual waiting places, 300
+clients that come at once are served in several rounds of trying again.
 
 Measured, one machine with 254 addresses in each of two /64s, a silent
 connection each, every seat taken: a client that comes back from one IPv4
@@ -111,6 +123,84 @@ WebSockets to the program, whose they are to bound.
 that after a restart in the middle of a flood the plant's own controllers
 still go first.
 
+## Memory
+
+`api::Limits` sets what a server may hold, and `Server::memory` says what it
+comes to. The usual limits, and a set for a small device (16 seats, 4
+handlers, 16 and 4 waiting places, bodies of 64 KiB and 328 kB in all,
+answers of 256 kB and 2.1 MB in all):
+
+| Under TLS, x86-64 | Each, measured | Usual | Small |
+|---|---:|---:|---:|
+| Seats at their worst, and those being told that there is none (32; 4) | 72.4 kB | 39.7 MB | 1.5 MB |
+| Waiting places, 8 kB of a first message there | 28.2 kB | 9.3 MB | 0.6 MB |
+| Bodies | | 8.0 MB | 0.3 MB |
+| Answers, being made or sent | | 22.0 MB | 2.1 MB |
+| The server itself | | 0.1 MB | 0.1 MB |
+| **Promised** | | **79.1 MB** | **4.6 MB** |
+| **Measured, all full at once** (`tests/memory.rs`) | | **72.3 MB** | **3.4 MB** |
+
+A seat that only waits takes 18.8 kB. At its worst it has a request of 8 kB
+that waits for its turn, more behind it in the same TLS record, and all but
+the last byte of the next record. The TLS library keeps a record until it is
+whole, in a buffer that grows to 32 KiB, and opens all of it at once, 16 KiB:
+that is in the sum, as nothing here can have it keep less.
+
+A client may send 8 KiB before its handshake is done: the library would keep
+64 KiB of a first message that never ends. At the usual limit on turns only
+some 70 connections at once are so far, so the waiting places cannot all come
+to that.
+
+Not in it: the threads' stacks, the system's socket buffers, what a
+WebSocket's program holds (its request has no body: an upgrade with one is
+400), the page listener, and what the service holds beside its answer: a
+buffer that grows while an answer is written into it takes up to three times
+the answer for a moment.
+
+A browser that opens six connections to an idle small device waits for none
+in vain (`tests/pressure.rs`).
+
+A service should say how long an answer may be (`Service::longest_answer`): a
+list knows its length. Where it says nothing a read holds 1 MB until its
+answer is made, and while many long answers are sent slowly fewer than 16 run
+at once.
+
+An answer that is cut is counted (`Counts::cut`) and told
+(`Server::lost_answers`). With nobody waiting it is cut only when its client
+is 5 s behind 16 KiB a second.
+
+### Whether a change was made
+
+**A 503 always means that nothing was done**: there is a place and room for
+the answer before the service is asked, or it is not asked. Nor is it where the
+answer could be longer than any may be (413; 500 for a read). An API that
+answers with what it was sent, as a registry does, has to say so in
+`Service::longest_answer`: else room is held for 64 KiB
+(`Limits::answer_to_change`).
+
+What can still leave a client not knowing that its change was made, as on any
+server:
+
+- it goes, or the network does, before the answer came. A change that waits
+  for its turn is made all the same;
+- it stops reading. The status goes first, so it has that if it reads what
+  arrived;
+- the service changes something in `Service::upgrade` before the WebSocket is
+  open, and then returns none: 404. It must not;
+- the service panics half way: 500, whatever it had done by then;
+- the server is stopped while the service works: the call runs to its end, and
+  nobody is told;
+- the service gives a longer answer than it said: the client is told the true
+  status and `Location`, without the body, and the program is told of it;
+- a connection closed with bytes of its client unread is reset by the system,
+  which drops an answer on its way. So after the last answer to a change, or
+  where bytes are unread, the connection waits up to 1 s for its client to
+  close, and reads away up to one body and 16 KiB: one that goes on sending can
+  lose the answer. So can one whose seat somebody wants meanwhile: that is any
+  newcomer's at once. After a refusal of a bad request nothing is
+  waited for: a client that is still sending then, a body that is too long say,
+  sees a reset on Windows in place of the 400 or 413.
+
 ## Size
 
 A program of one listener and nothing else, x86-64 Linux, `opt-level =
@@ -124,7 +214,8 @@ A program of one listener and nothing else, x86-64 Linux, `opt-level =
 | `auth` (has `tls`) | 1,585,544 | 280,536 over `tls` |
 | all | 1,636,152 | 1,165,128 over `tokio` |
 
-Memory for each connection, and a 32-bit or ARM device: not measured.
+A 32-bit or ARM device: not measured. Measured before the limits on
+memory (above) were there.
 
 ## Tested with other people's tools
 

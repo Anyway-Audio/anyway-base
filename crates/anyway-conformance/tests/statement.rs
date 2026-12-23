@@ -202,6 +202,9 @@ fn evidence_that_is_gone_fails_the_check() {
         ("hardware:runs.md#another one hour", true),
         ("hardware:none.md#the-bench-2026 one hour", true),
         ("hardware:trust me", true),
+        ("run:runs.md#the-bench-2026 a test tool", false),
+        ("run:runs.md#another a test tool", true),
+        ("run:trust me", true),
         // Anyway Base's own tests, beside this crate.
         (
             "base:anyway-stream-proto skips_csrc_extension_and_padding",
@@ -717,6 +720,40 @@ fn no_setting_nothing_for_strict() {
     assert!(body.contains("no claim: this product does not read the setting yet"));
     assert!(!body.contains("=strict"), "{body}");
     assert!(files["README.md"].contains("open requirements | no claim |"));
+}
+
+/// A product may leave out what the registry knows of the standards it has
+/// no statement for: it says so, and still that nothing is claimed.
+#[test]
+fn standards_without_a_statement_can_be_left_out() {
+    let s = Scratch::new("unstated");
+    let page = |s: &Scratch| s.job().files().unwrap()["README.md"].clone();
+    let full = page(&s);
+    assert!(full.contains("No claim. Known so far:") && full.contains("| none yet |"));
+    let setting = "setting = \"--conformance\"";
+    s.edit(
+        "facts/product.toml",
+        setting,
+        "without_statement = \"left out\"",
+    );
+    let short = page(&s);
+    assert!(short.contains("| none yet |"), "{short}");
+    assert!(short.contains("are not listed here"), "{short}");
+    assert!(!short.contains("Known so far"), "{short}");
+    assert!(!short.contains("| Switch |"), "{short}");
+    s.edit("facts/product.toml", "\"left out\"", "\"hidden\"");
+    let why = s.job().files().unwrap_err();
+    assert!(why.contains("without_statement"), "{why}");
+}
+
+/// What a claim is made of names no document that no product has built.
+#[test]
+fn the_nmos_claim_does_not_name_tls_or_authorization() {
+    let name = Standard::Nmos.document();
+    assert!(name.contains("BCP-002"), "{name}");
+    for not_built in ["BCP-003", "IS-10"] {
+        assert!(!name.contains(not_built), "{name}");
+    }
 }
 
 /// Facts that answer every statement of AES67's form with a yes on a

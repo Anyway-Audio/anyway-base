@@ -1,6 +1,6 @@
 [package]
 name = "anyway-http"
-description = "HTTP/1.1 for a device on a LAN, serving only: a request head read under bounds, the Host and Origin guard against cross-site writes and DNS rebinding, IP prefixes and per-peer limits, with no I/O and no_std by default; the tokio feature adds the readers with deadlines, a peer filter, and a page's files with ETags and the WebSocket upgrade."
+description = "HTTP/1.1 for a device on a LAN: a request head read under bounds, the Host and Origin guard against cross-site writes and DNS rebinding, IP prefixes and per-peer limits, with no I/O and no_std by default; the tokio feature adds the readers with deadlines, a peer filter, and a page's files with ETags and the WebSocket upgrade; the client feature adds a client under the same bounds."
 edition = "2024"
 license.workspace = true
 version.workspace = true
@@ -14,7 +14,7 @@ readme = "README.md"
 # How settled the API is (README.md, "Versions and stability").
 [package.metadata.anyway]
 stability = "settling"
-semver-features = ["tokio", "tls", "self-signed", "auth"]
+semver-features = ["tokio", "tls", "self-signed", "auth", "client"]
 
 [dependencies]
 # Reads the request head. MIT OR Apache-2.0. Builds with no standard
@@ -36,6 +36,9 @@ rcgen = { version = "0.14.8", default-features = false, features = ["ring"], opt
 ring = { version = "0.17.14", default-features = false, features = ["alloc"], optional = true }
 serde_json = { version = "1.0.157", default-features = false, features = ["std"], optional = true }
 base64ct = { version = "1.8.0", default-features = false, features = ["alloc"], optional = true }
+# Bounds the system's send buffer of a long answer; tokio has it already.
+# MIT OR Apache-2.0.
+socket2 = { version = "0.6", optional = true }
 # The local subnets of the peer filter. MIT OR BSD-3-Clause.
 if-addrs = { version = "0.16", optional = true }
 
@@ -46,7 +49,7 @@ std = ["httparse/std"]
 # Modules io, peers and page: requests read from a stream under
 # deadlines, the peer filter, and a page's files with the WebSocket
 # upgrade.
-tokio = ["std", "dep:tokio", "dep:if-addrs"]
+tokio = ["std", "dep:tokio", "dep:if-addrs", "dep:socket2"]
 # HTTPS (module tls; AMWA BCP-003-01) for the listeners of api and page.
 tls = ["tokio", "dep:rustls", "dep:tokio-rustls", "tokio/sync"]
 # A certificate a device makes for itself (module self_signed).
@@ -55,6 +58,11 @@ self-signed = ["tls", "dep:rcgen", "dep:ring", "dep:base64ct"]
 # the fetching of the authorization server's keys. Needs TLS: a token sent
 # in the clear is anybody's.
 auth = ["tls", "dep:ring", "dep:serde_json", "dep:base64ct"]
+
+# The client's side (module client): requests and the opening of a
+# WebSocket, under the same bounds; https and wss with `tls` on too. ring
+# for random bytes and the WebSocket handshake's hash.
+client = ["tokio", "dep:ring", "dep:base64ct"]
 
 [dev-dependencies]
 base64ct = { version = "1.8.0", default-features = false, features = ["alloc"] }
@@ -72,3 +80,11 @@ all-features = true
 [[example]]
 name = "https"
 required-features = ["self-signed"]
+
+[[test]]
+name = "memory"
+required-features = ["self-signed"]
+
+[[test]]
+name = "pressure"
+required-features = ["tokio"]
