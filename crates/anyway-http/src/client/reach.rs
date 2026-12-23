@@ -12,7 +12,7 @@
 //! [`super::Client::with_own_addresses`]).
 
 use std::io;
-use std::net::{IpAddr, Ipv6Addr, SocketAddr};
+use std::net::{IpAddr, Ipv6Addr, SocketAddr, SocketAddrV6, UdpSocket};
 use std::prelude::rust_2024::*;
 
 use crate::prefix::canonical;
@@ -40,7 +40,8 @@ impl Reach {
         if ip.is_loopback() {
             return self.loopback;
         }
-        self.own || own().is_ok_and(|own| !own.iter().any(|o| canonical(*o) == ip))
+        let listed = || own().is_ok_and(|own| !own.iter().any(|o| canonical(*o) == ip));
+        self.own || listed() && !is_own_link_local(addr)
     }
 
     /// The same of a connection that stands: one from an address to
@@ -67,7 +68,45 @@ fn is_a_host(ip: IpAddr) -> bool {
     }
 }
 
-/// This machine's addresses.
+/// Whether a link-local address is one of this machine's. The list of its
+/// addresses lacks them (`if-addrs` leaves out fe80::/10, and on Windows
+/// 169.254/16), so the system is asked: a socket is bound to an address only
+/// where the machine has it. (One set up to bind to any, `ip_nonlocal_bind` on
+/// Linux, calls all of them its own, and none is called.)
+///
+/// Not known as its own is that of a second interface which has no other
+/// address (a second port on the same switch that has got none yet), called
+/// through the first: which interfaces there are is taken from the same list.
+///
+/// With an interface named the connection's two ends would not tell: another
+/// address of this machine is the one it is made from.
+fn is_own_link_local(addr: SocketAddr) -> bool {
+    let binds = |addr: SocketAddr| UdpSocket::bind(addr).is_ok();
+    match canonical(addr.ip()) {
+        IpAddr::V4(ip) => ip.is_link_local() && binds((ip, 0).into()),
+        IpAddr::V6(ip) if ip.is_unicast_link_local() => {
+            // By the interface it is to be called on, and by any other: two
+            // of them may be on one network.
+            let zone = match addr {
+                SocketAddr::V6(addr) => addr.scope_id(),
+                SocketAddr::V4(_) => 0,
+            };
+            let all = if_addrs::get_if_addrs().unwrap_or_default();
+            let zones = all.iter().filter_map(|i| i.index).chain([zone]);
+            let mut zones: Vec<u32> = zones.collect();
+            zones.sort_unstable();
+            zones.dedup();
+            let mut at = zones
+                .into_iter()
+                .map(|zone| SocketAddrV6::new(ip, 0, 0, zone));
+            at.any(|at| binds(at.into()))
+        }
+        IpAddr::V6(_) => false,
+    }
+}
+
+/// This machine's addresses, but for link-local ones
+/// ([`is_own_link_local`]).
 pub(super) fn own_addresses() -> io::Result<Vec<IpAddr>> {
     Ok(if_addrs::get_if_addrs()?.iter().map(|i| i.ip()).collect())
 }
