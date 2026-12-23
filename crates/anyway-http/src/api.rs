@@ -18,10 +18,12 @@
 //!    [`MAX_HANDSHAKES`] places, at most [`MAX_HANDSHAKES_PER_ADDRESS`] of
 //!    its address, while it sends its first message, waits for its turn
 //!    ([`crate::tls`]: so many handshakes begin in a second) and does the
-//!    handshake, each in its time. With none left, one whose client has
-//!    been waited for 250 ms is closed for the newcomer, else the newcomer
-//!    is, unless its address was served lately or has two fewer than
-//!    another. So who opens connections and says nothing takes nobody's
+//!    handshake, each in its time. With none left, one whose client is
+//!    slow is closed for the newcomer, or one of the address that has the
+//!    most, if that is two more than the newcomer's; else the newcomer is.
+//!    An address that was served lately goes before strangers, but holds
+//!    its places by the same rule. Loopback has [`LOOPBACK_HANDSHAKES`]
+//!    of its own. So who opens connections and says nothing takes nobody's
 //!    seat.
 //! 3. **The reader** ([`crate::io::read_unchecked`]): the head and the body
 //!    under their bounds and deadlines.
@@ -160,10 +162,14 @@ pub const MAX_HANDSHAKES: usize = 256;
 /// The most of them from one address: as many as it has seats by default.
 #[cfg(feature = "tls")]
 pub const MAX_HANDSHAKES_PER_ADDRESS: usize = 64;
-/// How long a client may be waited for before its connection's place goes to
-/// a stranger that finds none: some round trips of a LAN.
+/// The places that only loopback gets, beside [`MAX_HANDSHAKES`].
 #[cfg(feature = "tls")]
-const CLIENT_PROTECTED: Duration = Duration::from_millis(250);
+pub const LOOPBACK_HANDSHAKES: usize = MAX_HANDSHAKES_PER_ADDRESS;
+/// How long a client's first message may take before its connection's place
+/// goes to a newcomer that finds none: some round trips of a LAN. (For the
+/// rest of the handshake: [`crate::tls`].)
+#[cfg(feature = "tls")]
+const HELLO_PROTECTED: Duration = Duration::from_millis(250);
 /// How long the end of a TLS connection may take to write.
 #[cfg(feature = "tls")]
 const GOODBYE_TIMEOUT: Duration = Duration::from_millis(250);
@@ -313,15 +319,24 @@ struct Handshakes {
 struct Shaking {
     id: u64,
     ip: std::net::IpAddr,
-    /// Its first message is there, and it waits for its turn. Else it is the
-    /// client that is waited for: for that message, or, after its turn, for
-    /// the rest of the handshake.
-    queued: bool,
-    /// Since when it does the one or the other.
+    phase: Phase,
+    /// Since when it is in it.
     since: tokio::time::Instant,
     /// Its address was served lately ([`crate::tls`]).
     known: bool,
     task: tokio::task::AbortHandle,
+}
+
+/// What a connection whose handshake is not done waits for.
+#[cfg(feature = "tls")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Phase {
+    /// Its client's first message.
+    Hello,
+    /// Its turn.
+    Turn,
+    /// The rest of the handshake, whose turn it is.
+    Rest,
 }
 
 /// Where a newcomer among the [`Handshakes`] goes.
@@ -340,53 +355,70 @@ enum Room {
 #[derive(Clone, Copy)]
 struct Held {
     ip: std::net::IpAddr,
-    queued: bool,
     known: bool,
-    /// It has done what it does for less than [`CLIENT_PROTECTED`].
-    new: bool,
+    /// Nothing, or not all of its first message, has come.
+    silent: bool,
+    /// Its client has been waited for longer than it should take.
+    slow: bool,
 }
 
-/// Room for a newcomer from `ip` among `held`, oldest first.
+/// Room for a newcomer from `ip` among `held`, oldest first. Loopback has
+/// places of its own, and nobody else gets them. (`docs/design/http-tls.md`,
+/// "Who may take what from whom", has the rule beside the others'.)
 ///
-/// - Past its address's share: the place of the oldest there that waits for
-///   its client, else none. One in the queue is never closed for another of
-///   its own address: who asked first is before who asks now.
-/// - With every place taken: the place of one whose client has been waited
-///   for a while, the oldest of the address that has the most.
-/// - Else, for a known address, or from an address with two more than the
-///   newcomer's, the latest of the strangers' largest crowd.
-/// - Known ones give way to known ones only, and those whose client had no
-///   time yet to nobody else. (One that has just been accepted has said
-///   nothing: were it the first to go, a crowd in the queue would throw
-///   every newcomer out.)
+/// - Past its address's share: the place of the oldest there that is silent
+///   or slow, else none: who asked first is before who asks now.
+/// - With every place taken, or half of them by the newcomer's IPv6 /64 (and
+///   then of that /64 only): the place of one that is slow, a stranger's
+///   first, the oldest of the address that has the most.
+/// - Else the latest of the address that has the most, whether it is known
+///   or not, if that is two more than the newcomer's has.
+/// - Else, for a known address that has none, the latest stranger's.
+///
+/// So the only place of an address whose client answers is taken by nobody,
+/// but a stranger's for the first of a known address.
 #[cfg(feature = "tls")]
 fn room(held: &[Held], ip: std::net::IpAddr, known: bool) -> Room {
+    use crate::prefix::ipv6_subnet;
+    use std::cmp::Reverse;
+    let local = ip.is_loopback();
+    let subnet = ipv6_subnet(ip).filter(|_| !local);
+    let same = |h: &Held| subnet.is_some() && ipv6_subnet(h.ip) == subnet;
+    let ours = || {
+        let all = held.iter().enumerate();
+        all.filter(move |(_, h)| h.ip.is_loopback() == local)
+    };
     let mut counts = std::collections::HashMap::new();
-    for h in held {
+    for (_, h) in ours() {
         *counts.entry(h.ip).or_insert(0usize) += 1;
     }
-    let of = |a: std::net::IpAddr| counts.get(&a).copied().unwrap_or(0);
-    let all = || held.iter().enumerate();
-    let mine = of(ip);
+    let of = |h: &Held| counts.get(&h.ip).copied().unwrap_or(0);
+    let mine = counts.get(&ip).copied().unwrap_or(0);
     if mine >= MAX_HANDSHAKES_PER_ADDRESS {
-        let slow = all().find(|(_, h)| h.ip == ip && !h.queued);
+        let slow = ours().find(|(_, h)| h.ip == ip && (h.silent || h.slow));
         return slow.map_or(Room::None, |(i, _)| Room::Of(i));
     }
-    if held.len() < MAX_HANDSHAKES {
+    let most = match local {
+        true => LOOPBACK_HANDSHAKES,
+        false => MAX_HANDSHAKES,
+    };
+    let crowded = ours().filter(|(_, h)| same(h)).count() >= most / 2;
+    if ours().count() < most && !crowded {
         return Room::Free;
     }
-    let slow = all().filter(|(_, h)| !h.queued && !h.new && (known || !h.known));
+    let may = || ours().filter(|(_, h)| !crowded || same(h));
+    let slow = may().filter(|(_, h)| h.slow);
     // min_by_key keeps the first of equals: the oldest.
-    let slow = slow.min_by_key(|(_, h)| (h.known, std::cmp::Reverse(of(h.ip))));
-    if let Some((i, _)) = slow {
+    if let Some((i, _)) = slow.min_by_key(|(_, h)| (h.known, Reverse(of(h)))) {
         return Room::Of(i);
     }
     // max_by_key keeps the last of equals: the latest.
-    let strangers = all().filter(|(_, h)| !h.known && (known || !h.new));
-    match strangers.max_by_key(|(_, h)| of(h.ip)) {
-        Some((i, h)) if known || of(h.ip) >= mine + 2 => Room::Of(i),
-        _ => Room::None,
+    let crowd = may().max_by_key(|(_, h)| (of(h), !h.known));
+    if let Some((i, _)) = crowd.filter(|(_, h)| of(h) >= mine + 2) {
+        return Room::Of(i);
     }
+    let stranger = may().rfind(|(_, h)| known && mine == 0 && !h.known);
+    stranger.map_or(Room::None, |(i, _)| Room::Of(i))
 }
 
 /// Serves `listener`, plain HTTP, until the future is dropped; every
@@ -582,11 +614,16 @@ impl<S: Service> Server<S> {
                 // Locked until the place is noted: the task gives it back
                 // under the same lock, so never before it was taken.
                 let mut held = handshakes.lock().unwrap_or_else(|e| e.into_inner());
+                let rest = tls.turns().patience();
                 let of = held.places.iter().map(|p| Held {
                     ip: p.ip,
-                    queued: p.queued,
                     known: p.known,
-                    new: p.since.elapsed() < CLIENT_PROTECTED,
+                    silent: p.phase == Phase::Hello,
+                    slow: match p.phase {
+                        Phase::Hello => p.since.elapsed() >= HELLO_PROTECTED,
+                        Phase::Turn => false,
+                        Phase::Rest => p.since.elapsed() >= rest,
+                    },
                 });
                 let of: Vec<_> = of.collect();
                 match room(&of, ip, known) {
@@ -604,10 +641,10 @@ impl<S: Service> Server<S> {
                 held.next += 1;
                 let (ctx, tls, waiting) = (ctx.clone(), tls.clone(), handshakes.clone());
                 let task = tasks.spawn(async move {
-                    let shaken = shake(stream, ip, &tls, |queued| {
+                    let shaken = shake(stream, ip, &tls, |phase| {
                         let mut held = waiting.lock().unwrap_or_else(|e| e.into_inner());
                         if let Some(p) = held.places.iter_mut().find(|p| p.id == id) {
-                            p.queued = queued;
+                            p.phase = phase;
                             p.since = tokio::time::Instant::now();
                         }
                     });
@@ -625,7 +662,7 @@ impl<S: Service> Server<S> {
                 held.places.push(Shaking {
                     id,
                     ip,
-                    queued: false,
+                    phase: Phase::Hello,
                     since: tokio::time::Instant::now(),
                     known,
                     task,
@@ -646,25 +683,27 @@ impl<S: Service> Server<S> {
 }
 
 /// A connection from its accept to the end of its handshake, each part in
-/// its time; `queued` is told when it begins to wait for its turn, and when
-/// it has it.
+/// its time; `enters` is told of each phase but the first.
 #[cfg(feature = "tls")]
 async fn shake(
     stream: TcpStream,
     ip: std::net::IpAddr,
     tls: &Tls,
-    queued: impl Fn(bool),
+    enters: impl Fn(Phase),
 ) -> Option<Conn> {
     use tokio::time::timeout;
     let first = timeout(HANDSHAKE_TIMEOUT, first_message(&stream)).await;
     // Refused by its first byte, if it cannot be one.
     if first.ok()?.ok()? {
-        queued(true);
+        enters(Phase::Turn);
         timeout(TURN_TIMEOUT, tls.turns().turn(ip)).await.ok()?;
-        queued(false);
+        enters(Phase::Rest);
     }
+    let began = tokio::time::Instant::now();
     let shaken = timeout(HANDSHAKE_TIMEOUT, tls.handshake(stream)).await;
-    shaken.ok()?.ok()
+    let shaken = shaken.ok()?.ok()?;
+    tls.turns().took(began.elapsed());
+    Some(shaken)
 }
 
 /// A connection past its handshake: seated and served, or told 503.
