@@ -434,12 +434,15 @@ fn a_key_everybody_can_read_is_refused() {
     std::fs::write(&k, pem("PRIVATE KEY", &key.serialize_der())).unwrap();
     let with = |mode| {
         std::fs::set_permissions(&k, std::fs::Permissions::from_mode(mode)).unwrap();
-        Identity::from_files(&c, &k).err()
+        Identity::from_files(&c, &k).map(|i| i.key_readable_by_group())
     };
-    let got = [with(0o644), with(0o640), with(0o600)];
+    let got = [0o644, 0o660, 0o620, 0o640, 0o600].map(with);
     let missing = Identity::from_files(&c, &dir.join("none")).err();
     std::fs::remove_dir_all(&dir).unwrap();
-    assert_eq!(got, [Some(TlsError::KeyReadableByAll), None, None]);
+    let (read, written) = (TlsError::KeyReadableByAll, TlsError::KeyWritableByOthers);
+    let got = got.each_ref().map(|g| g.as_ref().copied().map_err(|e| *e));
+    let wanted = [Err(read), Err(written), Err(written), Ok(true), Ok(false)];
+    assert_eq!(got, wanted);
     let not_found = TlsError::Unreadable(io::ErrorKind::NotFound);
     assert_eq!(missing, Some(not_found));
 }

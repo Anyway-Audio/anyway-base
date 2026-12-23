@@ -29,7 +29,7 @@ fuzz_target!(|data: &[u8]| {
     }
     let claims = part(br#"{"iss":"a","sub":"b","aud":"*","client_id":"c","exp":9}"#);
     if let Ok(token) = Unverified::parse(&format!("{}.{claims}.AAAA", part(data))) {
-        assert!(token.claimed().good_at(8) && !token.claimed().good_at(9));
+        assert!(token.claimed().good_at(8, 0) && !token.claimed().good_at(9, 5));
         ask(&token, &keys);
     }
 });
@@ -38,7 +38,7 @@ fn ask(token: &Unverified, keys: &KeySet) {
     // Nobody signed it.
     assert!(token.verify(keys).is_none());
     let claims = token.claimed();
-    assert!(!claims.good_at(claims.expires));
+    assert!(!claims.good_at(claims.expires, u64::MAX));
     let _ = claims.is_for(["node-1.studio.example", "stage.example", ""]);
     for api in ["connection", "node", ""] {
         // A base path can be read at most, and a path that can be used

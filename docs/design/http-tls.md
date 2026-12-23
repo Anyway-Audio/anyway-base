@@ -31,7 +31,7 @@ of 2026-11-20.
 | Keys the program loads itself | No age, and no fetch replaces them; an end only if asked for | A plant that works from a file is not shut out after a day. A stolen or withdrawn key of these is taken until the operator changes the file |
 | Longest token | 24 h ahead, settable | IS-10 says SHOULD be an hour at most. An authorization server that gives longer ones needs the setting raised |
 | Path form | A path not in its normal form is refused (400), not normalised | The path checked is then the path the service sees. A client that encodes what needs no encoding is refused |
-| Clock | No grace for `exp`, `iat`, `nbf`; a clock before 2026 is no clock (503) | IS-10 gives no grace. A device a second behind its authorization server refuses a token made that very second, if it has `iat` |
+| Clock | `iat` and `nbf` may be 5 s ahead, settable; `exp` has no grace; a clock before 2026 is no clock (503) | **A departure from IS-10**, which has a token refused whose `iat` is later than now. A device a second behind its authorization server would refuse every token just made. `Authorizer::leeway` of zero is IS-10's letter, for a strict setting |
 
 ## Who may take what from whom
 
@@ -46,7 +46,7 @@ each line has a test of its own that counts the addresses (`shape_of_*`,
 | **Waiting place** for a TLS handshake (256; 64 more for loopback) | A slow client's goes first. Else the address with the most gives its latest up, known or not, to one with two fewer. A known address with none gets a stranger's | 256, a place each |
 | **Turn** of a handshake (10 a second; as many more for loopback) | None is taken: addresses take turns, those served in the last 10 minutes first but for every fourth turn, a new client before strangers that had one | 100 that had no turn yet, for the 10 s a client is given (25 beside known ones that ask too); for longer, as many new ones each 10 s |
 | **Seat** of a connection (512, of which 4 are loopback's) | From an address with two more: first who waits, then a request that stopped, then one that comes slowly. Not from a request being answered, nor from a WebSocket | 508, a seat each; but **8** where the program lets anybody open WebSockets (64 each) |
-| **Handler place** for the service's answer (16) | None is taken: first come, first served | 1, if a client may ask for what takes the service over 5 s 16 times; else none, one waits |
+| **Handler place** for the service's answer (16) | None is taken: addresses take turns, an IPv6 /64 as one | **1**, where a client may ask 16 times for what takes the service over 5 s; else none can, one waits for others' quick answers |
 
 An address is not a machine. A machine on the LAN can take unused IPv4
 addresses, and gives itself IPv6 ones at will. So an IPv6 /64 counts as one

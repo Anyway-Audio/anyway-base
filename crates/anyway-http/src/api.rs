@@ -78,6 +78,8 @@
 //! **Where the service runs.** [`Service::answer`] and [`Service::upgrade`]
 //! are called on the runtime's blocking threads, at most
 //! [`MAX_HANDLERS`] at once, so they may wait for a lock or write a file.
+//! The others wait, and addresses take turns: the next is a request of the
+//! one that has had none for the longest (an IPv6 /64 counts as one).
 //! One that panics is a 500, and its connection ends. When the client goes,
 //! or the server is dropped, a call that has begun runs to its end: a
 //! thread cannot be stopped safely, so there is no limit on its time. One
@@ -812,10 +814,11 @@ impl<S: Service> Ctx<S> {
     async fn ask<T: Send + 'static>(
         &self,
         request: Request,
+        peer: SocketAddr,
         ask: impl FnOnce(&S, Request) -> T + Send + 'static,
     ) -> Result<T, Unanswered> {
         let path = request.target().split('?').next().unwrap_or("");
-        let turn = self.handlers.turn(request.method(), path).await;
+        let turn = self.handlers.turn(peer.ip(), request.method(), path).await;
         let turn = turn.ok_or(Unanswered::Hangs)?;
         let service = self.service.clone();
         let work = tokio::task::spawn_blocking(move || {
@@ -861,7 +864,7 @@ async fn connection<S: Service>(stream: Conn, peer: SocketAddr, seat: &Seat, ctx
         }
         return;
     };
-    let asked = ctx.ask(request, move |service, request| {
+    let asked = ctx.ask(request, peer, move |service, request| {
         let upgrade = service.upgrade(&request, peer);
         (request, upgrade)
     });
@@ -959,7 +962,7 @@ async fn requests<S: Service>(
         if request.websocket_key().is_some() {
             return Some((request, carry));
         }
-        let asked = ctx.ask(request, move |service, request| {
+        let asked = ctx.ask(request, peer, move |service, request| {
             service.answer(&request, peer)
         });
         let answer = match asked.await {
