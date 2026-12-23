@@ -153,7 +153,7 @@ of the device's clock is taken, since small devices' clocks differ.
 | Seats (`seats::SeatLimits::default`) | 64 an address, 256 an IPv6 /64, 512 in all | an address past its share: 503; else a connection that waits is closed for the newcomer (below), or 503 (`api`) |
 | Connections closed for newcomers (`api`) | after 1 s without a request, only of an address that holds 2 more than the newcomer's; if it holds fewer than 8, 4 a second for one newcomer's address, 64 for all that hold no seat, 64 for the others | 503 |
 | Seats only loopback gets (`api`) | 4, at most one in eight | the others are told 503 |
-| Answers of a service worked out at once (`api`) | 16, on the runtime's blocking threads, with no limit on their time | the next waits; 503 at once while all 16 have run for 5 s |
+| Answers of a service worked out at once (`api`) | 16, on the runtime's blocking threads, with no limit on their time | the next waits, addresses in turn; 503 at once while all 16 have run for 5 s |
 | TLS handshakes begun (`tls`) | 10 a second and 20 at once for each `Tls`, settable; loopback has as many of its own | they wait: addresses in turn, those served in the last 10 minutes first |
 | Connections before the end of their handshake (`api`) | 256, 64 an address; 5 s for the first message, 10 s for the turn, 5 s for the handshake | one whose client is slow is closed for a newcomer, or the newcomer is; none holds a seat |
 | TLS handshake of a page listener | within the 5 s of its head | counts as a connection with no head |
