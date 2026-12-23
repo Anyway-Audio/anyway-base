@@ -115,6 +115,23 @@ pub async fn read_unchecked<S: AsyncRead + AsyncWrite + Unpin>(
     stream: &mut S,
     carry: &mut Vec<u8>,
 ) -> Result<UncheckedRequest, ReadError> {
+    read_telling(stream, carry, || ()).await
+}
+
+/// [`read_unchecked`], calling `begun` when the first byte of the request
+/// is there: from then on the deadlines of a request count, not that of an
+/// idle connection.
+pub(crate) async fn read_telling<S: AsyncRead + AsyncWrite + Unpin>(
+    stream: &mut S,
+    carry: &mut Vec<u8>,
+    begun: impl FnOnce(),
+) -> Result<UncheckedRequest, ReadError> {
+    let mut begun = Some(begun);
+    if !carry.is_empty()
+        && let Some(begun) = begun.take()
+    {
+        begun();
+    }
     let mut head_by: Option<tokio::time::Instant> =
         (!carry.is_empty()).then(|| tokio::time::Instant::now() + READ_TIMEOUT);
     let end = loop {
@@ -143,6 +160,9 @@ pub async fn read_unchecked<S: AsyncRead + AsyncWrite + Unpin>(
             Ok(0) | Err(_) => return Err(ReadError::Closed),
             Ok(n) => {
                 carry.extend_from_slice(&buf[..n]);
+                if let Some(begun) = begun.take() {
+                    begun();
+                }
                 head_by.get_or_insert_with(|| tokio::time::Instant::now() + READ_TIMEOUT);
             }
         }

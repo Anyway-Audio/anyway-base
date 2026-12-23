@@ -756,3 +756,60 @@ async fn held_keys_age_and_come_back() {
     tokio::time::sleep(Duration::from_millis(150)).await;
     assert_eq!(ask().await, 200);
 }
+
+/// Keys fetched and keys given, with the issuer away: each by its own
+/// rule, whatever they are called.
+#[tokio::test]
+async fn given_keys_do_not_age_and_lend_that_to_no_other() {
+    let ca = Ca::new();
+    let (issuer, mock, _task) = mock(&ca).await;
+    let good = token_with(
+        &json!({"alg": "RS512", "kid": "a"}),
+        &claims(json!({ "iss": issuer })),
+    );
+    let ours = set(&[jwk(json!({"kid": "a"}))]);
+    let mut other = other_jwk();
+    other["kid"] = json!("a");
+    let other = set(&[other]);
+    let kept = Duration::from_millis(1200);
+    let trust = || {
+        let server = AuthServer::new(&issuer).unwrap();
+        let keys = Keys::new(vec![server], ca.pem().as_bytes()).unwrap();
+        keys.keep_while_away(kept);
+        keys.ask_again_after(Duration::ZERO);
+        let names = HostList::of([NAME]);
+        (Authorizer::new(names, keys.clone(), |_| {}), keys)
+    };
+    let get = || request("GET", SENDER, Some(&good));
+
+    // The key that signs is the issuer's; one of the same name is given.
+    let (fetched, keys) = trust();
+    *mock.keys.lock().unwrap() = ours.clone();
+    assert_eq!(status(&fetched, get()).await, 200);
+    assert_eq!(keys.insert(&issuer, &other), Ok(true));
+    assert_eq!(status(&fetched, get()).await, 200);
+    // The other way round: an answer of the issuer's takes no given key
+    // away.
+    let (given, keys) = trust();
+    *mock.keys.lock().unwrap() = other.clone();
+    assert_eq!(status(&given, get()).await, 401);
+    assert_eq!(keys.insert(&issuer, &ours), Ok(true));
+    assert_eq!(status(&given, get()).await, 200);
+    // Given for a time.
+    let (lent, keys) = trust();
+    assert_eq!(keys.insert_for(&issuer, &ours, kept), Ok(true));
+    assert_eq!(status(&lent, get()).await, 200);
+
+    // The issuer is away for longer than its keys are kept.
+    mock.issuer.lock().unwrap().clear();
+    tokio::time::sleep(kept).await;
+    assert_eq!(status(&fetched, get()).await, 503);
+    assert_eq!(status(&given, get()).await, 200);
+    assert_ne!(status(&lent, get()).await, 200);
+    // Taken out by the program.
+    let (given, keys) = trust();
+    assert_eq!(keys.insert(&issuer, &ours), Ok(true));
+    assert_eq!(status(&given, get()).await, 200);
+    assert_eq!(keys.insert(&issuer, &set(&[])), Ok(true));
+    assert_eq!(status(&given, get()).await, 401);
+}

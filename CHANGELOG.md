@@ -25,6 +25,23 @@ repository and are in
 - `anyway-http`: access tokens, the resource server's side of AMWA IS-10
   (feature `auth`: `auth::Authorizer`, `api::Server::tls_and_tokens`).
   Over HTTPS only. Off by default.
+- `anyway-http`: an API's `Service` is called on the runtime's blocking
+  threads, at most 16 calls at once (`Server::handlers`), so it may wait
+  for a lock or write a file; one that panics is a 500. It was called on
+  the connection's task, and a slow one held up every other connection of
+  a small device. One that runs for 5 s is counted; while all 16 do, the
+  program is told once (`Server::slow_handlers`) and requests are answered
+  503 at once.
+- `anyway-http`: with every seat of an API listener taken, the connection
+  that has waited longest for a request is closed for a newcomer, where
+  the newcomer was told 503: not before it has waited 1 s, only of an
+  address that holds two more than the newcomer's, and within a budget
+  where that holds only a few (`Server::evictions`). A connection waits
+  until the first byte of a request. A few seats are loopback's alone
+  (`Server::loopback_seats`).
+- `anyway-http`: `Server::counters` counts what a listener turned away:
+  peers, connections, requests, handshakes, and connections closed for
+  newcomers; and the service's slow answers.
 
 ## 0.1.0-beta.10
 

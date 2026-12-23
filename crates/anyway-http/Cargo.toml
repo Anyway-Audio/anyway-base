@@ -20,8 +20,9 @@ semver-features = ["tokio", "tls", "self-signed", "auth"]
 # Reads the request head. MIT OR Apache-2.0. Builds with no standard
 # library.
 httparse = { version = "1.10.1", default-features = false }
-# "rt" for the tasks of api::serve (one for each connection).
-tokio = { version = "1.44", default-features = false, features = ["io-util", "net", "rt", "time"], optional = true }
+# "rt" for the tasks of api::serve (one for each connection), "sync" to
+# tell one of them that its seat is wanted.
+tokio = { version = "1.44", default-features = false, features = ["io-util", "net", "rt", "sync", "time"], optional = true }
 # TLS (feature tls), with ring, the one cryptography library here: the
 # same two, with the same features, as Anyway Control's secure transport.
 # Apache-2.0, ISC or MIT.
@@ -53,7 +54,7 @@ self-signed = ["tls", "dep:rcgen", "dep:ring"]
 # Access tokens (module auth; AMWA IS-10, the resource server's side), with
 # the fetching of the authorization server's keys. Needs TLS: a token sent
 # in the clear is anybody's.
-auth = ["tls", "dep:ring", "dep:serde_json", "dep:base64ct", "tokio/sync"]
+auth = ["tls", "dep:ring", "dep:serde_json", "dep:base64ct"]
 
 [dev-dependencies]
 base64ct = { version = "1.8.0", default-features = false, features = ["alloc"] }
