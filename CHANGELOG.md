@@ -17,6 +17,20 @@ repository and are in
   headings (`#...`) or addresses outside the repository. The same file
   as Anyway Stream's.
 
+- `anyway-conformance`: overrides may stand alone (`aes67=strict`). They
+  have no global then, so they are over what the lower sources give, or
+  the built-in `anyway`: over a file that says `strict`,
+  `ptp.serve-hold=on` is strict with that one departure. They were
+  refused, though the statements print them. A global after an override
+  has a reason of its own, `ParseErrorKind::GlobalNotFirst`.
+- `anyway-conformance`, feature `statement`: the check fails when a
+  statement or the page prints a setting that the parser or the resolver
+  refuses, in the product's own notes too. `statement::printed_settings`
+  gives the settings a text prints, for a product to try with its own
+  command.
+- `anyway-conformance`: `ptp.foreign-window-floor` switches by itself; it
+  no longer goes with `aes67.announce-interval` and
+  `aes67.announce-timeout`, which go with `aes67.priority1`.
 - Releasing: `publish.yml` has a new input, `ref`, for a dry run before
   the tag exists: the full id of a commit on main, checked in place of
   the tag's code. A run that publishes refuses it.

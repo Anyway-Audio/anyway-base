@@ -52,7 +52,7 @@ On as delivered.
 | Departure | Clause | Here | The standard | Reason | Switch | Under strict |
 |---|---|---|---|---|---|---|
 | `aes67.priority1` | AES67-2023 A.2.2 (shall) | priority1 250: Stream when serving by quality; Clock with an XO | priority1 128 | A computer or an XO gives way to a better grandmaster without set-up | --conformance, --priority1; Clock: priority1 = | off |
-| `aes67.announce-interval` | AES67-2023 A.2.2 (shall) | logAnnounceInterval 0 (1/s) | logAnnounceInterval 1 | A faster change-over when a master goes | --conformance (with aes67.announce-timeout and ptp.foreign-window-floor); Clock: timing = "aes67" | off |
+| `aes67.announce-interval` | AES67-2023 A.2.2 (shall) | logAnnounceInterval 0 (1/s) | logAnnounceInterval 1 | A faster change-over when a master goes | --conformance (with aes67.priority1 and aes67.announce-timeout); Clock: timing = "aes67" | off |
 | `aes67.delay-req-interval` | AES67-2023 A.2.2 (shall) | logMinDelayReqInterval -3 (8/s) | logMinDelayReqInterval 0 | A tighter delay figure | Clock: timing = "aes67" | off |
 | `ptp.management-filtered` | AES67-2023 A.2.3 (shall) | the firewall drops PTP management except from PTP_MANAGERS | management reachable | ER 1009 hardening | Clock: the PTP_MANAGERS list | off |
 

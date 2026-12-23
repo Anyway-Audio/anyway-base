@@ -9,8 +9,14 @@ use std::format;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::string::String;
+use std::string::{String, ToString};
 use std::vec::Vec;
+
+use crate::registry::DepartureSet;
+use crate::resolve::resolve;
+use crate::setting::{Setting, Source};
+use crate::spec::Spec;
+use crate::standard::Product;
 
 use super::facts::{Evidence, Facts, ProductFacts};
 use super::names::{self, Crate, Test};
@@ -276,7 +282,22 @@ impl Job {
             })
             .collect();
         out.insert("README.md".to_owned(), render_index(&product, &all));
-        Ok(out)
+        if let Some(setting) = &product.setting {
+            for (name, body) in &out {
+                for spec in printed_settings(body, setting) {
+                    if let Some(why) = refused(spec, product.product) {
+                        problems.push(format!(
+                            "{name}: prints `{setting} {spec}`, which is refused: {why}"
+                        ));
+                    }
+                }
+            }
+        }
+        if problems.is_empty() {
+            Ok(out)
+        } else {
+            Err(problems.join("\n"))
+        }
     }
 
     /// Generated files in `out` that nothing generates any more.
@@ -352,4 +373,35 @@ impl Job {
             Err(stale.join("\n"))
         }
     }
+}
+
+/// Why the setting `spec` is refused for `product` with no other flag
+/// given, if it is.
+fn refused(spec: &str, product: Product) -> Option<String> {
+    let spec = match Spec::parse(spec) {
+        Ok(spec) => spec,
+        Err(why) => return Some(why.to_string()),
+    };
+    let setting = Setting::from_spec(Source::CommandLine, &spec);
+    resolve(&setting, product, DepartureSet::EMPTY)
+        .err()
+        .map(|why| why.to_string())
+}
+
+/// Every setting a Markdown text tells its reader to give: what follows
+/// `setting` (`--conformance`) in a code span, up to a space or the end of
+/// the span. A placeholder (`<SPEC>`) is none.
+///
+/// [`Job::check`] tries those of the statements with the parser and the
+/// resolver. A command may refuse more than they do, so a product's own
+/// tests try them with the command itself.
+pub fn printed_settings<'t>(text: &'t str, setting: &str) -> Vec<&'t str> {
+    let lead = format!("{setting} ");
+    // Within a line, every second piece between backticks is a span.
+    text.lines()
+        .flat_map(|line| line.split('`').skip(1).step_by(2))
+        .filter_map(|span| span.split_once(lead.as_str()))
+        .filter_map(|(_, rest)| rest.split_whitespace().next())
+        .filter(|spec| !spec.starts_with('<'))
+        .collect()
 }

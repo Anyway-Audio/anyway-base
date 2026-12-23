@@ -8,7 +8,8 @@
 
 use anyway_conformance::ptp::{Instance, Profile, PtpParam, PtpValues};
 use anyway_conformance::{
-    DepartureSet, Id, Kind, Level, Product, Resolved, Setting, Source, Spec, Standard, id, resolve,
+    DEPARTURES, DepartureSet, Id, Kind, Level, Product, Resolved, Setting, Source, Spec, Standard,
+    id, resolve,
 };
 
 const CASES: usize = 4_000;
@@ -469,6 +470,95 @@ fn later_sources_win_within_one_specificity() {
     }
     // About 5 in 9 pairs are in order and not pinned.
     assert!(tried >= CASES / 4 / 4, "only {tried} pairs tried");
+}
+
+/// Review of fix/strict-alone, 1: overrides alone, given to a source above
+/// one to three others, change no row they do not name. A standard names its
+/// own rows and those of the standards it builds on.
+#[test]
+fn overrides_alone_change_only_what_they_name() {
+    let mut g = Gen::new(23);
+    let sources = [
+        Source::File,
+        Source::OldFlags,
+        Source::CommandLine,
+        Source::Runtime,
+    ];
+    let mut changed = 0;
+    for case in 0..CASES {
+        let top = 1 + g.below(3);
+        let mut lower = Setting::new();
+        for (k, &source) in sources[..top].iter().enumerate() {
+            // The command line pins out a change at run time.
+            let pins = source == Source::CommandLine && sources[top] == Source::Runtime;
+            if !pins && (k == 0 || g.chance(2)) {
+                let mut spec = g.spec();
+                if g.chance(3) {
+                    spec.set_global(None);
+                }
+                lower.apply(source, &spec).unwrap();
+            }
+        }
+        // One to three overrides, read as a person would write them.
+        let mut items = Vec::new();
+        for _ in 0..1 + g.below(3) {
+            if g.chance(2) {
+                let i = Id::from_index(g.below(DEPARTURES.len())).unwrap();
+                if i.departure().kind != Kind::S {
+                    items.push(format!("{}={}", i.name(), ["on", "off"][g.below(2)]));
+                }
+            } else {
+                let s = Standard::ALL[g.below(Standard::ALL.len())];
+                if s.strict_offered() {
+                    items.push(format!("{}={}", s.key(), g.level().key()));
+                }
+            }
+        }
+        if items.is_empty() {
+            continue;
+        }
+        let text = items.join(",");
+        let given = Spec::parse(&text).unwrap();
+        let mut named: Vec<Standard> = Standard::ALL
+            .into_iter()
+            .filter(|&s| given.standard(s).is_some())
+            .collect();
+        let mut at = 0;
+        while at < named.len() {
+            named.extend_from_slice(named[at].references());
+            at += 1;
+        }
+        let mut both = lower;
+        both.apply(sources[top], &given).unwrap();
+        for p in Product::ALL {
+            let (Ok(a), Ok(b)) = (
+                resolve(&lower, p, DepartureSet::EMPTY),
+                resolve(&both, p, DepartureSet::EMPTY),
+            ) else {
+                continue;
+            };
+            for i in Id::all() {
+                let d = i.departure();
+                let at = |r: &Resolved| {
+                    (
+                        r.active().contains(i),
+                        r.residual().contains(i),
+                        r.shortfalls().contains(i),
+                    )
+                };
+                if at(&a) != at(&b) {
+                    changed += 1;
+                    assert!(
+                        given.departure(i).is_some() || d.standards().any(|s| named.contains(&s)),
+                        "case {case}, {p}: {text} over {} changes {}",
+                        lower.spec(),
+                        d.id
+                    );
+                }
+            }
+        }
+    }
+    assert!(changed > CASES, "the overrides do change rows: {changed}");
 }
 
 /// Review finding 3: the setting is the same whatever order the sources

@@ -65,6 +65,13 @@ pub(super) fn closure(standard: Standard, product: Product) -> Vec<Id> {
         .collect()
 }
 
+/// The setting that makes one standard strict, as the statement prints it
+/// and as [`in_force`] resolves it: one text, so that what is printed is
+/// what was looked at.
+fn strict_alone(standard: Standard) -> String {
+    format!("{}=strict", standard.key())
+}
+
 /// The rows of [`closure`] in force in a mode with no departing flag
 /// given; or why the mode cannot be had.
 pub(super) fn in_force(
@@ -74,7 +81,7 @@ pub(super) fn in_force(
 ) -> Result<DepartureSet, String> {
     let mut setting = Setting::new();
     if mode == Mode::Strict {
-        let text = format!("anyway,{}=strict", standard.key());
+        let text = strict_alone(standard);
         let spec = Spec::parse(&text)
             .map_err(|_| String::from("strict is not offered for this edition"))?;
         setting = Setting::from_spec(Source::CommandLine, &spec);
@@ -538,8 +545,8 @@ pub(super) fn render_for(product: &ProductFacts, facts: &Facts, when_ready: usiz
         Ok(setting) => {
             let _ = writeln!(
                 out,
-                "- **Under `{setting} {}=strict`:** {}",
-                std.key(),
+                "- **Under `{setting} {}`:** {}",
+                strict_alone(std),
                 Claim::of(facts, product.product, Mode::Strict).sentence(who, std)
             );
         }
