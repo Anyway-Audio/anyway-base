@@ -1454,7 +1454,7 @@ async fn goodbye<S>(stream: &mut Pieces<Conn>, last: Next, seat: &Seat, ctx: &Ct
     let mut wanted = std::pin::pin!(seat.wanted());
     std::future::poll_fn(|cx| match goodbye.poll(stream, cx) {
         // Nothing unread, and nothing to wait for.
-        Poll::Pending if !change && goodbye.is_quiet(most) => Poll::Ready(()),
+        Poll::Pending if !change && goodbye.is_quiet() => Poll::Ready(()),
         Poll::Pending => wanted.as_mut().poll(cx),
         Poll::Ready(()) => Poll::Ready(()),
     })

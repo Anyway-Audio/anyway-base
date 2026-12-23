@@ -19,9 +19,9 @@ repository and are in
   `Goodbye::new(within, bytes)` ends the sending side, then reads and drops
   what still comes until the peer closes or a bound is reached (1 s and 1 MiB
   by default). `Goodbyes::new(most)` lets only so many wait at once, apart
-  from the places of a server: when one more comes, the one that has waited
-  longest is dropped. The listeners of `api` and `page` use it, with the
-  bounds they had.
+  from the places of a server: when one more comes, one is dropped, first the
+  longest waiting that has sent nothing since. The listeners of `api` and
+  `page` use it, with the bounds they had.
 
 ## 0.1.0-beta.13
 
