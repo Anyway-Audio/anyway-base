@@ -424,7 +424,8 @@ async fn an_answer_is_heard_while_the_request_is_still_being_sent() {
     let answer = s.send(put.within(ms(3_000))).await.unwrap();
     assert_eq!(answer.head.status, 413);
     assert!(from.elapsed() < ms(1_500), "{:?}", from.elapsed());
-    // Half a request is on that connection: it is not used again.
+    // Whatever the system took of it (Windows: all, at once): that
+    // connection is not used again.
     assert!(!s.is_connected());
 
     // One that reads all of it, and answers while it does.
@@ -443,6 +444,43 @@ async fn an_answer_is_heard_while_the_request_is_still_being_sent() {
     let put = Request::new("PUT", h.url("/")).body("text/plain", vec![b'x'; 8_000_000]);
     let answer = client().send(put.limit(4_000_000)).await.unwrap();
     assert_eq!(answer.body.len(), 4_000_000);
+}
+
+#[tokio::test]
+async fn no_request_follows_a_body_on_its_connection() {
+    // It refuses a body at once and reads on only later, and then takes the
+    // body for its next request, which it answers too: that answer is not
+    // the answer to the request after it. Whether a body went out whole
+    // cannot be told from a socket: Windows takes 8 MB at once, and any
+    // system a small one.
+    for size in [10, 8_000_000] {
+        let h = host(|n, (mut stream, _)| async move {
+            let _ = stream.readable().await;
+            if n > 0 {
+                stream.write_all(OK.as_bytes()).await.unwrap();
+                tokio::time::sleep(Duration::from_secs(60)).await;
+                return;
+            }
+            let refused = b"HTTP/1.1 413 x\r\nContent-Length: 0\r\n\r\n";
+            stream.write_all(refused).await.unwrap();
+            tokio::time::sleep(ms(300)).await;
+            let _ = stream
+                .write_all(b"HTTP/1.1 400 the body\r\nContent-Length: 0\r\n\r\n")
+                .await;
+            tokio::time::sleep(Duration::from_secs(60)).await;
+        })
+        .await;
+        let mut s = Session::new(client(), h.url("/"));
+        let put = Request::new("PUT", h.url("/")).body("text/plain", vec![b'x'; size]);
+        assert_eq!(s.send(put).await.unwrap().head.status, 413);
+        assert!(!s.is_connected(), "{size}");
+        let get = Request::get(h.url("/")).within(ms(3_000));
+        let answer = s.send(get).await.unwrap();
+        assert_eq!(answer.head.status, 200, "{size}");
+        assert_eq!(h.connections(), 2);
+        // One without a body is kept, as before.
+        assert!(s.is_connected());
+    }
 }
 
 #[tokio::test]
