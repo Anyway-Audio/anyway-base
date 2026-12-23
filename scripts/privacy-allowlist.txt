@@ -84,7 +84,7 @@ match console.local crates/anyway-dns/src/wire.rs 1 -- synthetic host name in th
 match desk.local crates/anyway-dns/src/wire.rs 3 -- synthetic host name in the unit tests or the naming rule's docs
 match amp-1.local crates/anyway-dns/tests/browser_limits.rs 14 -- synthetic host name in a loopback or in-memory test
 match fake.local crates/anyway-dns/tests/browser_limits.rs 2 -- synthetic host name in a loopback or in-memory test
-match amp-1.local crates/anyway-dns/tests/browser.rs 44 -- synthetic host name in a loopback or in-memory test
+match amp-1.local crates/anyway-dns/tests/browser.rs 45 -- synthetic host name in a loopback or in-memory test
 match alpha-test.local crates/anyway-dns/tests/driver_loopback.rs 7 -- synthetic host name in a loopback or in-memory test
 match beta-test.local crates/anyway-dns/tests/driver_loopback.rs 7 -- synthetic host name in a loopback or in-memory test
 match delta-test.local crates/anyway-dns/tests/driver_loopback.rs 1 -- synthetic host name in a loopback or in-memory test

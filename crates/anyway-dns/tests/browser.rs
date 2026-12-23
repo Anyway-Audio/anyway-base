@@ -978,7 +978,7 @@ fn an_instance_that_stopped_resolving_just_now_keeps_its_place() {
     let records = vec![
         srv("amp-1", "amp-1.local", 1, 0),
         ptr("amp-2", 4500),
-        srv("amp-2", "amp-2.local", 1, 120),
+        srv("amp-2", "amp-2.example", 1, 120),
     ];
     browser.handle(IF1, peer(), &response(records), 10_000);
     unanswered(&mut browser, 10_001, 11_500);

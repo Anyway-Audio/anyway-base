@@ -254,7 +254,7 @@ fn the_bytes_told_are_never_less_than_those_held() {
                             },
                         ),
                         rr(&name, RecordData::Txt(Txt::new(&strings).unwrap())),
-                        rr(&host, RecordData::A(Ipv4Addr::new(10, 0, 0, 1))),
+                        rr(&host, RecordData::A(Ipv4Addr::new(192, 0, 2, 1))),
                     ];
                     let bytes = message.write().unwrap();
                     browser.handle(IF1, from, &bytes, 1);
