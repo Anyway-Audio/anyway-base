@@ -354,6 +354,7 @@ const AES67: &str = "AES67-2023";
 const PTP: &str = "IEEE 1588-2019";
 const ST2059: &str = "ST 2059-2:2021";
 const ST2110_10: &str = "ST 2110-10:2022";
+const ST2110_31: &str = "ST 2110-31:2022";
 const RFC2974: &str = "RFC 2974";
 const IS04: &str = "AMWA IS-04 v1.3";
 const IS05: &str = "AMWA IS-05 v1.1, v1.2";
@@ -622,7 +623,10 @@ pub const DEPARTURES: &[Departure] = &[
         "S29",
         Kind::D,
         STREAM.with(ROUTE),
-        &[row(St::Aes67, AES67, "7.5", "7.5-5", Shall)],
+        &[
+            row(St::Aes67, AES67, "7.5", "7.5-5", Shall),
+            cl(St::St2110_31, ST2110_31, "5.6", Shall),
+        ],
         "a sender woken late sends every packet that is due, up to 100 ms late",
         "a packet later than 17 packet times, or 17 ms if less, is skipped",
         "A receiver whose buffer is deep enough loses nothing; a skip is a gap for every one",
@@ -856,9 +860,9 @@ pub const DEPARTURES: &[Departure] = &[
         Kind::D,
         ROUTE,
         &[row(St::Nmos, IS05, "Behaviour", "5-BE-b", Shall)],
-        "an activation that changes nothing is answered and raises the version, and the stream is left as it is",
-        "the settings are applied again",
-        "A stream that plays is not interrupted",
+        "an activation that changes nothing starts the stream again, but not each time: while it plays, only the first of a run less than 30 s apart does; while it does not, one in 30 s; one held back is answered 200 too",
+        "every activation applies the settings again",
+        "A controller that repeats itself does not keep a stream down",
         None,
     ),
     d(
@@ -1295,7 +1299,7 @@ pub const DEPARTURES: &[Departure] = &[
             Kind::G,
             STREAM,
             &[cl(St::St2059_2, ST2059, "6.5.2", Shall)],
-            "logAnnounceInterval and logSyncInterval cannot be set under the profile",
+            "logAnnounceInterval, logSyncInterval, priority1 and priority2 cannot be set under the profile",
             "each can be set within its range",
             "Not built: the flags are refused, as this clock only follows there",
             None,
@@ -1318,17 +1322,20 @@ pub const DEPARTURES: &[Departure] = &[
             "Peer delay is itself an option under the profile (6.4)",
         )
     },
-    d(
-        "nmos.second-leg",
-        "(none)",
-        Kind::G,
-        ROUTE,
-        &[row(St::Nmos, IS05, "RTP Transport", "5-RTP-f", Shall)],
-        "a Receiver's second leg is shown, and accepted when set, and nothing is received on it",
-        "every parameter shown is used",
-        "Not built",
-        None,
-    ),
+    Departure {
+        retired: &[(Product::Route, "0.1.0-beta.4")],
+        ..d(
+            "nmos.second-leg",
+            "(none)",
+            Kind::G,
+            ROUTE,
+            &[row(St::Nmos, IS05, "RTP Transport", "5-RTP-f", Shall)],
+            "a Receiver's second leg is shown, and accepted when set, and nothing is received on it",
+            "every parameter shown is used",
+            "Not built",
+            None,
+        )
+    },
     d(
         "nmos.source-port",
         "(none)",
