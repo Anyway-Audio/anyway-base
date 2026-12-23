@@ -46,7 +46,9 @@
 //!
 //! - when that address holds at least two more than the newcomer's: an
 //!   address's only connection is never taken, or strangers with many
-//!   addresses could throw everybody out;
+//!   addresses could throw everybody out. An IPv6 /64 counts as one address
+//!   here, since a machine gives itself as many of these as it likes; for a
+//!   newcomer of the same /64 its addresses count;
 //! - when it has waited [`IDLE_PROTECTED`], so that a client that has just
 //!   connected has time to ask;
 //! - from an address that holds fewer than 8, [`EVICTIONS_PER_SECOND`]
@@ -72,8 +74,8 @@
 //! everybody is loopback.
 //!
 //! **WebSockets** may hold half of the seats, [`WEBSOCKETS_PER_ADDRESS`] of
-//! one address ([`Server::websockets`]), since none is ever taken from
-//! them. One more is told 503 with the reason (which a program can read; a
+//! one address or IPv6 /64 ([`Server::websockets`]), since none is ever
+//! taken from them. One more is told 503 with the reason (which a program can read; a
 //! browser tells its page only that the WebSocket failed) and counted
 //! ([`Counts::websockets`]).
 //!
@@ -156,7 +158,8 @@ pub const IDLE_PROTECTED: Duration = Duration::from_secs(1);
 /// The most connections of addresses that hold only a few that are closed
 /// in one second for the newcomers of one address ([`Server::evictions`]).
 pub const EVICTIONS_PER_SECOND: u32 = 4;
-/// The most WebSockets of one address ([`Server::websockets`]).
+/// The most WebSockets of one address, or of one IPv6 /64
+/// ([`Server::websockets`]).
 pub const WEBSOCKETS_PER_ADDRESS: usize = 16;
 /// How many answers of the service are worked out at once
 /// ([`Server::handlers`]).
@@ -374,6 +377,8 @@ struct Held {
     known: bool,
     /// Nothing, or not all of its first message, has come.
     silent: bool,
+    /// It has had its turn: what that cost is spent.
+    turned: bool,
     /// Its client has been waited for longer than it should take.
     slow: bool,
 }
@@ -386,30 +391,39 @@ struct Held {
 ///   or slow, else none: who asked first is before who asks now.
 /// - With every place taken, or half of them by the newcomer's IPv6 /64 (and
 ///   then of that /64 only): the place of one that is slow, a stranger's
-///   first, the oldest of the address that has the most.
-/// - Else the latest of the address that has the most, whether it is known
-///   or not, if that is two more than the newcomer's has.
+///   first, the oldest of the host that has the most.
+/// - Else the latest of the host that has the most, whether it is known or
+///   not, if that is two more than the newcomer's has.
 /// - Else, for a known address that has none, the latest stranger's.
 ///
-/// So the only place of an address whose client answers is taken by nobody,
-/// but a stranger's for the first of a known address.
+/// A host is an address, or an IPv6 /64; within the newcomer's own /64 its
+/// addresses are weighed. The only place of a host whose client answers is
+/// so taken by nobody, but a stranger's for the first of a known address.
+/// One that has had its turn gives way only when it is slow.
 #[cfg(feature = "tls")]
 fn room(held: &[Held], ip: std::net::IpAddr, known: bool) -> Room {
-    use crate::prefix::ipv6_subnet;
+    use crate::prefix::{ipv6_subnet, one_host};
     use std::cmp::Reverse;
     let local = ip.is_loopback();
-    let subnet = ipv6_subnet(ip).filter(|_| !local);
-    let same = |h: &Held| subnet.is_some() && ipv6_subnet(h.ip) == subnet;
     let ours = || {
         let all = held.iter().enumerate();
         all.filter(move |(_, h)| h.ip.is_loopback() == local)
     };
-    let mut counts = std::collections::HashMap::new();
+    let mut addresses = std::collections::HashMap::new();
+    let mut hosts = std::collections::HashMap::new();
     for (_, h) in ours() {
-        *counts.entry(h.ip).or_insert(0usize) += 1;
+        *addresses.entry(h.ip).or_insert(0usize) += 1;
+        *hosts.entry(one_host(h.ip)).or_insert(0usize) += 1;
     }
-    let of = |h: &Held| counts.get(&h.ip).copied().unwrap_or(0);
-    let mine = counts.get(&ip).copied().unwrap_or(0);
+    let of_address = |ip| addresses.get(&ip).copied().unwrap_or(0);
+    let of_host = |ip| hosts.get(&one_host(ip)).copied().unwrap_or(0);
+    let same = |h: &Held| one_host(h.ip) == one_host(ip);
+    let mine = of_address(ip);
+    // What another has, and what the newcomer has to be weighed with it.
+    let weigh = |h: &Held| match same(h) {
+        true => (of_address(h.ip), mine),
+        false => (of_host(h.ip), of_host(ip)),
+    };
     if mine >= MAX_HANDSHAKES_PER_ADDRESS {
         let slow = ours().find(|(_, h)| h.ip == ip && (h.silent || h.slow));
         return slow.map_or(Room::None, |(i, _)| Room::Of(i));
@@ -418,23 +432,31 @@ fn room(held: &[Held], ip: std::net::IpAddr, known: bool) -> Room {
         true => LOOPBACK_HANDSHAKES,
         false => MAX_HANDSHAKES,
     };
-    let crowded = ours().filter(|(_, h)| same(h)).count() >= most / 2;
+    let crowded = !local && ipv6_subnet(ip).is_some() && of_host(ip) >= most / 2;
     if ours().count() < most && !crowded {
         return Room::Free;
     }
     let may = || ours().filter(|(_, h)| !crowded || same(h));
     let slow = may().filter(|(_, h)| h.slow);
     // min_by_key keeps the first of equals: the oldest.
-    if let Some((i, _)) = slow.min_by_key(|(_, h)| (h.known, Reverse(of(h)))) {
+    let slow = slow.min_by_key(|(_, h)| (h.known, Reverse((weigh(h).0, of_address(h.ip)))));
+    if let Some((i, _)) = slow {
         return Room::Of(i);
     }
+    let waits = || may().filter(|(_, h)| !h.turned);
+    let crowd = waits().filter(|(_, h)| {
+        let (theirs, mine) = weigh(h);
+        theirs >= mine + 2
+    });
     // max_by_key keeps the last of equals: the latest.
-    let crowd = may().max_by_key(|(_, h)| (of(h), !h.known));
-    if let Some((i, _)) = crowd.filter(|(_, h)| of(h) >= mine + 2) {
+    let crowd = crowd.max_by_key(|(_, h)| (weigh(h).0, of_address(h.ip), !h.known));
+    if let Some((i, _)) = crowd {
         return Room::Of(i);
     }
-    let stranger = may().rfind(|(_, h)| known && mine == 0 && !h.known);
-    stranger.map_or(Room::None, |(i, _)| Room::Of(i))
+    let stranger = waits().filter(|(_, h)| known && mine == 0 && !h.known);
+    stranger
+        .max_by_key(|(i, _)| *i)
+        .map_or(Room::None, |(i, _)| Room::Of(i))
 }
 
 /// Serves `listener`, plain HTTP, until the future is dropped; every
@@ -578,6 +600,8 @@ impl<S: Service> Server<S> {
 
     /// The most WebSockets: `most` in all (default half of the seats), and
     /// `per_address` of one address (default [`WEBSOCKETS_PER_ADDRESS`]).
+    /// **An IPv6 /64 counts as one address**, and a LAN is commonly one: a
+    /// plant whose controllers come by IPv6 needs a higher number here.
     /// One more is told 503 before the service is asked. Loopback's are
     /// counted apart, as many again, so that others' never keep the
     /// machine's own page out.
@@ -653,14 +677,20 @@ impl<S: Service> Server<S> {
                 // under the same lock, so never before it was taken.
                 let mut held = handshakes.lock().unwrap_or_else(|e| e.into_inner());
                 let rest = tls.turns().patience();
+                // The limit on turns bounds those that had theirs: at the
+                // usual one to a few dozen, which are left alone. A higher
+                // one could fill every place with them.
+                let turned = |p: &&Shaking| p.phase == Phase::Rest;
+                let many = held.places.iter().filter(turned).count() > MAX_HANDSHAKES / 2;
                 let of = held.places.iter().map(|p| Held {
                     ip: p.ip,
                     known: p.known,
                     silent: p.phase == Phase::Hello,
+                    turned: p.phase == Phase::Rest,
                     slow: match p.phase {
                         Phase::Hello => p.since.elapsed() >= HELLO_PROTECTED,
                         Phase::Turn => false,
-                        Phase::Rest => p.since.elapsed() >= rest,
+                        Phase::Rest => many && p.since.elapsed() >= rest,
                     },
                 });
                 let of: Vec<_> = of.collect();

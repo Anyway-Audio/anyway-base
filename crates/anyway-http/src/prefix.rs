@@ -129,6 +129,15 @@ pub fn ipv6_subnet(ip: IpAddr) -> Option<IpPrefix> {
     }
 }
 
+/// What counts as one host where hosts are weighed against each other: an
+/// address, but all of an IPv6 /64, as a machine gives itself as many of
+/// these as it likes. Written as an address.
+#[cfg(feature = "tokio")]
+pub(crate) fn one_host(ip: IpAddr) -> IpAddr {
+    let ip = canonical(ip);
+    ipv6_subnet(ip).map_or(ip, |subnet| subnet.addr())
+}
+
 #[cfg(feature = "tokio")]
 impl IpPrefix {
     /// The prefixes of this machine's interfaces now: one per address,

@@ -152,7 +152,7 @@ of the device's clock is taken, since small devices' clocks differ.
 | A place kept by the program after an upgrade | 10 s | the pool takes it back |
 | Seats (`seats::SeatLimits::default`) | 64 an address, 256 an IPv6 /64, 512 in all | an address past its share: 503; else a connection that waits is closed for the newcomer (below), or 503 (`api`) |
 | Connections closed for newcomers (`api`) | after 1 s without a request, only of an address that holds 2 more than the newcomer's; if it holds fewer than 8, 4 a second for one newcomer's address, 64 for all that hold no seat, 64 for the others | 503 |
-| WebSockets (`api`) | half of the seats, 16 an address; loopback's counted apart | 503 with the reason |
+| WebSockets (`api`) | half of the seats, 16 an address or IPv6 /64; loopback's counted apart | 503 with the reason |
 | Seats only loopback gets (`api`) | 4, at most one in eight | the others are told 503 |
 | Answers of a service worked out at once (`api`) | 16, on the runtime's blocking threads, with no limit on their time | the next waits, addresses in turn; 503 at once while all 16 have run for 5 s |
 | TLS handshakes begun (`tls`) | 10 a second and 20 at once for each `Tls`, settable; loopback has as many of its own | they wait: addresses in turn, those served in the last 10 minutes first |

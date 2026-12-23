@@ -548,6 +548,7 @@ fn room_among_the_handshakes() {
         ip: ip(n),
         known: false,
         silent: false,
+        turned: false,
         slow: false,
     };
     let known = |n: usize| Held {
@@ -609,6 +610,15 @@ fn room_among_the_handshakes() {
     held[9].slow = true;
     assert_eq!(room(&held, ip(1000), false), Room::Of(9));
 
+    // One that has had its turn is left to end, unless it is slow.
+    let mut turned = crowd.clone();
+    turned[last].turned = true;
+    assert_eq!(room(&turned, ip(9), true), Room::Of(last - 1));
+    turned.iter_mut().for_each(|h| h.turned = true);
+    assert_eq!(room(&turned, ip(9), true), Room::None);
+    turned[8].slow = true;
+    assert_eq!(room(&turned, ip(9), false), Room::Of(8));
+
     // Loopback has its own, whatever the others hold, and they not its.
     let local = IpAddr::from([127, 0, 0, 1]);
     assert_eq!(room(&all_known, local, true), Room::Free);
@@ -634,6 +644,14 @@ fn room_among_the_handshakes() {
     assert_eq!(room(&held, six(1, 999), false), Room::None);
     assert_eq!(room(&held, six(2, 1), false), Room::Free);
     assert_eq!(room(&held, ip(1), false), Room::Free);
+    // The shape: one machine with two prefixes fills both halves, and gives
+    // way to every client of another; not to new ones of the same /64.
+    let mut held: Vec<_> = (0..MAX_HANDSHAKES).map(one).collect();
+    let of = |n: usize| six(1 + (n % 2) as u16, n);
+    held.iter_mut().enumerate().for_each(|(n, h)| h.ip = of(n));
+    assert_eq!(room(&held, ip(1), false), Room::Of(MAX_HANDSHAKES - 1));
+    assert_eq!(room(&held, six(3, 1), false), Room::Of(MAX_HANDSHAKES - 1));
+    assert_eq!(room(&held, six(1, 9999), false), Room::None);
 }
 
 /// One byte and then silence: closed for a newcomer, and told why.
