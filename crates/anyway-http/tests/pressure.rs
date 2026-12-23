@@ -296,6 +296,36 @@ async fn uploads_hold_no_small_body_up() {
     assert!(took / 60 < Duration::from_millis(120), "{:?}", took / 60);
 }
 
+/// The review's: a hundred honest clients that each send 256 KiB at once, at
+/// 100 Mbit/s: three times what there is room for. All are answered.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_crowd_of_uploads_is_taken() {
+    let (at, counters) = serve(Limits::default());
+    let mut all = JoinSet::new();
+    for n in 0..100 {
+        all.spawn(async move {
+            let socket = TcpSocket::new_v4().unwrap();
+            let from = SocketAddr::from(([127, 0, 2, 1 + n], 0));
+            socket.bind(from).unwrap();
+            let mut c = socket.connect(at).await.unwrap();
+            let head = "PUT /5 HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\
+                        Content-Type: application/json\r\nContent-Length: 262144\r\n\r\n";
+            c.write_all(head.as_bytes()).await.unwrap();
+            for _ in 0..32 {
+                c.write_all(&[b'x'; 8192]).await.unwrap();
+                sleep(Duration::from_micros(650)).await;
+            }
+            let mut got = String::new();
+            c.read_to_string(&mut got).await.unwrap();
+            got[9..12].to_string()
+        });
+    }
+    while let Some(one) = all.join_next().await {
+        assert_eq!(one.unwrap(), "200");
+    }
+    assert_eq!(counters.read().refused(), 0);
+}
+
 /// Twelve addresses that take every seat, are told that their request is
 /// bad, and never close: they hold no seat for that.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

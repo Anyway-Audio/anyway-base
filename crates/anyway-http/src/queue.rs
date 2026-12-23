@@ -26,10 +26,9 @@ const BEHIND: Duration = Duration::from_secs(2);
 /// How long who waits leaves those that are not slow, before the host that
 /// has the most gives way.
 const PATIENCE: Duration = Duration::from_millis(500);
-/// How long room is waited for. A place is waited for as long as calls end.
+/// How long room is waited for, from when it is what is missing. A place is
+/// waited for as long as calls end.
 const ROOM_WITHIN: Duration = Duration::from_secs(2);
-/// How often who waits looks again: what was quick may be slow by now.
-const LOOK: Duration = Duration::from_millis(50);
 /// The most addresses whose last turn is remembered.
 const MAX_REMEMBERED: usize = 1024;
 
@@ -80,6 +79,8 @@ struct Holder {
     /// It was told to go: its bytes count until it has.
     leaving: bool,
     leave: Arc<Notify>,
+    /// What became of what it waited for, until it has read it.
+    answer: Option<Result<(), Refused>>,
 }
 
 impl Holder {
@@ -95,8 +96,10 @@ struct Waiter {
     id: u64,
     host: IpAddr,
     want: Want,
-    since: Instant,
-    granted: Arc<Notify>,
+    /// Since when it is room that it waits for, and not a place.
+    short: Option<Instant>,
+    /// It has its answer, or the queue's timer is its to keep.
+    wake: Arc<Notify>,
 }
 
 struct State {
@@ -108,6 +111,9 @@ struct State {
     /// The number of the last turn each address had.
     turns: HashMap<IpAddr, u64>,
     given: u64,
+    /// When time alone may change something, and the waiter that wakes up
+    /// for it: the others sleep until they are told.
+    timer: Option<(u64, Instant)>,
 }
 
 impl State {
@@ -143,36 +149,92 @@ impl State {
         order
     }
 
-    /// Gives what there is to those that wait, in their order. Nobody
-    /// overtakes: where one finds no room, the next of its kind waits too,
-    /// and holders may be told to go for it. Only a read that finds none
-    /// keeps no change waiting.
+    /// Gives what there is to those that wait, in their order, and refuses
+    /// those that have waited for room for too long. Nobody overtakes: where
+    /// one finds no room, those after it wait too, and holders may be told
+    /// to go for it. Only a read that finds none keeps no change waiting.
     fn serve(&mut self, now: Instant) {
-        'again: loop {
-            // The usual case, with many waiting: nothing to look for.
-            if self.waiting.iter().all(|w| w.want.place) && !self.place_free() {
-                return;
-            }
-            let mut stuck = [false; 2];
-            for i in self.in_order() {
-                let want = self.waiting[i].want;
-                if want.place && !self.place_free() {
-                    return;
-                }
-                if stuck[usize::from(want.read)] {
-                    continue;
-                }
-                let lacks = self.lacks(i, |_| true);
-                if lacks == 0 {
-                    self.grant(i, now);
-                    continue 'again;
-                }
-                stuck[usize::from(want.read)] = true;
-                // Those that go will leave so much: is that enough?
-                while self.lacks(i, |h| !h.leaving) > 0 && self.one_goes(i, now) {}
-            }
-            return;
+        loop {
+            while self.serve_one(now) {}
+            // Who is refused may have been in others' way.
+            let late = |w: &Waiter| w.short.is_some_and(|at| now >= at + ROOM_WITHIN);
+            let Some(i) = self.waiting.iter().position(late) else {
+                break;
+            };
+            self.answer(i, Err(Refused::NoRoom));
         }
+        self.set_timer(now);
+    }
+
+    /// Serves the first that can be, if one can.
+    fn serve_one(&mut self, now: Instant) -> bool {
+        let mut read_stuck = false;
+        // The usual case, with many waiting for a place: nothing to look for.
+        let place = self.place_free();
+        let order = match place || self.waiting.iter().any(|w| !w.want.place) {
+            true => self.in_order(),
+            false => Vec::new(),
+        };
+        for i in order {
+            let want = self.waiting[i].want;
+            if want.place && !place {
+                break;
+            }
+            if want.read && read_stuck {
+                continue;
+            }
+            if self.lacks(i, |_| true) == 0 {
+                self.grant(i, now);
+                return true;
+            }
+            self.waiting[i].short.get_or_insert(now);
+            // Those that go will leave so much: is that enough?
+            while self.lacks(i, |h| !h.leaving) > 0 && self.one_goes(i, now) {}
+            if !want.read {
+                break;
+            }
+            read_stuck = true;
+        }
+        for w in &mut self.waiting {
+            // Behind one that lacks room it is room that they wait for.
+            w.short = match place || !w.want.place {
+                true => w.short.or(Some(now)),
+                false => None,
+            };
+        }
+        false
+    }
+
+    /// Sets the timer for when who waits may be served or refused though
+    /// nobody gives anything back.
+    fn set_timer(&mut self, now: Instant) {
+        let short = || self.waiting.iter().filter_map(|w| w.short);
+        let refused = short().map(|at| at + ROOM_WITHIN);
+        let patient = short().map(|at| at + PATIENCE);
+        let going = |h: &&Holder| !h.leaving && h.bytes > 0;
+        let slow = self.holders.iter().filter(going).filter_map(|h| h.paid);
+        let slow = slow.map(|paid| paid + BEHIND);
+        let at = refused.chain(patient).chain(slow).filter(|at| *at > now);
+        // Nobody waits for room: nothing to wake up for.
+        let at = at.min().filter(|_| short().next().is_some());
+        let timer = self.waiting.first().map(|w| w.id).zip(at);
+        if timer != self.timer {
+            self.timer = timer;
+            if timer.is_some()
+                && let Some(w) = self.waiting.first()
+            {
+                w.wake.notify_one();
+            }
+        }
+    }
+
+    /// Ends the wait of one.
+    fn answer(&mut self, waiter: usize, answer: Result<(), Refused>) {
+        let Waiter { id, wake, .. } = self.waiting.remove(waiter);
+        if let Some(me) = self.holder(id) {
+            me.answer = Some(answer);
+        }
+        wake.notify_one();
     }
 
     /// How much there is too little for a waiter, where those holders count.
@@ -190,13 +252,7 @@ impl State {
     }
 
     fn grant(&mut self, waiter: usize, now: Instant) {
-        let Waiter {
-            id,
-            host,
-            want,
-            granted,
-            ..
-        } = self.waiting.remove(waiter);
+        let Waiter { id, host, want, .. } = self.waiting[waiter];
         self.given += 1;
         if self.turns.len() >= MAX_REMEMBERED {
             // The older half: they are as good as new.
@@ -213,7 +269,7 @@ impl State {
             let paid = me.paid.map(|paid| paid.max(now));
             me.paid = paid.filter(|_| !want.place);
         }
-        granted.notify_one();
+        self.answer(waiter, Ok(()));
     }
 
     /// Tells one to go for a waiter: one that is slow; if there is none and
@@ -225,7 +281,7 @@ impl State {
             id,
             host,
             want,
-            since,
+            short,
             ..
         } = self.waiting[waiter];
         let mut hosts: HashMap<IpAddr, usize> = HashMap::new();
@@ -233,7 +289,7 @@ impl State {
             *hosts.entry(h.host).or_default() += h.bytes;
         }
         let of = |host: IpAddr| hosts.get(&host).copied().unwrap_or(0);
-        let patient = now.saturating_duration_since(since) >= PATIENCE;
+        let patient = short.is_some_and(|at| now >= at + PATIENCE);
         // Where only the reads' part is full, only a read helps.
         let full = self.sum(|h| h.id != id && !h.leaving) + want.bytes > self.rules.total;
         let part = if full {
@@ -275,6 +331,7 @@ impl Queue {
             next: 0,
             turns: HashMap::new(),
             given: 0,
+            timer: None,
         })))
     }
 
@@ -314,6 +371,7 @@ impl Queue {
             begun: now,
             leaving: false,
             leave: leave.clone(),
+            answer: None,
         });
         drop(state);
         Hold {
@@ -362,41 +420,43 @@ impl Hold {
         want: Want,
         hangs: impl Fn(Instant) -> Option<Instant>,
     ) -> Result<(), Refused> {
-        let granted = Arc::new(Notify::new());
-        let since = Instant::now();
-        let rules = self.queue.state().rules;
-        if want.bytes > if want.read { rules.reads } else { rules.total } {
-            return Err(Refused::NoRoom);
-        }
+        let wake = Arc::new(Notify::new());
         {
             let mut state = self.queue.state();
-            let Some(host) = state.holder(self.id).map(|h| h.host) else {
+            let rules = state.rules;
+            let host = state.holder(self.id).map(|h| h.host);
+            let (Some(host), true) = (
+                host,
+                want.bytes <= if want.read { rules.reads } else { rules.total },
+            ) else {
                 return Err(Refused::NoRoom);
             };
             state.waiting.push(Waiter {
                 id: self.id,
                 host,
                 want,
-                since,
-                granted: granted.clone(),
+                short: None,
+                wake: wake.clone(),
             });
+            state.serve(Instant::now());
         }
         let _waits = Waits(self);
         loop {
             let now = Instant::now();
-            {
+            let timer = {
                 let mut state = self.queue.state();
-                state.serve(now);
-                if !state.waiting.iter().any(|w| w.id == self.id) {
-                    return Ok(());
+                let mine = |s: &State| s.timer.filter(|t| t.0 == self.id).map(|t| t.1);
+                if mine(&state).is_some_and(|at| at <= now) {
+                    state.serve(now);
                 }
-                let for_room = !want.place || state.place_free();
-                if for_room && now >= since + ROOM_WITHIN {
-                    return Err(Refused::NoRoom);
+                if let Some(answer) = state.holder(self.id).and_then(|h| h.answer.take()) {
+                    return answer;
                 }
-            }
+                mine(&state)
+            };
             let look = hangs(now).ok_or(Refused::Hangs)?;
-            let _ = timeout_at(look.min(now + LOOK), granted.notified()).await;
+            let at = timer.map_or(look, |at| at.min(look));
+            let _ = timeout_at(at, wake.notified()).await;
         }
     }
 
@@ -407,7 +467,9 @@ impl Hold {
             place: false,
             read: false,
         };
-        self.get(want, |now| Some(now + ROOM_WITHIN)).await.is_ok()
+        // It is told when it has waited for long enough.
+        let never = |now| Some(now + 2 * ROOM_WITHIN);
+        self.get(want, never).await.is_ok()
     }
 
     /// So many bytes moved.

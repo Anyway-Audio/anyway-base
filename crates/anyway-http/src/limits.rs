@@ -43,8 +43,8 @@ pub(crate) fn refusals(seats: &SeatLimits) -> usize {
 /// site of hundreds of devices; [`crate::api::Server::memory`] says what a
 /// set of them comes to.
 ///
-/// A request waits for memory twice at most: for its body, as that arrives,
-/// and once for its call of the service, where it needs a place among
+/// A request waits for memory twice at most: for its body, all of it before
+/// it is read, and once for its call of the service, where it needs a place among
 /// [`Limits::handlers`] **and** room for the longest answer it may get
 /// ([`crate::api::Service::longest_answer`]). It gets both together, before
 /// the service is asked, and gives back what the answer did not need. So a
@@ -90,9 +90,9 @@ pub struct Limits {
     /// The longest body of a request, in bytes; a longer one is 413
     /// (default [`crate::head::MAX_BODY_BYTES`]).
     pub body: usize,
-    /// What the bodies of all requests together may take, from their first
-    /// byte until the service has answered (at least one
-    /// [`Limits::body`]).
+    /// What the bodies of all requests together may take: each the length it
+    /// is said to have, from before it is read until the service has answered
+    /// (at least one [`Limits::body`]).
     pub bodies: usize,
     /// The longest answer of the service, its head and body, in bytes. So
     /// much is held for a request that changes nothing (a `GET`, `HEAD` or

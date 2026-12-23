@@ -148,11 +148,13 @@ impl Handlers {
     fn all_slow_at(&self, now: Instant) -> Option<Instant> {
         // Past what the clock can count: never.
         let never = now + Duration::from_secs(3600);
-        let most = self.queue.places();
         let mut book = lock(&self.book);
+        // One that begins now is slow no sooner.
+        let soonest = now.checked_add(book.after).unwrap_or(never);
+        let most = self.queue.places();
         let last = book.now.iter().map(|c| c.since).max();
         let Some(last) = last.filter(|_| book.now.len() >= most) else {
-            return Some(never);
+            return Some(soonest);
         };
         let at = last.checked_add(book.after).unwrap_or(never);
         if at > now {

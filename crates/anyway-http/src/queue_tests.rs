@@ -35,8 +35,13 @@ const CHANGE: Want = Want {
     ..READ
 };
 
+/// Never: it is told when to stop waiting.
+fn ever(now: Instant) -> Option<Instant> {
+    Some(now + Duration::from_secs(3600))
+}
+
 async fn gets(hold: &Hold, want: Want) -> bool {
-    hold.get(want, |now| Some(now + ROOM_WITHIN)).await.is_ok()
+    hold.get(want, ever).await.is_ok()
 }
 
 /// A holder in a task, which goes when it is told to. Every 100 ms so many
@@ -275,10 +280,7 @@ async fn who_has_the_most_gives_way() {
     let from = Instant::now();
     assert!(gets(&queue.hold(ip(3)), CHANGE).await);
     let waited = from.elapsed();
-    assert!(
-        waited >= PATIENCE && waited <= PATIENCE + LOOK,
-        "{waited:?}"
-    );
+    assert!(waited == PATIENCE, "{waited:?}");
     let gone: Vec<_> = much.iter().map(|m| m.is_finished()).collect();
     assert_eq!(gone, [false, false, false, false, false, true]);
     assert!(!fair.iter().any(|f| f.is_finished()));
@@ -436,7 +438,7 @@ async fn nobody_is_forgotten() {
         all.spawn(async move {
             for r in 0..50 {
                 let hold = queue.hold(ip((n % 20) as u8));
-                let get = hold.get(CHANGE, |now| Some(now + ROOM_WITHIN));
+                let get = hold.get(CHANGE, ever);
                 if (n + r) % 3 == 0 {
                     let soon = u64::from((n * 31 + r * 17) % 3000);
                     let _ = tokio::time::timeout(Duration::from_micros(soon), get).await;
@@ -457,4 +459,154 @@ async fn nobody_is_forgotten() {
         assert!(gets(&hold, CHANGE).await);
     }
     assert!(queue.state().turns.len() <= MAX_REMEMBERED);
+}
+
+/// The review's: a hundred honest clients, a body of 256 KiB each, at once
+/// and at 100 Mbit/s: all are taken, as each has all its room or none.
+#[tokio::test(start_paused = true)]
+async fn bodies_that_come_at_once_do_not_block_each_other() {
+    let queue = Queue::new(Limits::default().uploads());
+    let mut all = tokio::task::JoinSet::new();
+    let from = Instant::now();
+    for n in 0..100 {
+        let queue = queue.clone();
+        all.spawn(async move {
+            let hold = queue.hold(ip(n));
+            assert!(hold.grow(262_144).await);
+            pause(21).await;
+            hold.settle();
+            pause(5).await;
+        });
+    }
+    while let Some(one) = all.join_next().await {
+        one.unwrap();
+    }
+    // Thirty at a time.
+    assert!(from.elapsed() <= Duration::from_millis(4 * 27));
+}
+
+/// The review's: the time to wait for a place is not counted as time to
+/// wait for room, and those behind one that is refused are served.
+#[tokio::test(start_paused = true)]
+async fn room_is_waited_for_from_when_it_lacks() {
+    let queue = Queue::new(Rules {
+        total: 1000,
+        reads: 750,
+        places: 1,
+        credit: CREDIT,
+    });
+    let call = |bytes| Want {
+        bytes,
+        place: true,
+        read: true,
+    };
+    let sending = queue.hold(ip(1));
+    sending.get(call(200), ever).await.unwrap();
+    sending.made(200);
+    let runs = queue.hold(ip(2));
+    runs.get(call(100), ever).await.unwrap();
+    let mut all = Vec::new();
+    for (n, bytes) in [(3, 700), (4, 10), (5, 10), (6, 10)] {
+        let queue = queue.clone();
+        all.push(tokio::spawn(async move {
+            let hold = queue.hold(ip(n));
+            let got = hold.get(call(bytes), ever).await;
+            (got, Instant::now())
+        }));
+        pause(1).await;
+    }
+    for _ in 0..30 {
+        pause(100).await;
+        sending.moved(8192);
+    }
+    let freed = Instant::now();
+    drop(runs);
+    let keeps = async {
+        for _ in 0..30 {
+            pause(100).await;
+            sending.moved(8192);
+        }
+    };
+    let ends = async {
+        let mut ends = Vec::new();
+        for one in all {
+            ends.push(one.await.unwrap());
+        }
+        ends
+    };
+    let (ends, ()) = tokio::join!(ends, keeps);
+    assert_eq!(ends[0], (Err(Refused::NoRoom), freed + ROOM_WITHIN));
+    for end in &ends[1..] {
+        assert_eq!(*end, (Ok(()), freed + ROOM_WITHIN));
+    }
+}
+
+/// The review's: many small reads that never stop, and a large change that
+/// finds no room: no read passes it.
+#[tokio::test(start_paused = true)]
+async fn no_read_passes_a_change() {
+    let queue = Queue::new(Rules {
+        total: 1_100_000,
+        reads: 825_000,
+        places: 1000,
+        credit: CREDIT,
+    });
+    let other = queue.hold(ip(1));
+    let bytes = 200_000;
+    assert!(gets(&other, Want { bytes, ..CHANGE }).await);
+    other.settle();
+    for n in 0..100 {
+        let queue = queue.clone();
+        tokio::spawn(async move {
+            loop {
+                let hold = queue.hold(ip(10 + n));
+                let bytes = 12_000;
+                if gets(&hold, Want { bytes, ..READ }).await {
+                    hold.settle();
+                    pause(100 + u64::from(n)).await;
+                }
+            }
+        });
+    }
+    pause(500).await;
+    for _ in 0..20 {
+        let from = Instant::now();
+        assert!(gets(&queue.hold(ip(5)), Want { bytes, ..CHANGE }).await);
+        assert!(from.elapsed() < Duration::from_millis(250));
+        pause(10).await;
+    }
+}
+
+/// The review's: who waits sleeps. One of them wakes up for all, and only
+/// when time changes something.
+#[tokio::test(start_paused = true)]
+async fn waiting_costs_nothing() {
+    let queue = queue(1000);
+    let full: Vec<_> = (0..10).map(|n| queue.hold(ip(n))).collect();
+    for one in &full {
+        assert!(gets(one, CHANGE).await);
+        one.settle();
+    }
+    let woken = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let mut all = Vec::new();
+    for n in 0..200 {
+        let (queue, woken) = (queue.clone(), woken.clone());
+        all.push(tokio::spawn(async move {
+            let hold = queue.hold(ip(50 + n));
+            let mut get = std::pin::pin!(gets(&hold, CHANGE));
+            std::future::poll_fn(|cx| {
+                woken.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                get.as_mut().poll(cx)
+            })
+            .await
+        }));
+    }
+    let from = Instant::now();
+    for one in all {
+        assert!(!one.await.unwrap());
+    }
+    assert_eq!(from.elapsed(), ROOM_WITHIN);
+    // Once to ask and once to be told, and a few for the timer.
+    let woken = woken.load(std::sync::atomic::Ordering::Relaxed);
+    assert!(woken <= 2 * 200 + 10, "{woken}");
 }

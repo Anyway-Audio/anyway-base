@@ -127,8 +127,8 @@ pub async fn read_unchecked<S: AsyncRead + AsyncWrite + Unpin>(
 /// there (from then on the deadlines of a request count, not that of an
 /// idle connection), when its head is whole, and at each part of its body.
 ///
-/// A body is at most `longest` bytes. What its buffer takes is held of
-/// `memory`, and the request refused when there is no more.
+/// A body is at most `longest` bytes, held of `memory` before it is read, and
+/// the request refused when there is no room for them.
 pub(crate) async fn read_within<S: AsyncRead + AsyncWrite + Unpin>(
     stream: &mut S,
     carry: &mut Vec<u8>,
@@ -177,6 +177,15 @@ pub(crate) async fn read_within<S: AsyncRead + AsyncWrite + Unpin>(
     let (mut request, length) = parse_head_within(&carry[..end], longest).map_err(refused)?;
     // What stays is what was read past the head, in a buffer of its size.
     *carry = carry.split_off(end);
+    // All its room at once, before any of it is read, and before its client
+    // is told to go on: bodies that hold a part each and wait for the rest
+    // would keep each other from it.
+    if let Some(memory) = memory
+        && length > 0
+        && !memory.grow(length).await
+    {
+        return Err(Stop::Refused(503, NO_MEMORY));
+    }
     if request.expect_continue
         && carry.len() < length
         && !write_all(stream, b"HTTP/1.1 100 Continue\r\n\r\n").await
@@ -184,13 +193,13 @@ pub(crate) async fn read_within<S: AsyncRead + AsyncWrite + Unpin>(
         return Err(Stop::Closed);
     }
     came();
-    // The body has a buffer of its own, which grows as it arrives and not
-    // by the length that was announced: to what is held, exactly.
     let mut body = Vec::new();
+    if memory.is_some() {
+        body.reserve_exact(length);
+    }
     let read = async {
         let here = length.min(carry.len());
         if here > 0 {
-            make_room(&mut body, here, length, memory).await?;
             body.extend(carry.drain(..here));
             carry.shrink_to_fit();
         }
@@ -201,7 +210,6 @@ pub(crate) async fn read_within<S: AsyncRead + AsyncWrite + Unpin>(
             match stream.read(&mut buf[..want]).await {
                 Ok(0) | Err(_) => return Err(Stop::Closed),
                 Ok(n) => {
-                    make_room(&mut body, n, length, memory).await?;
                     body.extend_from_slice(&buf[..n]);
                     came();
                     if let Some(memory) = memory {
@@ -221,27 +229,6 @@ pub(crate) async fn read_within<S: AsyncRead + AsyncWrite + Unpin>(
     Ok(request)
 }
 
-/// Room for `more` bytes of a body of `length`, held of `memory` first.
-async fn make_room(
-    body: &mut Vec<u8>,
-    more: usize,
-    length: usize,
-    memory: Option<&Hold>,
-) -> Result<(), Stop> {
-    let needed = body.len() + more;
-    if needed <= body.capacity() {
-        return Ok(());
-    }
-    let room = length.min(needed.max(2 * body.capacity()).max(FIRST_BODY_BYTES));
-    if let Some(memory) = memory
-        && !memory.grow(room).await
-    {
-        return Err(Stop::Refused(503, NO_MEMORY));
-    }
-    body.reserve_exact(room - body.len());
-    Ok(())
-}
-
 /// Why no request was read, and what to tell the client.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Stop {
@@ -255,8 +242,6 @@ fn refused(status: u16) -> Stop {
     Stop::Refused(status, reason(status))
 }
 
-/// The first buffer of a body.
-const FIRST_BODY_BYTES: usize = 8 * 1024;
 /// Why a body is refused that there is no memory for.
 pub(crate) const NO_MEMORY: &str = "there is no memory for another request's body now";
 
