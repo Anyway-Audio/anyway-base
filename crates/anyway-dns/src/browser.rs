@@ -58,10 +58,10 @@
 //! or replace a record within a second (a goodbye, §10.1, or a cache
 //! flush, §10.2), and complete sets of forged records are found like
 //! real ones and fill the table until their TTL ends. An instance that
-//! resolves is never displaced by a new one, nor is one still being
-//! asked for its records for the first time; one that has not resolved
-//! for [`QUIET_MS`] is, when there is no room otherwise (see
-//! [`BrowseLimits::max_instances`]).
+//! resolves is never displaced by a new one. One that has not resolved
+//! for 10 s is, when there is no room otherwise; if it did
+//! resolve once, only by one that says how it is reached (see
+//! [`BrowseLimits::max_instances`], also for what is left).
 //!
 //! # Not done
 //!
@@ -120,6 +120,11 @@ const PLACE_BUDGET: u64 = PHASES as u64 * PHASE_MAX;
 /// time, up to an hour, behind every instance that has not had a place.
 const RETRY_FIRST: u64 = 20_000;
 const RETRY_MAX: u64 = 3_600_000;
+/// After an instance was refused for want of room, or gave its place, the
+/// browse questions are asked again while there is room: at once, 10 s
+/// later, then after 20 s, 40 s and so on up to 5 minutes.
+const AGAIN_FIRST: u64 = 10_000;
+const AGAIN_MAX: u64 = 300_000;
 /// Refresh queries due within this many ms join a packet being sent on
 /// the same interface, never before 80 (85, 90, 95) % of the TTL.
 const BATCH_WINDOW: u64 = 100;
@@ -224,15 +229,20 @@ pub enum BrowseEvent {
 /// live 120 s, its PTR and TXT 75 minutes (RFC 6762 §10): so it is lost
 /// after two minutes, having been asked for four times, and without this
 /// it would hold its place for more than an hour after.
-pub const QUIET_MS: u64 = 10_000;
+const QUIET_MS: u64 = 10_000;
 
 // What a thing held takes at most, in bytes, beside its names and its
 // TXT: the parts of the reckoning at `BrowseLimits`, which the test
 // `browser_bytes` holds against an allocator that counts.
-const INSTANCE_BYTES: usize = 900;
+const INSTANCE_BYTES: usize = 320;
+/// A place in the table of instances, taken or empty, with its share of the
+/// queues beside it.
+const SLOT_BYTES: usize = size_of::<Option<Instance>>() * 5 / 4 + 200;
 const SRV_BYTES: usize = 230;
 const TXT_BYTES: usize = 100;
 const ADDRESS_BYTES: usize = 72;
+/// What a device usually takes: whether there is room for one.
+const USUAL_BYTES: usize = 1_500;
 
 fn instance_bytes(name: &Name) -> usize {
     INSTANCE_BYTES + 2 * name.wire_len()
@@ -256,20 +266,18 @@ fn txt_bytes(txt: &Txt) -> usize {
 /// case):
 ///
 /// * tables: 4096, plus 1000 per service type (`max_services`), 64 per
-///   interface (`max_interfaces`), and per instance (`max_instances`)
-///   1100 plus, per SRV and TXT pair (`max_records_per_set`), 840 +
+///   interface (`max_interfaces`), and per instance (`max_instances`, and
+///   a quarter of `max_resolving` beside them) 1100 plus, per SRV and TXT pair (`max_records_per_set`), 840 +
 ///   `max_txt_len` + 72 per address (`max_addresses_per_host`). An SRV
 ///   record's host, and its name, are held once however many addresses
-///   it has and however many instances name it. The tables double as
-///   they grow, so where `max_instances` is no power of two, up to 260
-///   more per instance.
+///   it has and however many instances name it.
 /// * queues: 300 per `Lost` event (`max_events`; events for instances
 ///   still held are a few bytes each, one per instance, and carry no
 ///   copy of their records: see [`BrowseEvent`]), and `max_message_len`
 ///   + 64 per packet (`max_transmits`).
 ///
-/// At the defaults: tables 3 099 904 (measured 2 994 645), queues
-/// 356 352, so 3.46 MB in all. Each call to [`Browser::handle`] also
+/// At the defaults: tables 3 195 616 (measured 3 091 669, without the
+/// eight beside), queues 356 352, so 3.55 MB in all. Each call to [`Browser::handle`] also
 /// sets aside, for the time of the call, what reading the message takes
 /// (see [`Message::parse`]: at most 604 160 bytes plus 16 per byte, 748
 /// KB for a 9000-byte packet). [`BrowseLimits::small`] is sized for a
@@ -292,20 +300,48 @@ pub struct BrowseLimits {
     /// Service types browsed. Default 32. Types past it given to
     /// [`Browser::new`] are left out (repeats are left out first).
     pub max_services: usize,
-    /// Instances held, over all interfaces and types. Default 256. A PTR
-    /// for a new instance past it takes the place of the instance first
-    /// seen longest ago among those holding nothing but their PTR: no
-    /// SRV, no TXT, never reported found. If there is none, the place of
-    /// the one that has not resolved for longest, and for [`QUIET_MS`] at
-    /// least: a device that is gone without a goodbye. An instance that
-    /// resolves, or is being asked for its records for the first time, is
-    /// never displaced. If none gives way, the new PTR is dropped.
+    /// Instances held, over all interfaces and types. Default 256. Past
+    /// it, a PTR for a new instance takes the place of, in this order:
+    ///
+    /// * the one that has not resolved for longest, and for 10 s at
+    ///   least, of those that never did;
+    /// * likewise of those that did once (a device that is gone without a
+    ///   goodbye, or cut off), but only if the packet with the PTR also
+    ///   holds the new one's SRV record and its host's address. A name
+    ///   alone is asked for these beside the table, of which there are at
+    ///   most a quarter of `max_resolving` more, and takes the place once
+    ///   it resolves;
+    /// * the one first seen longest ago among those holding nothing but
+    ///   their PTR: no SRV, no TXT, never reported found.
+    ///
+    /// An instance that resolves is never displaced. If none gives way,
+    /// the new PTR is dropped.
+    ///
+    /// For up to 75 minutes after one was dropped or gave its place, the
+    /// browse questions are asked again as soon as there is a place, 10 s
+    /// after that, then at intervals doubling to 5 minutes: a device that
+    /// was not taken says nothing until it is asked.
+    ///
+    /// So devices cut off for some minutes keep their places, whatever
+    /// names come up meanwhile. **What this does not stop:** a host that
+    /// forges whole devices, addresses and all, takes the places of those
+    /// that are silent, and holds them while its records live.
     pub max_instances: usize,
     /// Bytes held in the tables for instances and their records, by the
     /// reckoning above with the names and texts as long as they are.
     /// Default `usize::MAX`: only the counts bound it. Past it, a new
-    /// instance is taken as past `max_instances`, and a new record
-    /// likewise makes others give way or is dropped.
+    /// instance is taken as past `max_instances` (one asked beside the
+    /// table needs room too), and a new record likewise makes others give
+    /// way or is dropped. A record with the cache-flush bit replaces the
+    /// older ones at once then, not after their last second, and only what
+    /// it is longer needs room: a device that moves is followed.
+    ///
+    /// What is really held stays below it by the allocator's count (the
+    /// test `browser_bytes`), the tables' unused room included. Not in it:
+    /// the queues above, about 4 KB and what the types take, and what is
+    /// set aside while a call lasts: reading a packet as above, and, when
+    /// questions are sent, the packets with all known answers (measured
+    /// 132 KB for 4 389 instances with short names).
     pub max_bytes: usize,
     /// SRV records kept for one instance, and TXT records likewise.
     /// Default 4 (one is usual). Past it, a new record is dropped, unless
@@ -385,13 +421,19 @@ impl Default for BrowseLimits {
 }
 
 impl BrowseLimits {
+    /// Places beside the table for instances that never resolved: see
+    /// [`BrowseLimits::max_instances`].
+    fn spare(&self) -> usize {
+        (self.max_resolving / 4).max(1)
+    }
+
     /// Limits for a microcontroller: one interface, two service types,
     /// 16 instances with one SRV and one TXT of up to 400 bytes each
     /// (RFC 6763 §6.2's size for a 512-byte message), two addresses per
     /// host, four resolving at once, two packets of 1472 bytes and 16
     /// `Lost` events queued. By the formula of [`BrowseLimits`]: tables
-    /// 45 904 bytes (measured 41 403 with 255-byte names), queues 7 872,
-    /// so 53.8 KB, plus what reading one packet takes (for a packet of
+    /// 48 388 bytes (measured 43 563 with 255-byte names), queues 7 872,
+    /// so 56.3 KB, plus what reading one packet takes (for a packet of
     /// 1500 bytes, at most 628 KB by [`Message::parse`]'s bound; the
     /// driver may refuse longer packets before reading them).
     pub fn small() -> Self {
@@ -421,7 +463,8 @@ pub struct Dropped {
     /// Service types left out: past `max_services`, or repeated.
     pub services: u64,
     /// Instances displaced that held nothing but their PTR, or not taken:
-    /// past `max_instances` or `max_bytes`.
+    /// past `max_instances` or `max_bytes`. One that is asked for again and
+    /// refused again counts each time.
     pub instances: u64,
     /// Records not kept: past `max_records_per_set`,
     /// `max_addresses_per_host` or `max_txt_len`.
@@ -433,7 +476,7 @@ pub struct Dropped {
     /// no place and got none. While this rises, instances on the network
     /// are missing from what is found.
     pub refused: u64,
-    /// Instances that had not resolved for [`QUIET_MS`] and gave their
+    /// Instances that had not resolved for 10 s and gave their
     /// place to others. Not in `instances`.
     pub gave_way: u64,
     /// Packets not queued: one interface's queries past `max_transmits`.
@@ -658,6 +701,47 @@ fn upsert<T: PartialEq>(
     done
 }
 
+/// Whether an entry of [`Browser::arrived`] is of an instance that holds
+/// only its PTR.
+fn still_bare(slots: &[Option<Instance>], slot: usize, generation: u64) -> bool {
+    let held = slots.get(slot).and_then(Option::as_ref);
+    held.is_some_and(|i| i.generation == generation && i.holds_nothing())
+}
+
+/// Whether an entry of [`Browser::silent`] still says what is so.
+fn still_silent(slots: &[Option<Instance>], entry: &(usize, u64, u64)) -> bool {
+    let &(slot, generation, since) = entry;
+    let held = slots.get(slot).and_then(Option::as_ref);
+    held.is_some_and(|i| i.generation == generation && i.quiet == Some(since) && i.now.is_none())
+}
+
+/// The instances that `records` give an SRV record and its host's address.
+fn whole_of(records: &[&Record]) -> BTreeSet<NameKey> {
+    let live = || records.iter().filter(|r| r.ttl > 0);
+    let hosts: BTreeSet<NameKey> = live()
+        .filter(|r| matches!(r.data, RecordData::A(_)))
+        .map(|r| NameKey(r.name.clone()))
+        .collect();
+    live()
+        .filter(|r| match &r.data {
+            RecordData::Srv { target, .. } => hosts.contains(&NameKey(target.clone())),
+            _ => false,
+        })
+        .map(|r| NameKey(r.name.clone()))
+        .collect()
+}
+
+/// Takes those of `set` out whose place a cache flush by `data` gives to it
+/// (RFC 6762 §10.2) at once, without their last second.
+fn flushed<T: PartialEq>(set: &mut Vec<Rec<T>>, data: &T, now: u64) -> Vec<T> {
+    let (old, kept) = core::mem::take(set)
+        .into_iter()
+        .partition(|r| r.data != *data && now.saturating_sub(r.received) > GRACE);
+    *set = kept;
+    let old: Vec<Rec<T>> = old;
+    old.into_iter().map(|r| r.data).collect()
+}
+
 /// What `record`, an SRV or TXT record, adds to `instance` in bytes;
 /// `None` when it is held already, or withdrawn.
 fn new_bytes(instance: &Instance, record: &Record) -> Option<usize> {
@@ -721,8 +805,7 @@ struct Instance {
     name: Name,
     /// Tells this instance from one held in the same slot before.
     generation: u64,
-    /// When its PTR was first taken.
-    since: u64,
+
     ptr: Rec<()>,
     srv: Vec<Rec<Srv>>,
     txt: Vec<Rec<Txt>>,
@@ -743,6 +826,8 @@ struct Instance {
     /// Since when it does not resolve: from when it stopped, or, if it
     /// never did, from when it was first asked for in vain.
     quiet: Option<u64>,
+    /// It resolved once.
+    once: bool,
 }
 
 impl Instance {
@@ -751,14 +836,6 @@ impl Instance {
         let srv = self.srv.iter().map(|r| srv_bytes(&r.data));
         let txt = self.txt.iter().map(|r| txt_bytes(&r.data));
         instance_bytes(&self.name) + srv.sum::<usize>() + txt.sum::<usize>()
-    }
-
-    /// Whether a new instance may take its place at `now`.
-    fn gives_way(&self, now: u64) -> bool {
-        self.now.is_none()
-            && self
-                .quiet
-                .is_some_and(|q| now.saturating_sub(q) >= QUIET_MS)
     }
 
     fn holds_nothing(&self) -> bool {
@@ -793,6 +870,15 @@ struct Interface {
     /// The browse questions of every type, asked together.
     next_at: u64,
     interval: u64,
+    /// Until when an instance may be missing here that was refused for want
+    /// of room, or gave its place: its PTR's longest life.
+    missing_until: u64,
+    /// The browse questions once more, beside their schedule, since there
+    /// is room for what is missing.
+    again_at: Option<u64>,
+    /// When that was last done, and how long after it is done next.
+    again_last: Option<u64>,
+    again_wait: u64,
 }
 
 #[derive(Debug)]
@@ -903,7 +989,8 @@ pub struct Browser {
     limits: BrowseLimits,
     interfaces: BTreeMap<IfIndex, Interface>,
     slots: Vec<Option<Instance>>,
-    free: Vec<usize>,
+    /// The empty ones among `slots`, never its last ([`Browser::trim`]).
+    free: BTreeSet<usize>,
     generation: u64,
     by_name: BTreeMap<(IfIndex, NameKey), Vec<usize>>,
     hosts: BTreeMap<(IfIndex, NameKey), Host>,
@@ -925,20 +1012,23 @@ pub struct Browser {
     delay: u64,
     dirty: Vec<usize>,
     dropped: Dropped,
-    /// What is held in bytes, by the reckoning at [`BrowseLimits`]: never
-    /// less than it is. Something was dropped since it was last counted
-    /// when `recount` is set: it may be less by now.
+    /// What is held in bytes, by the reckoning at [`BrowseLimits`]: kept as
+    /// each thing comes and goes.
     bytes: usize,
-    recount: bool,
     /// The instances as they were first taken, by slot and generation, the
     /// oldest in front: where to look for one that holds only its PTR
     /// without a walk over the table. One found to hold more, or gone, is
     /// taken off.
     arrived: VecDeque<(usize, u64)>,
-    /// When it was last found that no instance gives its place: not looked
-    /// for again in the same millisecond, so that a flood of names into a
-    /// full table is not a walk over the table for each of them.
-    none_gives_at: Option<u64>,
+    /// Likewise those that do not resolve, with since when
+    /// ([`Instance::quiet`]), the longest in front: first those that never
+    /// did, then those that did once.
+    silent: [VecDeque<(usize, u64, u64)>; 2],
+    /// The instances that the packet at hand gives an SRV record and its
+    /// host's address, once looked for.
+    whole: Option<BTreeSet<NameKey>>,
+    /// There was room for a new instance when last looked.
+    had_room: bool,
 }
 
 /// What a browser holds now ([`Browser::held`]).
@@ -973,7 +1063,7 @@ impl Browser {
             limits,
             interfaces: BTreeMap::new(),
             slots: Vec::new(),
-            free: Vec::new(),
+            free: BTreeSet::new(),
             generation: 0,
             by_name: BTreeMap::new(),
             hosts: BTreeMap::new(),
@@ -995,9 +1085,10 @@ impl Browser {
             dirty: Vec::new(),
             dropped,
             bytes: 0,
-            recount: false,
             arrived: VecDeque::new(),
-            none_gives_at: None,
+            silent: [VecDeque::new(), VecDeque::new()],
+            whole: None,
+            had_room: true,
         }
     }
 
@@ -1031,6 +1122,10 @@ impl Browser {
             Interface {
                 next_at,
                 interval: FIRST_INTERVAL,
+                missing_until: 0,
+                again_at: None,
+                again_last: None,
+                again_wait: AGAIN_FIRST,
             },
         );
         self.wake = self.wake.min(next_at);
@@ -1103,16 +1198,17 @@ impl Browser {
             self.expire(now);
         }
         self.delay = self.rng.first_delay();
+        self.whole = None;
         // PTRs first, so that the SRV and TXT records after them are for
         // a known instance; SRVs before As, likewise.
         for record in &records {
             if let RecordData::Ptr(target) = &record.data {
-                self.take_ptr(interface, record, target, now);
+                self.take_ptr(interface, record, target, &records, now);
             }
         }
         for record in &records {
             if matches!(record.data, RecordData::Srv { .. } | RecordData::Txt(_)) {
-                self.take_instance_record(interface, record, now);
+                self.take_instance_record(interface, record, &records, now);
             }
         }
         for record in &records {
@@ -1120,7 +1216,9 @@ impl Browser {
                 self.take_address(interface, record, address, now);
             }
         }
+        self.whole = None;
         self.settle(now);
+        self.ask_again(now);
     }
 
     /// Runs the timers up to `now`: records whose time is up are
@@ -1140,6 +1238,7 @@ impl Browser {
         let waits = self.send_due(now);
         self.grant(now);
         self.recompute_wake(now, waits);
+        self.ask_again(now);
     }
 
     /// The next packet to send, after running the timers up to `now`
@@ -1238,29 +1337,132 @@ impl Browser {
     pub fn held(&self) -> Held {
         Held {
             instances: self.slots.len() - self.free.len(),
-            bytes: self.count_bytes(),
+            bytes: self.bytes_held(),
         }
     }
 
-    fn count_bytes(&self) -> usize {
-        let instances = self.live().map(|(_, i)| i.bytes());
-        let addresses = self.hosts.values().map(|h| h.addresses.len());
-        instances.sum::<usize>() + addresses.sum::<usize>() * ADDRESS_BYTES
+    /// What is held in all, by the reckoning at [`BrowseLimits`].
+    fn bytes_held(&self) -> usize {
+        self.bytes + self.slots.len() * SLOT_BYTES
     }
 
-    /// Makes room for `bytes` more, of a new instance or of the one in
-    /// `slot`. False if there is none.
-    fn room_for(&mut self, bytes: usize, slot: Option<usize>, now: u64) -> bool {
-        loop {
-            if self.bytes.saturating_add(bytes) <= self.limits.max_bytes {
-                return true;
-            }
-            if self.recount {
-                self.bytes = self.count_bytes();
-                self.recount = false;
-            } else if !self.displace_one(slot, now) {
+    /// Whether `bytes` more fit, of a record, or (`new`) of an instance: it
+    /// takes an empty slot, or else one more.
+    fn fits(&self, bytes: usize, new: bool) -> bool {
+        let slot = if new && self.free.is_empty() {
+            SLOT_BYTES
+        } else {
+            0
+        };
+        let more = bytes.saturating_add(slot);
+        self.bytes_held().saturating_add(more) <= self.limits.max_bytes
+    }
+
+    /// Makes room for `bytes` more, of a new instance (`slot` is `None`) or
+    /// of the one in `slot`. False if there is none. For `whole`, see
+    /// [`Browser::displace_one`].
+    fn room_for(&mut self, bytes: usize, slot: Option<usize>, whole: bool, now: u64) -> bool {
+        while !self.fits(bytes, slot.is_none()) {
+            if !self.displace_one(slot, whole, now) {
                 return false;
             }
+        }
+        true
+    }
+
+    /// Since when the instance in `slot` does not resolve: `now`.
+    fn hush(&mut self, slot: usize, now: u64) {
+        let Some(instance) = self.instance(slot) else {
+            return;
+        };
+        instance.quiet = Some(now);
+        let entry = (slot, instance.generation, now);
+        let once = usize::from(instance.once);
+        let slots = &self.slots;
+        let Some(silent) = self.silent.get_mut(once) else {
+            return;
+        };
+        if silent.len() > 2 * slots.len() + 16 {
+            silent.retain(|entry| still_silent(slots, entry));
+        }
+        silent.push_back(entry);
+    }
+
+    /// The instance silent for longest but the one in `but`, of those that
+    /// never resolved, or (`once`) of those that did; and since when.
+    fn longest_silent(&mut self, once: bool, but: Option<usize>) -> Option<(usize, u64)> {
+        let slots = &self.slots;
+        let silent = self.silent.get_mut(usize::from(once))?;
+        while silent.front().is_some_and(|e| !still_silent(slots, e)) {
+            silent.pop_front();
+        }
+        silent
+            .iter()
+            .find(|entry| Some(entry.0) != but && still_silent(slots, entry))
+            .map(|&(slot, _, since)| (slot, since))
+    }
+
+    /// The one of [`Browser::longest_silent`], if for [`QUIET_MS`].
+    fn long_silent(&mut self, once: bool, but: Option<usize>, now: u64) -> Option<usize> {
+        let silent = self.longest_silent(once, but);
+        silent
+            .filter(|(_, since)| now.saturating_sub(*since) >= QUIET_MS)
+            .map(|(slot, _)| slot)
+    }
+
+    /// An instance on `interface` may be missing from now on: it was
+    /// refused, or gave its place. It says nothing more until it is asked.
+    fn missing(&mut self, interface: IfIndex, now: u64) {
+        if let Some(state) = self.interfaces.get_mut(&interface) {
+            state.missing_until = now.saturating_add(ttl_ms(MAX_TTL));
+        }
+    }
+
+    /// While instances may be missing and there is a place for one, the
+    /// browse questions are asked again. What is held is given as known, so
+    /// only the others answer.
+    fn ask_again(&mut self, now: u64) {
+        if self.interfaces.values().all(|i| i.missing_until <= now) {
+            return;
+        }
+        let free = self.slots.len() - self.free.len() < self.limits.max_instances
+            && self.fits(USUAL_BYTES, true);
+        if !free {
+            let silent = [false, true].map(|once| self.longest_silent(once, None));
+            let Some(since) = silent.iter().flatten().map(|(_, since)| *since).min() else {
+                self.had_room = false;
+                return;
+            };
+            let room_at = since.saturating_add(QUIET_MS);
+            if room_at > now {
+                self.had_room = false;
+                self.wake = self.wake.min(room_at);
+                return;
+            }
+        }
+        let fresh = !core::mem::replace(&mut self.had_room, true);
+        let delay = self.rng.first_delay();
+        for state in self.interfaces.values_mut() {
+            if state.missing_until <= now {
+                continue;
+            }
+            if fresh {
+                state.again_wait = AGAIN_FIRST;
+            }
+            let at = state
+                .again_last
+                .map_or(now, |last| last.saturating_add(state.again_wait));
+            if at > now {
+                self.wake = self.wake.min(at);
+                continue;
+            }
+            state.again_at = Some(now.saturating_add(delay));
+            // The first comes at once, the second 10 s after it.
+            if state.again_last.is_some() {
+                state.again_wait = state.again_wait.saturating_mul(2).min(AGAIN_MAX);
+            }
+            state.again_last = Some(now);
+            self.wake = self.wake.min(now.saturating_add(delay));
         }
     }
 
@@ -1358,11 +1560,12 @@ impl Browser {
         let Some(instance) = self.instance(slot) else {
             return;
         };
-        if instance.now.is_none() {
-            instance.quiet.get_or_insert(now);
-        }
+        let hushed = instance.now.is_none() && instance.quiet.is_none();
         let retry_at = now.saturating_add(instance.retry);
         instance.retry = instance.retry.saturating_mul(2).min(RETRY_MAX);
+        if hushed {
+            self.hush(slot, now);
+        }
         self.set_resolve(slot, Resolve::Parked { retry_at });
     }
 
@@ -1384,7 +1587,21 @@ impl Browser {
         }
     }
 
-    fn take_ptr(&mut self, interface: IfIndex, record: &Record, target: &Name, now: u64) {
+    /// Whether the instance `name` is given an SRV record and an address by
+    /// `records`, the packet at hand.
+    fn is_whole(&mut self, name: &Name, records: &[&Record]) -> bool {
+        let whole = self.whole.get_or_insert_with(|| whole_of(records));
+        whole.contains(&NameKey(name.clone()))
+    }
+
+    fn take_ptr(
+        &mut self,
+        interface: IfIndex,
+        record: &Record,
+        target: &Name,
+        records: &[&Record],
+        now: u64,
+    ) {
         let Some(ty) = self.types.iter().position(|t| {
             t.browse_name() == &record.name && target.is_instance_of(t.instance_parent())
         }) else {
@@ -1423,11 +1640,26 @@ impl Browser {
         }
         let held = self.slots.len() - self.free.len();
         let bytes = instance_bytes(target);
-        if (held >= self.limits.max_instances && !self.displace_one(None, now))
-            || !self.room_for(bytes, None, now)
+        let full = held >= self.limits.max_instances;
+        let whole = (full || !self.fits(bytes, true)) && self.is_whole(target, records);
+        // A bare name does not take the place of a silent device that was
+        // reached once. It is asked beside the table, if there is a spare
+        // place, and takes that place once it resolves ([`Browser::settle`]).
+        let beside = full
+            && !whole
+            && held
+                < self
+                    .limits
+                    .max_instances
+                    .saturating_add(self.limits.spare())
+            && self.long_silent(false, None, now).is_none()
+            && self.long_silent(true, None, now).is_some();
+        if (full && !beside && !self.displace_one(None, whole, now))
+            || !self.room_for(bytes, None, whole, now)
         {
             self.dropped.instances += 1;
             self.dropped.refused += 1;
+            self.missing(interface, now);
             return;
         }
         self.bytes = self.bytes.saturating_add(bytes);
@@ -1439,7 +1671,6 @@ impl Browser {
             ty,
             name: target.clone(),
             generation: self.generation,
-            since: now,
             ptr,
             srv: Vec::new(),
             txt: Vec::new(),
@@ -1451,8 +1682,9 @@ impl Browser {
             queued: false,
             dirty: false,
             quiet: None,
+            once: false,
         };
-        let slot = match self.free.pop() {
+        let slot = match self.free.pop_first() {
             Some(slot) => {
                 if let Some(place) = self.slots.get_mut(slot) {
                     *place = Some(instance);
@@ -1460,16 +1692,18 @@ impl Browser {
                 slot
             }
             None => {
+                if self.slots.len() == self.slots.capacity() {
+                    // By an eighth, not twofold: `max_bytes` counts it.
+                    self.slots.reserve_exact(self.slots.len() / 8 + 4);
+                }
                 self.slots.push(Some(instance));
                 self.slots.len() - 1
             }
         };
-        if self.arrived.len() >= self.limits.max_instances {
+        if self.arrived.len() > 2 * self.slots.len() + 16 {
             let slots = &self.slots;
-            self.arrived.retain(|&(slot, generation)| {
-                let held = slots.get(slot).and_then(Option::as_ref);
-                held.is_some_and(|i| i.generation == generation && i.holds_nothing())
-            });
+            self.arrived
+                .retain(|&(slot, generation)| still_bare(slots, slot, generation));
         }
         self.arrived.push_back((slot, self.generation));
         let slots = self.by_name.entry(k).or_default();
@@ -1485,48 +1719,46 @@ impl Browser {
         self.mark(slot);
     }
 
-    /// Makes room for a new instance, which holds only its PTR, or for a
-    /// record of the one in `but`: drops the one first seen longest ago
-    /// among those that hold only theirs; else the one that has not
-    /// resolved for longest, and for [`QUIET_MS`]. False if none does.
-    fn displace_one(&mut self, but: Option<usize>, now: u64) -> bool {
-        if self.none_gives_at == Some(now) {
-            return false;
-        }
-        // The oldest that hold only their PTR, as they came.
-        while let Some(&(slot, generation)) = self.arrived.front() {
-            let bare = self
-                .instance(slot)
-                .is_some_and(|i| i.generation == generation && i.holds_nothing());
-            if bare && Some(slot) == but {
-                break;
+    /// Makes room for a new instance, or for a record of the one in `but`.
+    /// Drops one that has not resolved for [`QUIET_MS`], the longest first:
+    /// one that never did; else, for one that is `whole` (it resolved once,
+    /// or the packet at hand says how to reach it), one that did. Else the
+    /// one first seen longest ago among those that hold only their PTR.
+    /// False if there is none.
+    ///
+    /// So names alone never take the place of a device that was reached
+    /// once and is cut off for a while.
+    fn displace_one(&mut self, but: Option<usize>, whole: bool, now: u64) -> bool {
+        for once in [false, true] {
+            if once && !whole {
+                continue;
             }
-            self.arrived.pop_front();
-            if bare {
-                self.dropped.instances += 1;
+            if let Some(slot) = self.long_silent(once, but, now) {
+                self.dropped.gave_way += 1;
+                if let Some(interface) = self.instance(slot).map(|i| i.interface) {
+                    self.missing(interface, now);
+                }
                 self.remove_instance(slot);
                 return true;
             }
         }
-        let others = || self.live().filter(|(slot, _)| Some(*slot) != but);
-        let bare = others()
-            .filter(|(_, i)| i.holds_nothing())
-            .min_by_key(|(slot, i)| (i.since, *slot))
-            .map(|(slot, _)| slot);
-        let quiet = || {
-            others()
-                .filter(|(_, i)| i.gives_way(now))
-                .min_by_key(|(slot, i)| (i.quiet, *slot))
-                .map(|(slot, _)| slot)
-        };
-        let Some(slot) = bare.or_else(quiet) else {
-            self.none_gives_at = Some(now);
+        while let Some(&(slot, generation)) = self.arrived.front() {
+            if still_bare(&self.slots, slot, generation) {
+                break;
+            }
+            self.arrived.pop_front();
+        }
+        let slots = &self.slots;
+        let bare = self
+            .arrived
+            .iter()
+            .find(|&&(slot, generation)| Some(slot) != but && still_bare(slots, slot, generation));
+        let Some(&(slot, _)) = bare else {
             return false;
         };
-        if bare.is_some() {
-            self.dropped.instances += 1;
-        } else {
-            self.dropped.gave_way += 1;
+        self.dropped.instances += 1;
+        if let Some(interface) = self.instance(slot).map(|i| i.interface) {
+            self.missing(interface, now);
         }
         self.remove_instance(slot);
         true
@@ -1536,10 +1768,8 @@ impl Browser {
         let Some(instance) = self.slots.get_mut(slot).and_then(Option::take) else {
             return;
         };
-        self.free.push(slot);
+        self.free.insert(slot);
         self.bytes = self.bytes.saturating_sub(instance.bytes());
-        // Its hosts' addresses go too, if no other names them.
-        self.recount |= !instance.srv.is_empty();
         match instance.resolve {
             Resolve::Asking { .. } => self.asking -= 1,
             Resolve::Waiting { .. } => self.waiting -= 1,
@@ -1565,6 +1795,32 @@ impl Browser {
                     ty: instance.ty,
                     name: instance.name,
                 });
+            }
+        }
+        self.trim();
+    }
+
+    /// Takes the empty slots off the end of the table, and gives back the
+    /// room of the tables that grew with it, once they are much too large.
+    fn trim(&mut self) {
+        while matches!(self.slots.last(), Some(None)) {
+            self.slots.pop();
+            self.free.remove(&self.slots.len());
+        }
+        let len = self.slots.len();
+        if self.slots.capacity() > len + len / 4 + 16 {
+            self.slots.shrink_to(len + len / 8 + 4);
+        }
+        let slots = &self.slots;
+        if self.arrived.capacity() > 4 * len + 64 {
+            self.arrived
+                .retain(|&(slot, generation)| still_bare(slots, slot, generation));
+            self.arrived.shrink_to(2 * len + 16);
+        }
+        for silent in &mut self.silent {
+            if silent.capacity() > 4 * len + 64 {
+                silent.retain(|entry| still_silent(slots, entry));
+                silent.shrink_to(2 * len + 16);
             }
         }
     }
@@ -1595,12 +1851,20 @@ impl Browser {
         if let Some(host) = self.hosts.get_mut(&k) {
             host.users.retain(|&s| s != slot);
             if host.users.is_empty() {
+                let bytes = host.addresses.len() * ADDRESS_BYTES;
+                self.bytes = self.bytes.saturating_sub(bytes);
                 self.hosts.remove(&k);
             }
         }
     }
 
-    fn take_instance_record(&mut self, interface: IfIndex, record: &Record, now: u64) {
+    fn take_instance_record(
+        &mut self,
+        interface: IfIndex,
+        record: &Record,
+        records: &[&Record],
+        now: u64,
+    ) {
         let Some(slots) = self
             .by_name
             .get(&(interface, NameKey(record.name.clone())))
@@ -1617,9 +1881,25 @@ impl Browser {
         let cap = self.limits.max_records_per_set;
         for slot in slots {
             let new_held = self.instance(slot).and_then(|i| new_bytes(i, record));
-            if new_held.is_some_and(|bytes| !self.room_for(bytes, Some(slot), now)) {
-                self.dropped.records += 1;
-                continue;
+            let mut unnamed = Vec::new();
+            if let Some(bytes) = new_held {
+                if record.cache_flush && !self.fits(bytes, false) {
+                    // It replaces what is held: that goes now, not in a
+                    // second, or a device that moved would keep its old
+                    // records for want of room for the new.
+                    unnamed = self.flush_now(slot, record, now);
+                }
+                let once = self.instance(slot).is_some_and(|i| i.once);
+                let whole =
+                    once || (!self.fits(bytes, false) && self.is_whole(&record.name, records));
+                if !self.room_for(bytes, Some(slot), whole, now) {
+                    self.dropped.records += 1;
+                    for target in unnamed {
+                        self.unlink(interface, &target, slot);
+                    }
+                    self.mark(slot);
+                    continue;
+                }
             }
             let Some(instance) = self.slots.get_mut(slot).and_then(Option::as_mut) else {
                 continue;
@@ -1628,7 +1908,7 @@ impl Browser {
                 RecordData::Srv { .. } => instance.srv.is_empty(),
                 _ => instance.txt.is_empty(),
             };
-            let (kept, new, unlinked, linked) = match &record.data {
+            let (kept, new, freed, linked) = match &record.data {
                 RecordData::Srv {
                     priority,
                     weight,
@@ -1651,7 +1931,9 @@ impl Browser {
                         &mut self.rng,
                     );
                     let linked = done.new.then(|| target.clone());
-                    (done.kept, done.new, done.evicted.map(|s| s.target), linked)
+                    let freed = done.evicted.as_ref().map_or(0, srv_bytes);
+                    unnamed.extend(done.evicted.map(|s| s.target));
+                    (done.kept, done.new, freed, linked)
                 }
                 RecordData::Txt(txt) => {
                     let done = upsert(
@@ -1663,7 +1945,8 @@ impl Browser {
                         now,
                         &mut self.rng,
                     );
-                    (done.kept, done.new, None, None)
+                    let freed = done.evicted.as_ref().map_or(0, txt_bytes);
+                    (done.kept, done.new, freed, None)
                 }
                 _ => continue,
             };
@@ -1671,21 +1954,61 @@ impl Browser {
             self.note(now.saturating_add(GRACE), times);
             if !kept {
                 self.dropped.records += 1;
-                continue;
+            } else {
+                self.bytes += new_held.unwrap_or(0);
+                self.bytes = self.bytes.saturating_sub(freed);
             }
-            self.bytes = self.bytes.saturating_add(new_held.unwrap_or(0));
-            self.recount = true;
             if let Some(target) = linked {
                 self.link(interface, &target, slot);
             }
-            if let Some(target) = unlinked {
+            // After the new one is linked: it may name the same host.
+            for target in unnamed {
                 self.unlink(interface, &target, slot);
             }
-            self.progress(slot, now, new && empty);
+            if kept {
+                self.progress(slot, now, new && empty);
+            } else {
+                self.mark(slot);
+            }
         }
     }
 
+    /// Takes out at once what `record`, an SRV or TXT record with the
+    /// cache-flush bit, replaces in the instance in `slot`. Returns the
+    /// hosts its SRV records named, still to be unlinked.
+    fn flush_now(&mut self, slot: usize, record: &Record, now: u64) -> Vec<Name> {
+        let Some(instance) = self.instance(slot) else {
+            return Vec::new();
+        };
+        let (freed, unnamed) = match &record.data {
+            RecordData::Srv {
+                priority,
+                weight,
+                port,
+                target,
+            } => {
+                let srv = Srv {
+                    priority: *priority,
+                    weight: *weight,
+                    port: *port,
+                    target: target.clone(),
+                };
+                let old = flushed(&mut instance.srv, &srv, now);
+                let freed = old.iter().map(srv_bytes).sum();
+                (freed, old.into_iter().map(|s| s.target).collect())
+            }
+            RecordData::Txt(txt) => {
+                let old = flushed(&mut instance.txt, txt, now);
+                (old.iter().map(txt_bytes).sum::<usize>(), Vec::new())
+            }
+            _ => (0, Vec::new()),
+        };
+        self.bytes = self.bytes.saturating_sub(freed);
+        unnamed
+    }
+
     fn take_address(&mut self, interface: IfIndex, record: &Record, address: Ipv4Addr, now: u64) {
+        let fits = self.fits(ADDRESS_BYTES, false);
         let Some(host) = self
             .hosts
             .get_mut(&(interface, NameKey(record.name.clone())))
@@ -1695,7 +2018,19 @@ impl Browser {
         let empty = host.addresses.is_empty();
         let new = record.ttl > 0 && !host.addresses.iter().any(|r| r.data == address);
         let user = host.users.first().copied();
-        if new && !self.room_for(ADDRESS_BYTES, user, now) {
+        if new && record.cache_flush && !fits {
+            // As for an SRV or TXT record: the old address goes now.
+            let old = flushed(&mut host.addresses, &address, now);
+            let freed = old.len() * ADDRESS_BYTES;
+            let users = host.users.clone();
+            self.bytes = self.bytes.saturating_sub(freed);
+            for slot in users {
+                self.mark(slot);
+            }
+        }
+        // An address in this packet makes its host's instances whole if
+        // their SRV records are held.
+        if new && !self.room_for(ADDRESS_BYTES, user, true, now) {
             self.dropped.records += 1;
             return;
         }
@@ -1719,10 +2054,9 @@ impl Browser {
             self.dropped.records += 1;
             return;
         }
-        if done.new {
-            self.bytes = self.bytes.saturating_add(ADDRESS_BYTES);
+        if done.new && done.evicted.is_none() {
+            self.bytes += ADDRESS_BYTES;
         }
-        self.recount = true;
         for slot in users {
             self.progress(slot, now, done.new && empty);
         }
@@ -1731,7 +2065,7 @@ impl Browser {
     /// Drops the records whose time is up: an instance whose PTR goes
     /// goes with it.
     fn expire(&mut self, now: u64) {
-        self.recount = true;
+        let mut freed = 0;
         let mut gone = Vec::new();
         let mut unlinks = Vec::new();
         let mut changed = Vec::new();
@@ -1744,7 +2078,11 @@ impl Browser {
                 continue;
             }
             let before = instance.srv.len() + instance.txt.len();
+            for txt in instance.txt.iter().filter(|r| r.expires <= now) {
+                freed += txt_bytes(&txt.data);
+            }
             for srv in instance.srv.iter().filter(|r| r.expires <= now) {
+                freed += srv_bytes(&srv.data);
                 unlinks.push((instance.interface, srv.data.target.clone(), slot));
             }
             instance.srv.retain(|r| r.expires > now);
@@ -1763,9 +2101,11 @@ impl Browser {
             let before = host.addresses.len();
             host.addresses.retain(|r| r.expires > now);
             if host.addresses.len() != before {
+                freed += (before - host.addresses.len()) * ADDRESS_BYTES;
                 changed.extend(host.users.iter().copied());
             }
         }
+        self.bytes = self.bytes.saturating_sub(freed);
         for slot in changed {
             self.mark(slot);
         }
@@ -1794,16 +2134,32 @@ impl Browser {
     fn settle(&mut self, now: u64) {
         while let Some(slot) = self.dirty.pop() {
             let resolved = self.resolve(slot).map(|r| r.state());
+            let held = self.slots.len() - self.free.len();
+            if resolved.is_some()
+                && held > self.limits.max_instances
+                && self.instance(slot).is_some_and(|i| !i.once)
+                && !self.displace_one(Some(slot), true, now)
+            {
+                // It was asked beside the table, and all the devices in it
+                // are back meanwhile.
+                self.dropped.instances += 1;
+                self.dropped.refused += 1;
+                if let Some(interface) = self.instance(slot).map(|i| i.interface) {
+                    self.missing(interface, now);
+                }
+                self.remove_instance(slot);
+                continue;
+            }
             let Some(instance) = self.instance(slot) else {
                 continue;
             };
             instance.dirty = false;
             let resolves = resolved.is_some();
-            instance.quiet = match (resolves, &instance.now) {
-                (true, _) => None,
-                (false, Some(_)) => Some(now),
-                (false, None) => instance.quiet,
-            };
+            let hushed = !resolves && instance.now.is_some();
+            if resolves {
+                instance.quiet = None;
+                instance.once = true;
+            }
             if resolved != instance.now {
                 instance.now = resolved;
                 if !instance.queued {
@@ -1811,6 +2167,9 @@ impl Browser {
                     let generation = instance.generation;
                     self.events.push_back(Pending::Change { slot, generation });
                 }
+            }
+            if hushed {
+                self.hush(slot, now);
             }
             let Some(instance) = self.instance(slot) else {
                 continue;
@@ -1922,7 +2281,8 @@ impl Browser {
     fn collect_due(&self, interface: IfIndex, now: u64) -> Due {
         let mut due = Due::default();
         if let Some(state) = self.interfaces.get(&interface) {
-            if state.next_at <= now && state.next_at != NEVER {
+            let again = state.again_at.is_some_and(|at| at <= now);
+            if again || (state.next_at <= now && state.next_at != NEVER) {
                 due.browse = true;
                 for service in &self.types {
                     due.questions
@@ -2000,8 +2360,11 @@ impl Browser {
     fn commit(&mut self, interface: IfIndex, due: Due, now: u64) {
         if due.browse {
             if let Some(state) = self.interfaces.get_mut(&interface) {
-                state.next_at = now.saturating_add(state.interval);
-                state.interval = state.interval.saturating_mul(2).min(MAX_INTERVAL);
+                state.again_at = None;
+                if state.next_at <= now {
+                    state.next_at = now.saturating_add(state.interval);
+                    state.interval = state.interval.saturating_mul(2).min(MAX_INTERVAL);
+                }
             }
         }
         for slot in due.asking {
@@ -2084,7 +2447,8 @@ impl Browser {
             self.wake = now;
             return;
         }
-        let interfaces = self.interfaces.values().map(|i| i.next_at);
+        let interfaces = self.interfaces.values();
+        let interfaces = interfaces.flat_map(|i| [i.next_at].into_iter().chain(i.again_at));
         let instances = self.live().flat_map(|(_, i)| i.times());
         let hosts = self
             .hosts
@@ -2104,20 +2468,27 @@ impl Browser {
         };
     }
 
-    /// The known answers to one question on `interface`.
-    fn known(&self, interface: IfIndex, record_type: u16, name: &NameKey, now: u64) -> Vec<Record> {
-        let mut known = Vec::new();
+    /// Gives `each` the known answers to one question on `interface`, one
+    /// at a time: a large table's are never all copied at once.
+    fn known(
+        &self,
+        interface: IfIndex,
+        record_type: u16,
+        name: &NameKey,
+        now: u64,
+        each: &mut dyn FnMut(Record),
+    ) {
         match record_type {
             TYPE_PTR => {
                 let Some(ty) = self.types.iter().position(|t| *t.browse_name() == name.0) else {
-                    return known;
+                    return;
                 };
                 for (_, instance) in self
                     .live()
                     .filter(|(_, i)| i.interface == interface && i.ty == ty)
                 {
                     if let Some(ttl) = instance.ptr.known_ttl(now) {
-                        known.push(Record::new(
+                        each(Record::new(
                             name.0.clone(),
                             ttl,
                             RecordData::Ptr(instance.name.clone()),
@@ -2133,7 +2504,7 @@ impl Browser {
                     .and_then(|&s| self.slots.get(s))
                     .and_then(Option::as_ref);
                 let Some(instance) = first else {
-                    return known;
+                    return;
                 };
                 if record_type == TYPE_SRV {
                     for rec in &instance.srv {
@@ -2144,14 +2515,14 @@ impl Browser {
                                 port: rec.data.port,
                                 target: rec.data.target.clone(),
                             };
-                            known.push(Record::new(instance.name.clone(), ttl, data));
+                            each(Record::new(instance.name.clone(), ttl, data));
                         }
                     }
                 } else {
                     for rec in &instance.txt {
                         if let Some(ttl) = rec.known_ttl(now) {
                             let data = RecordData::Txt(rec.data.clone());
-                            known.push(Record::new(instance.name.clone(), ttl, data));
+                            each(Record::new(instance.name.clone(), ttl, data));
                         }
                     }
                 }
@@ -2160,14 +2531,13 @@ impl Browser {
                 if let Some(host) = self.hosts.get(&(interface, name.clone())) {
                     for rec in &host.addresses {
                         if let Some(ttl) = rec.known_ttl(now) {
-                            known.push(Record::new(name.0.clone(), ttl, RecordData::A(rec.data)));
+                            each(Record::new(name.0.clone(), ttl, RecordData::A(rec.data)));
                         }
                     }
                 }
             }
             _ => {}
         }
-        known
     }
 
     /// The packets asking `questions` on `interface`, with the known
@@ -2202,41 +2572,41 @@ impl Browser {
             groups.push(group);
         }
 
-        let mut packets = Vec::new();
+        // Written as they are made: the messages are several times larger.
+        let mut packets: Vec<Vec<u8>> = Vec::new();
         for group in groups {
-            let known: Vec<Record> = group
-                .iter()
-                .flat_map(|(record_type, name)| self.known(interface, *record_type, name, now))
-                .collect();
             let questions = group
                 .iter()
                 .map(|(record_type, name)| Question::new(name.0.clone(), *record_type))
                 .collect();
             let mut message = Message::query(questions);
-            for record in known {
-                message.answers.push(record);
-                if size(&message) <= max {
-                    continue;
-                }
-                let Some(record) = message.answers.pop() else {
-                    continue;
-                };
-                if message.questions.is_empty() && message.answers.is_empty() {
-                    // Too big to send alone: left out.
-                    continue;
-                }
-                message.truncated = true;
-                packets.push(core::mem::replace(&mut message, Message::query(Vec::new())));
-                message.answers.push(record);
-                if size(&message) > max {
-                    message.answers.clear();
-                }
+            for (record_type, name) in &group {
+                self.known(interface, *record_type, name, now, &mut |record| {
+                    message.answers.push(record);
+                    if size(&message) <= max {
+                        return;
+                    }
+                    let Some(record) = message.answers.pop() else {
+                        return;
+                    };
+                    if message.questions.is_empty() && message.answers.is_empty() {
+                        // Too big to send alone: left out.
+                        return;
+                    }
+                    message.truncated = true;
+                    packets.extend(message.write().ok());
+                    message = Message::query(Vec::new());
+                    message.answers.push(record);
+                    if size(&message) > max {
+                        message.answers.clear();
+                    }
+                });
             }
             if !message.questions.is_empty() || !message.answers.is_empty() {
-                packets.push(message);
+                packets.extend(message.write().ok());
             }
         }
-        packets.iter().filter_map(|m| m.write().ok()).collect()
+        packets
     }
 
     /// What the instance in `slot` resolves to now.
@@ -2334,4 +2704,99 @@ fn size(message: &Message) -> usize {
 
 fn txt_len(txt: &Txt) -> usize {
     txt.strings().map(|s| s.len() + 1).sum()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alloc::format;
+    use alloc::vec;
+
+    /// What is held, counted afresh.
+    fn counted(browser: &Browser) -> usize {
+        let instances = browser.live().map(|(_, i)| i.bytes());
+        let addresses = browser.hosts.values().map(|h| h.addresses.len());
+        instances.sum::<usize>()
+            + addresses.sum::<usize>() * ADDRESS_BYTES
+            + browser.slots.len() * SLOT_BYTES
+    }
+
+    /// The bytes are kept as things come and go. After every packet and
+    /// every timer they are what a count gives, whatever comes: records
+    /// new, renewed, flushed and withdrawn, hosts shared and changed, short
+    /// lives, full sets, a full table and a cap in bytes that is reached.
+    #[test]
+    fn the_bytes_kept_are_those_counted() {
+        let oca = ServiceType::new("_oca._tcp", "local").unwrap();
+        let from = SocketAddr::from(([192, 0, 2, 10], MDNS_PORT));
+        for (seed, max_bytes) in [(1, usize::MAX), (2, 30_000), (3, 30_000), (4, 12_000)] {
+            let limits = BrowseLimits {
+                max_instances: 12,
+                max_records_per_set: 2,
+                max_addresses_per_host: 2,
+                max_bytes,
+                ..BrowseLimits::default()
+            };
+            let mut browser = Browser::new(vec![oca.clone()], limits);
+            let interfaces = [IfIndex(1), IfIndex(2)];
+            let mut rng = Rng {
+                state: seed,
+                serial: 0,
+                arrival: 0,
+            };
+            let mut now = 0;
+            for step in 0..6_000 {
+                let interface = interfaces[rng.below(2) as usize];
+                if step % 500 == 0 {
+                    browser.interface_down(interface, now);
+                }
+                browser.interface_up(interface, &[], now);
+                let mut message = Message::response();
+                for _ in 0..1 + rng.below(6) {
+                    let label = format!("amp-{}", rng.below(20));
+                    let name = Name::instance(&label, oca.instance_parent()).unwrap();
+                    let n = rng.below(16);
+                    let long = "x".repeat(40 * (n % 2) as usize);
+                    let host = Name::new(&format!("host{long}-{n}.example")).unwrap();
+                    let ttl = [0, 1, 20, 120, 4_500][rng.below(5) as usize];
+                    let (name, data) = match rng.below(4) {
+                        0 => (oca.browse_name().clone(), RecordData::Ptr(name)),
+                        1 => {
+                            let srv = RecordData::Srv {
+                                priority: 0,
+                                weight: 0,
+                                port: 1 + rng.below(3) as u16,
+                                target: host,
+                            };
+                            (name, srv)
+                        }
+                        2 => {
+                            let text = "y".repeat(rng.below(200) as usize);
+                            (name, RecordData::Txt(Txt::new([text]).unwrap()))
+                        }
+                        _ => {
+                            let address = Ipv4Addr::new(192, 0, 2, rng.below(4) as u8);
+                            (host, RecordData::A(address))
+                        }
+                    };
+                    let mut record = Record::new(name, ttl, data);
+                    record.cache_flush = rng.below(2) == 0;
+                    message.answers.push(record);
+                }
+                browser.handle(interface, from, &message.write().unwrap(), now);
+                assert_eq!(browser.held().bytes, counted(&browser), "{seed}: {step}");
+                assert!(browser.held().bytes <= max_bytes);
+                now += [0, 5, 400, 1_100, 9_000][rng.below(5) as usize];
+                while browser.poll_transmit(now).is_some() {}
+                assert_eq!(
+                    browser.held().bytes,
+                    counted(&browser),
+                    "{seed}: {step} later"
+                );
+                while browser.poll_event().is_some() {}
+            }
+            let dropped = browser.dropped();
+            assert!(dropped.instances > 0 && dropped.gave_way > 0, "{dropped:?}");
+        }
+    }
 }

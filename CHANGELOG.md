@@ -16,14 +16,25 @@ repository and are in
   places to new ones.** An instance's SRV and address live two minutes,
   its PTR and TXT 75, and until those ran out it held its place in a full
   table: where whole crews of devices come and go, new ones were not
-  found for more than an hour. One that has not resolved for 10 s
-  (`browser::QUIET_MS`) now gives way when there is no room otherwise,
-  the longest silent first; one that resolves, or is being asked for the
-  first time, never does.
+  found for more than an hour. One that has not resolved for 10 s now
+  gives way when there is no room otherwise, the longest silent first; one
+  that resolves never does. A device that was reached once gives way only
+  to one that says how it is reached, not to a name alone, so that forged
+  names take no places of devices that are cut off for some minutes. A
+  name alone is asked beside the table, where a quarter of
+  `max_resolving` more are held for it. Forged devices complete with
+  their addresses still take the places of silent ones.
+- `anyway-dns`, browsing: a device that found no place, or gave its place,
+  **is asked for again** once there is one, 10 s later, and then less and
+  less often for 75 minutes. It was only found again when it spoke up
+  itself or at the next regular question, up to an hour later.
 - `anyway-dns`: `BrowseLimits::max_bytes` bounds what a browser holds in
   bytes (default: no bound but the counts), so that a program that must
   hold thousands of instances need not let a hostile host fill each of
-  them with 12 KB.
+  them with 12 KB. At the bound, a device's changed record replaces the
+  old one at once and needs room for the difference only. Sending the
+  questions of a large browse no longer copies all known answers at once
+  (1.17 MB at 4,389 instances, now 0.13).
 - `anyway-dns`: what a browse drops can be told. `Dropped::refused` counts
   the instances that found no place (while it rises, some on the network
   are missing) and `Dropped::gave_way` those that gave theirs;
