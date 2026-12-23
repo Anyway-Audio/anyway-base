@@ -68,7 +68,7 @@ fn is_a_host(ip: IpAddr) -> bool {
     }
 }
 
-/// Whether a link-local address is one of this machine's. An fe80:: one
+/// Whether a link-local address is one of this machine's. An IPv6 one
 /// counts by its interface too, which the list of addresses does not say, so
 /// the system is asked: a socket is bound to an address only where the machine
 /// has it. (One set up to bind to any, `ip_nonlocal_bind` on Linux, calls all

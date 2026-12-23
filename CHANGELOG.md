@@ -32,8 +32,8 @@ repository and are in
   had it.
   **For a program that uses `if-addrs` 0.16 itself:** both crates turn on its
   feature `link-local`, for the whole build. `get_if_addrs` then lists
-  fe80:: addresses on every system, and 169.254 ones on Windows: look at what
-  you do with an IPv6 address from it.
+  link-local IPv6 addresses on every system, and 169.254 ones on Windows:
+  look at what you do with an IPv6 address from it.
 - **Fixed** `anyway-http` (`client`): this machine's link-local IPv6 address
   on an interface that has no other address is known as its own, called
   through another interface too. And of an `Interface` whose address is a
