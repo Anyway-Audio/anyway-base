@@ -218,7 +218,7 @@ The registry is a static table in `anyway-conformance`. Its source is one data f
 
 Numbers in the "Was" column are the scorecard's 3.2 row labels.
 
-**On by default (D): 34**
+**On by default (D): 35**
 
 | ID | Was | Product | Standard, clause | Ours | Standard's | Why | Switch today |
 |---|---|---|---|---|---|---|---|
@@ -256,6 +256,7 @@ Numbers in the "Was" column are the scorecard's 3.2 row labels.
 | `ptp.management-read-only` | (none) | Stream, Route | 1588-2019 8.1.4.4 (shall) | Management messages read the data sets and set none of them | What can be configured can be written | ER 1009 5.14 and 5.15: no host on the network changes a clock over PTP | none |
 | `nmos.no-reapply` | (none) | Route | IS-05 Behaviour (shall), statement 5-BE-b | An activation that changes nothing is answered and raises the version, and the stream is left as it is | The settings are applied again | A stream that plays is not interrupted | none |
 | `nmos.sends-left-out` | (none) | Route | IS-04 Data Model (shall), statement 4-DM-b | A send to a unicast address, or of an encoding other than L16 and L24, is not in the Node API | Every Source and Flow is advertised | The Senders are multicast RTP, and their Flows raw audio of a stated bit depth | none |
+| `nmos.cors-listed` | (none) | Route | IS-04 APIs (shall), statements 4-API-d and 4-API-f; IS-05 APIs (shall), statement 5-API-d | A web page is answered, with CORS headers, only if its origin is listed; any other gets 403 | Every answer has CORS headers, for any page | With no authorization (IS-10), a page allowed in can change the node. **What the switch opens: any web page open in a browser that reaches the node may start, stop and re-route its streams** | `--nmos-allow-origin '*'` |
 
 **Opt-in (O): 9**
 
@@ -323,13 +324,19 @@ are built.
 - Hardware timestamps on or off.
 - `--discovery sap`, `--no-announce`, `--no-serve`.
 
-Not departures at all: `--nmos-allow-origin`, `--send-on-wifi`, and anonymous AES70 access
-(a security posture, F4).
+Not departures at all: `--send-on-wifi`, and anonymous AES70 access (a security posture, F4).
 
-**Count.** 45 departures against the current editions: 34 D, 9 O and 2 X. There are also 5
-older-edition rows and 18 shortfalls. Nine of the D rows and seven of the shortfalls were added on
-2026-12-22, found while the statements for IEEE 1588, ST 2059-2 and NMOS were written; none of them
-has a switch, so under strict all are residual.
+Corrected on 2026-12-22: `--nmos-allow-origin` was in that list. IS-04 and IS-05 ask for CORS headers
+on every answer, and Route gives them only to the pages listed, so it is a departure:
+`nmos.cors-listed`. The safe default stays, under strict too: strict never opens a node to every web
+page by itself. Route is to report the row as residual unless the operator gives
+`--nmos-allow-origin '*'`. Route does not read the conformance setting yet (phase 5), and `resolve`
+does not list a row that has a switch as residual, so Route has to add it.
+
+**Count.** 46 departures against the current editions: 35 D, 9 O and 2 X. There are also 5
+older-edition rows and 18 shortfalls. Ten of the D rows and seven of the shortfalls were added on
+2026-12-22, found while the statements for IEEE 1588, ST 2059-2 and NMOS were written. Of those only
+`nmos.cors-listed` has a switch; under strict the others are residual.
 
 ### 2.3 Identity under the IEEE 802 local address plan
 

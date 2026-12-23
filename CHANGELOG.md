@@ -48,7 +48,7 @@ repository and are in
   step without its workflow, so a namesake in a workflow that runs at
   other times, or never, could stand in for the one meant. The same
   name in two jobs of one workflow is as before.
-- `anyway-conformance`: 16 new rows in the departure registry, each for
+- `anyway-conformance`: 17 new rows in the departure registry, each for
   something Anyway Stream or Anyway Route does today that no row said.
   For PTP: `ptp.sync-required`, `ptp.records-kept`,
   `ptp.stated-interval`, `ptp.listen-floor`, `ptp.first-delay-req`,
@@ -56,10 +56,13 @@ repository and are in
   and `ptp.priority2-fixed`; for ST 2059-2, `st2059-2.fixed-values` and
   `st2059-2.pdelay-interval`; for NMOS, `nmos.no-reapply`,
   `nmos.sends-left-out`, `nmos.second-leg`, `nmos.source-port` and
-  `nmos.unicast-dns-sd`. None has a switch, so strict shows them as
-  residual and no product has to carry anything out. A statement for
-  AES67, IEEE 1588, ST 2059-2 or NMOS has to name those against its
-  standard before it can be made again. `nmos.second-leg` and
+  `nmos.unicast-dns-sd`. None of those has a switch, so strict shows
+  them as residual and no product has to carry them out. One has:
+  `nmos.cors-listed`, that Anyway Route answers a web page only if its
+  origin is listed, with `--nmos-allow-origin '*'`, which lets any web
+  page change the node. It is on by default. A statement for AES67,
+  IEEE 1588, ST 2059-2 or NMOS has to name the rows against its standard
+  before it can be made again. `nmos.second-leg` and
   `nmos.no-reapply` describe faults that Anyway Route is fixing: they
   stay, as Route's released versions have them, and Route retires them
   when its fix is released.
