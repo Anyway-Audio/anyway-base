@@ -85,14 +85,21 @@ fn is_own_link_local(addr: SocketAddr) -> bool {
     match canonical(addr.ip()) {
         IpAddr::V4(ip) => ip.is_link_local() && binds((ip, 0).into()),
         IpAddr::V6(ip) if ip.is_unicast_link_local() => {
-            // By the interface it is to be called on, and by any other: two
-            // of them may be on one network.
+            // By the interface it is to be called on, and by any other that
+            // is on a network: two of them may be on one. Not by loopback:
+            // every Mac has fe80::1 there, and so have many home routers on
+            // their network.
             let zone = match addr {
                 SocketAddr::V6(addr) => addr.scope_id(),
                 SocketAddr::V4(_) => 0,
             };
             let all = if_addrs::get_if_addrs().unwrap_or_default();
-            let zones = all.iter().filter_map(|i| i.index).chain([zone]);
+            let loopback = |index| {
+                all.iter()
+                    .any(|i| i.index == Some(index) && i.is_loopback())
+            };
+            let zones = all.iter().filter_map(|i| i.index);
+            let zones = zones.filter(|index| !loopback(*index)).chain([zone]);
             let mut zones: Vec<u32> = zones.collect();
             zones.sort_unstable();
             zones.dedup();
@@ -114,6 +121,24 @@ pub(super) fn own_addresses() -> io::Result<Vec<IpAddr>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every Mac has fe80::1 on its loopback interface, and many a router has
+    /// it on the network.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn fe80_1_is_this_macs_on_loopback_only() {
+        let all = if_addrs::get_if_addrs().unwrap();
+        let loopback = all.iter().find(|i| i.is_loopback()).unwrap();
+        let loopback = loopback.index.unwrap();
+        let at = |zone| {
+            let ip = Ipv6Addr::new(0xFE80, 0, 0, 0, 0, 0, 0, 1);
+            SocketAddr::from(SocketAddrV6::new(ip, 80, 0, zone))
+        };
+        assert!(is_own_link_local(at(loopback)));
+        for i in all.iter().filter(|i| i.index != Some(loopback)) {
+            assert!(!is_own_link_local(at(i.index.unwrap())), "{}", i.name);
+        }
+    }
 
     #[test]
     fn this_machine_is_reached_only_by_name() {
