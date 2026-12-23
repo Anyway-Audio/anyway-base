@@ -246,6 +246,10 @@ pub struct ProductFacts {
     /// How the setting is given, such as `--conformance`. `None` while
     /// the product does not read it: then nothing is said for strict.
     pub setting: Option<String>,
+    /// The document that lists the command's flags, such as
+    /// `docs/COMMAND.md`, from the repository's root. Every flag that a
+    /// printed setting comes with has to be in it.
+    pub flags: Option<String>,
 }
 
 /// One standard's facts for one product.
@@ -257,6 +261,10 @@ pub struct Facts {
     pub form: String,
     /// What the claim covers and what it leaves out.
     pub scope: Vec<String>,
+    /// The flags that strict for this standard needs besides the setting,
+    /// such as `--ptp-profile st2059-2`: said in the line that says how
+    /// strict is given.
+    pub strict_with: Option<String>,
     /// The form's identification items: item and answer.
     pub identification: Vec<(String, String)>,
     /// Departures the form has no statement for (one from a definition,
@@ -351,6 +359,7 @@ impl ProductFacts {
             name: r.text("name")?,
             version: r.text("version")?,
             setting: r.optional("setting")?,
+            flags: r.optional("flags")?,
         };
         r.finish()?;
         Ok(facts)
@@ -488,6 +497,7 @@ impl Facts {
             standard,
             form: r.text("form")?,
             scope: r.texts("scope")?,
+            strict_with: r.optional("strict_with")?,
             identification,
             untied,
             optional,

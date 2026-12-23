@@ -17,6 +17,15 @@ repository and are in
   headings (`#...`) or addresses outside the repository. The same file
   as Anyway Stream's.
 
+- `anyway-conformance`, statements: `strict_with` in a standard's facts,
+  the flags that strict for it needs besides the setting
+  (`--ptp-profile st2059-2`), is said in the line that says how strict is
+  given. The check now tries a whole printed line: a flag that departs is
+  refused as the command refuses it, and where `flags` in `product.toml`
+  names the document that lists the command's flags (`strict_with` needs
+  it), a flag that is not there fails. `statement::printed_lines` gives
+  the lines, for a product to try with its own command. **Breaking** for
+  code that builds `Facts` or `ProductFacts` itself: each has a new field.
 - `anyway-conformance`: overrides may stand alone (`aes67=strict`). They
   have no global then, so they are over what the lower sources give, or
   the built-in `anyway`: over a file that says `strict`,

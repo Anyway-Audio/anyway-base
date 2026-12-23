@@ -545,8 +545,13 @@ pub(super) fn render_for(product: &ProductFacts, facts: &Facts, when_ready: usiz
         Ok(setting) => {
             let _ = writeln!(
                 out,
-                "- **Under `{setting} {}`:** {}",
+                "- **Under `{setting} {}{}`:** {}",
                 strict_alone(std),
+                facts
+                    .strict_with
+                    .as_ref()
+                    .map(|flags| format!(" {flags}"))
+                    .unwrap_or_default(),
                 Claim::of(facts, product.product, Mode::Strict).sentence(who, std)
             );
         }
@@ -687,6 +692,7 @@ pub fn registry_only(product: Product) -> String {
         name: product.name().to_string(),
         version: "the registry only".to_string(),
         setting: None,
+        flags: None,
     };
     index(&mut out, &nameless, &[]);
     out

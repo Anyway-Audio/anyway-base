@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use anyway_conformance::statement::forms::{NotApplicable, form};
 use anyway_conformance::statement::{
-    Claim, Facts, Job, Level, Mode, printed_settings, registry_only,
+    Claim, Facts, Job, Level, Mode, printed_lines, printed_settings, registry_only,
 };
 use anyway_conformance::{DEPARTURES, Product, Standard};
 
@@ -618,6 +618,83 @@ fn a_setting_printed_is_one_that_is_taken() {
         let e = s.job().files().unwrap_err();
         assert!(e.contains("st2059-2.md: prints") && e.contains(why), "{e}");
     }
+}
+
+/// A standard that needs a flag besides the setting has it in the line that
+/// says how strict is given, and the check tries the whole line: a flag the
+/// product does not document, or one that departs, fails.
+#[test]
+fn the_strict_line_has_the_flags_it_needs() {
+    let with = |name: &str, flags: &str, manual: Option<&str>| {
+        let s = Scratch::new(name);
+        s.edit(
+            "facts/st2059-2.toml",
+            "form = ",
+            &format!("strict_with = \"{flags}\"\nform = "),
+        );
+        if let Some(manual) = manual {
+            s.edit(
+                "facts/product.toml",
+                "setting = \"--conformance\"",
+                "setting = \"--conformance\"\nflags = \"COMMAND.md\"",
+            );
+            s.file("COMMAND.md", manual);
+        }
+        s.job().files()
+    };
+    const MANUAL: &str =
+        "| `--ptp-profile <PROFILE>` |\n| `--ptp-management <on\\|off>` |\n| `--quiet` |\n";
+    let files = with("with", "--ptp-profile st2059-2 --quiet", Some(MANUAL)).unwrap();
+    let line = "- **Under `--conformance st2059-2=strict --ptp-profile st2059-2 --quiet`:** ";
+    assert!(
+        files["st2059-2.md"].contains(line),
+        "{}",
+        files["st2059-2.md"]
+    );
+    assert_eq!(
+        printed_settings(&files["st2059-2.md"], "--conformance"),
+        ["st2059-2=strict"]
+    );
+    assert_eq!(
+        printed_lines(&files["st2059-2.md"], "--conformance"),
+        ["st2059-2=strict --ptp-profile st2059-2 --quiet"]
+    );
+    for (name, flags, manual, why) in [
+        (
+            "w1",
+            "--ptp-profil st2059-2",
+            Some(MANUAL),
+            "`--ptp-profil`",
+        ),
+        ("w2", "--ptp st2059-2", Some(MANUAL), "`--ptp`"),
+        (
+            "w3",
+            "--ptp-profile=st2059-2 --loud",
+            Some(MANUAL),
+            "`--loud`",
+        ),
+        ("w4", "--ptp-profile st2059-2", None, "`flags`"),
+        ("w5", "st2059-2", Some(MANUAL), "starts with a flag"),
+        (
+            "w6",
+            "--conformance strict",
+            Some(MANUAL),
+            "starts with a flag",
+        ),
+        ("w7", "--quiet `x`", Some(MANUAL), "starts with a flag"),
+    ] {
+        let e = with(name, flags, manual).unwrap_err();
+        assert!(e.contains(why), "{flags}: {e}");
+    }
+    // Said for nothing where strict is not.
+    let s = Scratch::new("with-no-setting");
+    s.edit("facts/product.toml", "setting = \"--conformance\"", "");
+    s.edit(
+        "facts/st2059-2.toml",
+        "form = ",
+        "strict_with = \"--quiet\"\nform = ",
+    );
+    assert!(s.job().files().unwrap_err().contains("`setting`"));
 }
 
 #[test]

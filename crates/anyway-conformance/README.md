@@ -44,7 +44,9 @@ cargo run --features statement -- statement \
 - The facts are `conformance/product.toml` and a `<standard>.toml` each:
   the standard's numbered statements, in our own words, each with an
   answer as delivered and under strict, its evidence and the departures
-  it touches. `tests/statement/facts` is an example.
+  it touches. `tests/statement/facts` is an example. `strict_with` holds
+  the flags that strict needs besides the setting; the check looks each
+  up in the document that `flags` in `product.toml` names.
 - The wording is the generator's. "Implements ..., with these departures"
   unless no departure, residual or shortfall is in force, every
   statement of the standard's own form is answered, and every

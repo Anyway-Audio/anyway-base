@@ -12,7 +12,7 @@ use std::rc::Rc;
 use std::string::{String, ToString};
 use std::vec::Vec;
 
-use crate::registry::DepartureSet;
+use crate::registry::{DepartureSet, Id, Kind};
 use crate::resolve::resolve;
 use crate::setting::{Setting, Source};
 use crate::spec::Spec;
@@ -256,6 +256,7 @@ impl Job {
                 ));
             }
             problems.extend(facts.problems(product.product));
+            problems.extend(strict_with_problem(name, &product, &facts));
             let mut when_ready = BTreeSet::new();
             for s in facts.statements() {
                 for e in &s.evidence {
@@ -283,12 +284,31 @@ impl Job {
             .collect();
         out.insert("README.md".to_owned(), render_index(&product, &all));
         if let Some(setting) = &product.setting {
+            let manual = match &product.flags {
+                Some(file) => Some((file, text(&self.source.join(file))?)),
+                None => None,
+            };
             for (name, body) in &out {
-                for spec in printed_settings(body, setting) {
-                    if let Some(why) = refused(spec, product.product) {
+                for line in spans(body, setting) {
+                    let printed = line.join(" ");
+                    if let Some(why) = refused(&line, setting, product.product) {
                         problems.push(format!(
-                            "{name}: prints `{setting} {spec}`, which is refused: {why}"
+                            "{name}: prints `{printed}`, which is refused: {why}"
                         ));
+                    }
+                    let Some((file, manual)) = &manual else {
+                        continue;
+                    };
+                    for flag in line
+                        .iter()
+                        .filter_map(|word| flag(word))
+                        .filter(|f| f != setting)
+                    {
+                        if !names_flag(manual, flag) {
+                            problems.push(format!(
+                                "{name}: prints `{printed}`, and `{flag}` is not in {file}"
+                            ));
+                        }
                     }
                 }
             }
@@ -375,17 +395,111 @@ impl Job {
     }
 }
 
-/// Why the setting `spec` is refused for `product` with no other flag
-/// given, if it is.
-fn refused(spec: &str, product: Product) -> Option<String> {
-    let spec = match Spec::parse(spec) {
+/// What is wrong with a standard's `strict_with`, if anything: it goes on
+/// from the setting in one code span, and its flags are looked up.
+fn strict_with_problem(name: &str, product: &ProductFacts, facts: &Facts) -> Option<String> {
+    let with = facts.strict_with.as_deref()?;
+    let Some(setting) = product.setting.as_deref() else {
+        return Some(format!(
+            "{name}: `strict_with` says nothing while product.toml has no `setting`"
+        ));
+    };
+    if product.flags.is_none() {
+        return Some(format!(
+            "{name}: `strict_with` needs `flags` in product.toml, the document that lists the flags"
+        ));
+    }
+    let plain = with.starts_with("--")
+        && !with.contains(['`', '<', '\n'])
+        && with.split_whitespace().all(|w| flag(w) != Some(setting));
+    (!plain).then(|| {
+        format!(
+            "{name}: `strict_with = \"{with}\"`: it starts with a flag, and is plain text \
+             without the setting itself"
+        )
+    })
+}
+
+/// The flag a word of a command line is, without its value: `--name` of
+/// `--name=5`.
+fn flag(word: &str) -> Option<&str> {
+    let name = word.split('=').next().unwrap_or(word);
+    (name.len() > 2 && name.starts_with("--")).then_some(name)
+}
+
+/// Whether a document names this flag, and not only a longer one.
+fn names_flag(manual: &str, flag: &str) -> bool {
+    let part = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
+    manual.match_indices(flag).any(|(at, _)| {
+        !manual[..at].ends_with(part) && !manual[at + flag.len()..].starts_with(part)
+    })
+}
+
+/// Why a printed command line, in words, is refused for `product`, if it
+/// is: the setting by the parser, and the setting with the line's own flags
+/// by the resolver. The registry says which flags depart (the O and X
+/// rows' switches: `--ptp-max-step`, or with its value,
+/// `--ptp-management off`).
+fn refused(line: &[&str], setting: &str, product: Product) -> Option<String> {
+    let spec = match Spec::parse(spec_of(line, setting)?) {
         Ok(spec) => spec,
         Err(why) => return Some(why.to_string()),
     };
-    let setting = Setting::from_spec(Source::CommandLine, &spec);
-    resolve(&setting, product, DepartureSet::EMPTY)
+    let given = |switch: &str| {
+        line.iter().enumerate().any(|(at, word)| {
+            let (name, value) = match word.split_once('=') {
+                Some((name, value)) => (name, Some(value)),
+                None => (*word, line.get(at + 1).copied()),
+            };
+            match switch.split_once(' ') {
+                Some((flag, departs)) => name == flag && value == Some(departs),
+                None => name == switch,
+            }
+        })
+    };
+    let mut flags = DepartureSet::EMPTY;
+    for id in Id::all() {
+        let d = id.departure();
+        let switches = d
+            .switch
+            .unwrap_or_default()
+            .split([',', ';', ':'])
+            .map(str::trim)
+            .filter(|s| s.starts_with("--"));
+        if matches!(d.kind, Kind::O | Kind::X) && d.applies_to(product) {
+            for switch in switches {
+                if given(switch) {
+                    flags.insert(id);
+                }
+            }
+        }
+    }
+    let merged = Setting::from_spec(Source::CommandLine, &spec);
+    resolve(&merged, product, flags)
         .err()
         .map(|why| why.to_string())
+}
+
+/// The setting in a printed line: the word after `setting`, or what is
+/// after its `=`.
+fn spec_of<'t>(line: &[&'t str], setting: &str) -> Option<&'t str> {
+    line.iter().enumerate().find_map(|(at, word)| {
+        if *word == setting {
+            return line.get(at + 1).copied();
+        }
+        word.strip_prefix(setting)?.strip_prefix('=')
+    })
+}
+
+/// The code spans of a Markdown text that give the setting, each as its
+/// words. A placeholder (`<SPEC>`) is none.
+fn spans<'t>(text: &'t str, setting: &str) -> Vec<Vec<&'t str>> {
+    // Within a line, every second piece between backticks is a span.
+    text.lines()
+        .flat_map(|line| line.split('`').skip(1).step_by(2))
+        .map(|span| span.split_whitespace().collect::<Vec<_>>())
+        .filter(|line| spec_of(line, setting).is_some_and(|spec| !spec.starts_with('<')))
+        .collect()
 }
 
 /// Every setting a Markdown text tells its reader to give: what follows
@@ -396,12 +510,72 @@ fn refused(spec: &str, product: Product) -> Option<String> {
 /// resolver. A command may refuse more than they do, so a product's own
 /// tests try them with the command itself.
 pub fn printed_settings<'t>(text: &'t str, setting: &str) -> Vec<&'t str> {
-    let lead = format!("{setting} ");
-    // Within a line, every second piece between backticks is a span.
-    text.lines()
-        .flat_map(|line| line.split('`').skip(1).step_by(2))
-        .filter_map(|span| span.split_once(lead.as_str()))
-        .filter_map(|(_, rest)| rest.split_whitespace().next())
-        .filter(|spec| !spec.starts_with('<'))
+    spans(text, setting)
+        .iter()
+        .filter_map(|line| spec_of(line, setting))
         .collect()
+}
+
+/// As [`printed_settings`], with what comes after the setting in the same
+/// span: the flags a standard needs besides it, or a command.
+pub fn printed_lines(text: &str, setting: &str) -> Vec<String> {
+    spans(text, setting)
+        .iter()
+        .filter_map(|line| {
+            let at = line
+                .iter()
+                .position(|w| *w == setting || w.starts_with(&format!("{setting}=")))?;
+            let mut out = Vec::from([spec_of(line, setting)?]);
+            let after = at + 1 + usize::from(line[at] == setting);
+            out.extend(&line[after.min(line.len())..]);
+            Some(out.join(" "))
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A flag that departs is refused in a printed line as the product's
+    /// command refuses it; with a value that does not depart it is not.
+    #[test]
+    fn a_printed_line_with_a_departing_flag_is_refused() {
+        let why = |line: &str| {
+            let words: Vec<&str> = line.split_whitespace().collect();
+            refused(&words, "--conformance", Product::Stream)
+        };
+        for (line, id) in [
+            (
+                "anyway --conformance strict --ptp-management off ptp",
+                "ptp.management-off",
+            ),
+            (
+                "anyway --ptp-max-step=5 --conformance=strict ptp",
+                "ptp.step-guard",
+            ),
+            ("--conformance strict --free-run", "aes67.no-ptp"),
+        ] {
+            let said = why(line).unwrap_or_else(|| panic!("{line} is taken"));
+            assert!(said.contains(id), "{line}: {said}");
+        }
+        for line in [
+            "--conformance strict --ptp-management on",
+            "--conformance strict,ptp.management-off=on --ptp-management off",
+            // It departs, and strict allows it (`strict_ok`).
+            "--conformance strict --ptp-delay-mechanism p2p",
+            "--conformance st2110-30=strict --ptp-profile st2059-2",
+        ] {
+            assert_eq!(why(line), None, "{line}");
+        }
+    }
+
+    #[test]
+    fn a_flag_is_named_whole() {
+        let manual = "| `--ptp-profile <P>` | `--ptp-management <on|off>` |";
+        assert!(names_flag(manual, "--ptp-profile"));
+        assert!(!names_flag(manual, "--ptp"));
+        assert!(!names_flag(manual, "--ptp-profiles"));
+        assert!(!names_flag(manual, "--profile"));
+    }
 }
