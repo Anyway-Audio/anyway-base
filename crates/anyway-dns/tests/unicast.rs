@@ -11,7 +11,7 @@ use anyway_dns::unicast::{
     Ask, DnsNetwork, DomainState, Missing, UnicastBrowser, UnicastError, UnicastEvent as Event,
     UnicastLimits,
 };
-use anyway_dns::{Message, Name, Record, RecordData, Txt, TYPE_PTR, TYPE_SRV};
+use anyway_dns::{Message, Name, Record, RecordData, Txt, TYPE_AAAA, TYPE_PTR, TYPE_SRV};
 
 const SERVICE: &str = "_nmos-query._tcp";
 
@@ -969,5 +969,48 @@ fn one_that_is_listed_and_not_whole_is_said_to_be_so() {
             (n.state(), n.b.incomplete().count()),
             (DomainState::Has(1), 0)
         );
+    }
+}
+
+#[test]
+fn a_server_that_fails_for_ipv6_only_holds_nothing_back() {
+    // (RFC 4074 describes such servers.) An error, or silence.
+    for silent in [false, true] {
+        let with = |ip: &str| Zone::default().registry("hall", ip, 80);
+        let says = |zone: Zone, fails: bool| {
+            move |ask: &Ask| {
+                let mut m = zone.answer(&ask.query);
+                if fails && m.questions[0].record_type == TYPE_AAAA {
+                    m.rcode = 2;
+                    m.answers.clear();
+                    return (!silent).then(|| m.write().unwrap());
+                }
+                m.write().ok()
+            }
+        };
+        let mut n = Net::new(&[1]);
+        let found = n.run(60_000, &says(with("192.0.2.1"), true));
+        assert_eq!(words(&found), ["found hall at [192.0.2.1]:80"]);
+        // Confirmed by every round, and followed where it goes.
+        assert_eq!(n.run(400_000, &says(with("192.0.2.1"), true)), []);
+        let moved = n.run(560_000, &says(with("192.0.2.9"), true));
+        assert_eq!(words(&moved), ["updated hall at [192.0.2.9]:80"]);
+        // An IPv6 address that was known stays while only that is not
+        // answered, and goes when the server says that there is none.
+        let host = "hall.example.com";
+        let both = with("192.0.2.9").with(host, 120, address("2001:db8::9"));
+        let more = n.run(700_000, &says(both.clone(), false));
+        assert_eq!(
+            words(&more),
+            ["updated hall at [192.0.2.9, 2001:db8::9]:80"]
+        );
+        let moved = n.run(840_000, &says(with("192.0.2.1"), true));
+        assert_eq!(
+            words(&moved),
+            ["updated hall at [192.0.2.1, 2001:db8::9]:80"]
+        );
+        let less = n.run(980_000, &says(with("192.0.2.1"), false));
+        assert_eq!(words(&less), ["updated hall at [192.0.2.1]:80"]);
+        assert!(n.b.services().all(|s| s.unconfirmed_since.is_none()));
     }
 }

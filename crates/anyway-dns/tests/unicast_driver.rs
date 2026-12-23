@@ -206,30 +206,36 @@ fn a_mistake_is_said_at_the_start_and_events_that_nobody_takes_are_bounded() {
     ] {
         assert_eq!(made.err().unwrap().kind(), std::io::ErrorKind::InvalidInput);
     }
-    let server = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-    let mut config = DnsBrowseConfig::default();
-    config.servers = Some(vec![server.local_addr().unwrap()]);
-    config.domains = Some(vec![name("example.com")]);
-    (config.limits.max_instances, config.limits.max_events) = (80, 2);
-    std::thread::spawn(move || {
-        let (zone, mut buf) = (zone(80), [0; 2048]);
-        while let Ok((length, from)) = server.recv_from(&mut buf) {
-            let m = answer(&zone, &buf[..length]);
-            server.send_to(&m.write().unwrap(), from).unwrap();
+    for max_events in [2, 256] {
+        let server = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let mut config = DnsBrowseConfig::default();
+        config.servers = Some(vec![server.local_addr().unwrap()]);
+        config.domains = Some(vec![name("example.com")]);
+        (config.limits.max_instances, config.limits.max_events) = (80, max_events);
+        std::thread::spawn(move || {
+            let (zone, mut buf) = (zone(80), [0; 2048]);
+            while let Ok((length, from)) = server.recv_from(&mut buf) {
+                let m = answer(&zone, &buf[..length]);
+                server.send_to(&m.write().unwrap(), from).unwrap();
+            }
+        });
+        let browse = DnsBrowse::start(SERVICE, config).unwrap();
+        let from = Instant::now();
+        while browse.state().services.len() < 80 {
+            assert!(from.elapsed() < LONG, "{:?}", browse.state());
+            std::thread::sleep(Duration::from_millis(20));
         }
-    });
-    let browse = DnsBrowse::start(SERVICE, config).unwrap();
-    let from = Instant::now();
-    while browse.state().services.len() < 80 {
-        assert!(from.elapsed() < LONG, "{:?}", browse.state());
-        std::thread::sleep(Duration::from_millis(20));
+        let state = browse.state();
+        assert!(browse.is_running() && state.trouble.is_none() && state.incomplete.is_empty());
+        let events: Vec<_> =
+            std::iter::from_fn(|| browse.recv_timeout(Duration::from_secs(1))).collect();
+        // (Those that did not fit in the channel come soon after the others.)
+        let dropped = events.contains(&UnicastEvent::EventsDropped);
+        match max_events {
+            2 => assert!(dropped && events.len() < 70, "{}", events.len()),
+            _ => assert!(!dropped && events.len() == 80, "{}", events.len()),
+        }
     }
-    let state = browse.state();
-    assert!(browse.is_running() && state.trouble.is_none() && state.incomplete.is_empty());
-    let events: Vec<_> =
-        std::iter::from_fn(|| browse.recv_timeout(Duration::from_secs(1))).collect();
-    assert!(events.contains(&UnicastEvent::EventsDropped));
-    assert!(events.len() < 70, "{}", events.len());
 }
 
 /// A real dnsmasq as it comes: it gives its own names a time to live of 0.

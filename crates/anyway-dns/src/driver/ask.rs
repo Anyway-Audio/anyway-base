@@ -34,6 +34,8 @@ use crate::unicast::{
 const LOOK_AGAIN: Duration = Duration::from_secs(30);
 /// How often the sockets of open questions are looked at.
 const HEAR_EVERY: Duration = Duration::from_millis(10);
+/// How often a full channel is looked at, for the events that wait.
+const TELL_AGAIN: Duration = Duration::from_millis(100);
 /// The longest answer over UDP that is read: more than was asked for.
 const MOST_BYTES: usize = 4_096;
 /// Events that wait in the channel; more wait in the browser, bounded by
@@ -230,6 +232,9 @@ impl Run {
             let mut wait = due.min(look_at.saturating_duration_since(Instant::now()));
             if !self.open.is_empty() {
                 wait = wait.min(HEAR_EVERY);
+            }
+            if self.waiting.is_some() {
+                wait = wait.min(TELL_AGAIN);
             }
             match stopped.recv_timeout(wait) {
                 Err(RecvTimeoutError::Timeout) => {}

@@ -322,7 +322,8 @@ struct Listed {
 struct Host {
     name: Name,
     addresses: Vec<IpAddr>,
-    unsure: bool,
+    /// Nobody answered about its IPv4, or its IPv6 addresses.
+    unsure: [bool; 2],
 }
 
 #[derive(Debug, Clone, Default)]
@@ -846,7 +847,8 @@ impl UnicastBrowser {
             l.unsure |= l.name == *name;
         }
         for h in &mut round.hosts {
-            h.unsure |= h.name == *name;
+            let v6 = usize::from(o.question.record_type == TYPE_AAAA);
+            h.unsure[v6] |= h.name == *name;
         }
     }
 
@@ -944,7 +946,7 @@ impl UnicastBrowser {
                 round.hosts.push(Host {
                     name: host.clone(),
                     addresses: Vec::new(),
-                    unsure: false,
+                    unsure: [false; 2],
                 });
             }
         }
@@ -980,9 +982,19 @@ impl UnicastBrowser {
                     .srv
                     .as_ref()
                     .and_then(|(.., name)| round.hosts.iter().find(|h| h.name == *name));
-                let unsure = l.unsure || host.is_some_and(|h| h.unsure);
+                let silent = host.map_or([false; 2], |h| h.unsure);
+                let unsure = l.unsure || silent != [false; 2];
                 let mut addresses = host.map(|h| h.addresses.clone()).unwrap_or_default();
+                let before = d.found.iter().find(|f| f.name == l.name && unsure);
+                // Some servers fail for IPv6 only (RFC 4074): that holds back
+                // nothing else. What was known of it stays beside the rest.
+                if !addresses.is_empty() {
+                    let same = |f: &&DomainService| host.is_some_and(|h| h.name == f.host);
+                    let old = before.filter(same).into_iter().flat_map(|f| &f.addresses);
+                    addresses.extend(old.filter(|a| silent[usize::from(a.is_ipv6())]));
+                }
                 addresses.sort_unstable();
+                addresses.dedup();
                 let whole = match (l.srv, l.txt) {
                     (None, _) => Err(Missing::Srv),
                     (_, None) => Err(Missing::Txt),
@@ -1002,16 +1014,16 @@ impl UnicastBrowser {
                         })
                     }
                 };
-                // Of one that is listed and of which not all was answered,
-                // what was known stays, not confirmed.
-                let before = d.found.iter().find(|f| f.name == l.name && unsure);
                 match (before, whole) {
-                    (Some(before), _) => {
+                    (_, Ok(service)) => found.push(service),
+                    // Of one that is listed, and of which nobody answered
+                    // about something it needs, what was known stays, not
+                    // confirmed.
+                    (Some(before), Err(_)) => {
                         let mut before = before.clone();
                         before.unconfirmed_since.get_or_insert(now);
                         found.push(before);
                     }
-                    (None, Ok(service)) => found.push(service),
                     (None, Err(missing)) => incomplete.push(Incomplete {
                         name: l.name,
                         missing,
