@@ -43,7 +43,9 @@ impl Through {
 /// and the connection is made from that address. What this cannot tell is
 /// that the same card with the same address is in another network by now: a
 /// caller for whom that counts watches the link, and answers
-/// [`Through::Refuse`].
+/// [`Through::Refuse`]. Of a link-local address (fe80::, and 169.254/16 on
+/// Windows) it is not told once the connection stands that its link is lost
+/// since: only that caller notices.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Interface {
     index: NonZeroU32,
@@ -257,13 +259,11 @@ mod tests {
         }
     }
 
-    /// A link-local address is bound with its interface's number, and only
-    /// where that interface has it.
+    /// A link-local address of this machine, and its interface's number.
     #[cfg(target_os = "linux")]
-    #[tokio::test]
-    async fn a_link_local_address_is_one_of_its_interface() {
+    fn own_link_local() -> Option<(NonZeroU32, std::net::Ipv6Addr)> {
         let all = std::fs::read_to_string("/proc/net/if_inet6").unwrap_or_default();
-        let own = all.lines().find_map(|line| {
+        all.lines().find_map(|line| {
             let mut words = line.split_whitespace();
             let ip = u128::from_str_radix(words.next()?, 16).ok()?;
             let index = u32::from_str_radix(words.next()?, 16).ok()?;
@@ -272,8 +272,48 @@ mod tests {
             let ip = std::net::Ipv6Addr::from(ip);
             let good = ip.is_unicast_link_local() && flags & 0x48 == 0;
             good.then_some((NonZeroU32::new(index)?, ip))
-        });
-        let Some((index, ip)) = own else {
+        })
+    }
+
+    /// A URL that names this machine by a link-local address does not reach
+    /// it, by whatever interface and from whatever address of its own.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn this_machine_is_not_reached_by_a_link_local_address() {
+        let Some((index, ip)) = own_link_local() else {
+            std::eprintln!("skipped: no link-local address here");
+            return;
+        };
+        let at = SocketAddrV6::new(ip, 0, 0, index.get());
+        let listener = tokio::net::TcpListener::bind(at).await.unwrap();
+        let mut to = at;
+        to.set_port(listener.local_addr().unwrap().port());
+        // From itself, and from every other address that interface has.
+        let all = if_addrs::get_if_addrs().unwrap().into_iter();
+        let all = all.filter(|i| i.index == Some(index.get()) && i.ip().is_ipv6());
+        let mut ways: Vec<Through> = all
+            .map(|i| Through::Interface(Interface::new(index, i.ip())))
+            .collect();
+        ways.push(Through::Interface(Interface::new(index, ip.into())));
+        ways.push(Through::Routes);
+        for way in ways {
+            let client = Client::new(|_| true).with_loopback();
+            let client = client.with_interfaces(move |_| way);
+            let url = Url::parse("http://192.0.2.1/").unwrap().found_at(to.into());
+            let call = client.send(Request::get(url));
+            assert_eq!(call.await.unwrap_err(), Error::NotAdmitted, "{way:?}");
+        }
+        let heard = std::time::Duration::from_millis(200);
+        let heard = tokio::time::timeout(heard, listener.accept()).await;
+        assert!(heard.is_err(), "not even a connection");
+    }
+
+    /// A link-local address is bound with its interface's number, and only
+    /// where that interface has it.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_link_local_address_is_one_of_its_interface() {
+        let Some((index, ip)) = own_link_local() else {
             std::eprintln!("skipped: no link-local address here");
             return;
         };
@@ -307,6 +347,14 @@ mod tests {
         let [a, b, c, d] = own.octets();
         let another = Interface::new(index, IpAddr::from([a, b, c, d ^ 1]));
         assert!(socket(to, another).is_err());
+        // And a URL that names it does not reach this machine.
+        for way in [Through::Routes, Through::Interface(by)] {
+            let client = Client::new(|_| true).with_loopback();
+            let client = client.with_interfaces(move |_| way);
+            let url = Url::parse(&std::format!("http://{to}/")).unwrap();
+            let call = client.send(Request::get(url));
+            assert_eq!(call.await.unwrap_err(), Error::NotAdmitted, "{way:?}");
+        }
     }
 
     /// Not a test: by which of this computer's interfaces an address

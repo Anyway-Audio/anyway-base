@@ -16,6 +16,8 @@ repository and are in
   more when the connection stands, before anything is sent. A connect may
   wait for 3 s, and a computer that was carried to another network meanwhile
   sent its request to whoever had that address there.
+- `anyway-http` (`client`): this machine's link-local addresses are known as
+  its own, and not called without `with_own_addresses`.
 - `anyway-http` (`client`): `Client::with_interfaces`, for a connection that
   has to go out of one interface (`Through`, `Interface`: its index and an
   address it has) whatever the routes say, and `Error::Interface` where the
