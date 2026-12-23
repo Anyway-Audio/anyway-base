@@ -12,6 +12,11 @@ repository and are in
 
 ## Unreleased
 
+- The gates: `scripts/check-doc-links.py` fails when a Markdown file
+  links to a file that is not in the repository. It does not check
+  headings (`#...`) or addresses outside the repository. The same file
+  as Anyway Stream's.
+
 - Releasing: `publish.yml` has a new input, `ref`, for a dry run before
   the tag exists: the full id of a commit on main, checked in place of
   the tag's code. A run that publishes refuses it.

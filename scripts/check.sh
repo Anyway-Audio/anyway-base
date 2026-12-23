@@ -69,6 +69,8 @@ scripts/test-privacy-scan.sh
 scripts/test-fuzz-quiet.sh
 scripts/privacy-scan.sh
 scripts/check-licence-notice.sh
+python3 -I scripts/check-doc-links.py --self-test
+python3 -I scripts/check-doc-links.py
 scripts/check-cla.sh --self-test
 scripts/check-packages.sh
 scripts/check-deprecations.sh
