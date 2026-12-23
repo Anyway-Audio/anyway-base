@@ -35,6 +35,7 @@
 //! # Ok(()) }
 //! ```
 
+mod interface;
 mod names;
 mod reach;
 mod request;
@@ -66,6 +67,7 @@ use crate::answer::{self, Fault};
 pub use crate::answer::{Head, MAX_ANSWER_HEAD_BYTES};
 use crate::authority::Key;
 use crate::prefix::canonical;
+pub use interface::Interface;
 pub use names::{Addresses, NameFault, Names, SystemNames};
 use reach::Reach;
 pub use request::{DEFAULT_LIMIT, DEFAULT_TIME, Request};
@@ -100,6 +102,10 @@ pub enum Error {
     NoTls,
     /// No connection could be made.
     NoConnection,
+    /// It has to go out of one interface
+    /// ([`Client::with_interfaces`]), and the system does not let this
+    /// program bind it to that one, or has it no more. Nothing was sent.
+    Interface,
     /// The server's certificate is not one that is trusted for that host,
     /// or there is no TLS there.
     Certificate,
@@ -125,6 +131,9 @@ impl fmt::Display for Error {
             Error::NotAdmitted => f.write_str("not an address that may be called from here"),
             Error::NoTls => f.write_str("nobody is trusted here for TLS"),
             Error::NoConnection => f.write_str("no connection"),
+            Error::Interface => {
+                f.write_str("the system does not let it go out of the interface it has to")
+            }
             Error::Certificate => f.write_str("its certificate is not trusted"),
             Error::Timeout => f.write_str("no answer in time"),
             Error::Closed => f.write_str("the connection ended before the answer"),
@@ -178,12 +187,15 @@ pub struct Opened {
 
 type Admits = dyn Fn(SocketAddr) -> bool + Send + Sync;
 
+type Interfaces = dyn Fn(SocketAddr) -> Option<Interface> + Send + Sync;
+
 /// Sends requests. Cheap to clone; it holds no connection.
 #[derive(Clone)]
 pub struct Client {
     admits: Arc<Admits>,
     reach: Reach,
     names: Option<Arc<dyn Names>>,
+    interfaces: Option<Arc<Interfaces>>,
     #[cfg(feature = "tls")]
     tls: Option<Arc<rustls::ClientConfig>>,
 }
@@ -209,6 +221,7 @@ impl Client {
             admits: Arc::new(admits),
             reach: Reach::default(),
             names: None,
+            interfaces: None,
             #[cfg(feature = "tls")]
             tls: None,
         }
@@ -235,6 +248,25 @@ impl Client {
     #[must_use]
     pub fn with_names(mut self, names: Arc<dyn Names>) -> Client {
         self.names = Some(names);
+        self
+    }
+
+    /// With a word on the interface that a connection to an address goes out
+    /// of, whatever the system's routes say: for what was heard on one
+    /// interface of a computer that has two in subnets of the same numbers.
+    /// `None`: by the routes. It is asked after `admits`, for the same
+    /// address, right before the connection.
+    ///
+    /// The call fails ([`Error::Interface`]), and nothing is sent, where the
+    /// system refuses, and where the interface with that index does not have
+    /// that address now ([`Interface`]). Linux from 5.7, macOS and Windows;
+    /// any other system refuses.
+    #[must_use]
+    pub fn with_interfaces(
+        mut self,
+        which: impl Fn(SocketAddr) -> Option<Interface> + Send + Sync + 'static,
+    ) -> Client {
+        self.interfaces = Some(Arc::new(which));
         self
     }
 
@@ -359,9 +391,15 @@ impl Client {
         for addr in admitted {
             let until = by.min(after(CONNECT_TIMEOUT));
             let connected = timeout_at(until, async {
-                let stream = TcpStream::connect(addr)
-                    .await
-                    .map_err(|_| Error::NoConnection)?;
+                let of = |which: &Arc<Interfaces>| which(plain_v4(addr));
+                let stream = match self.interfaces.as_ref().and_then(of) {
+                    Some(by) => {
+                        let socket = interface::socket(addr, by);
+                        socket.map_err(|_| Error::Interface)?.connect(addr).await
+                    }
+                    None => TcpStream::connect(addr).await,
+                };
+                let stream = stream.map_err(|_| Error::NoConnection)?;
                 let ends = stream
                     .local_addr()
                     .and_then(|l| Ok((l, stream.peer_addr()?)));

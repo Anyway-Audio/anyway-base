@@ -12,6 +12,12 @@ repository and are in
 
 ## Unreleased
 
+- `anyway-http` (`client`): `Client::with_interfaces`, for a connection that
+  has to go out of one interface (`Interface`: its index and an address it
+  has) whatever the routes say, and `Error::Interface` where the system
+  refuses or that interface is not there now. The crate has one `unsafe`
+  block, on Windows only, for the socket option there.
+
 - **Added** `anyway-http`: `goodbye` (feature `tokio`), the end of a
   connection, so that what was written last arrives. A socket closed with
   bytes of its peer unread is reset, and on Windows the peer then loses what

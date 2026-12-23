@@ -38,9 +38,13 @@ serde_json = { version = "1.0.157", default-features = false, features = ["std"]
 base64ct = { version = "1.8.0", default-features = false, features = ["alloc"], optional = true }
 # Bounds the system's send buffer of a long answer; tokio has it already.
 # MIT OR Apache-2.0.
-socket2 = { version = "0.6", optional = true }
+socket2 = { version = "0.6.7", features = ["all"], optional = true }
 # The local subnets of the peer filter. MIT OR BSD-3-Clause.
 if-addrs = { version = "0.16", optional = true }
+
+# One socket option that socket2 does not have (client::interface).
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.101", optional = true, features = ["Win32_Networking_WinSock"] }
 
 [features]
 default = []
@@ -62,7 +66,7 @@ auth = ["tls", "dep:ring", "dep:serde_json", "dep:base64ct"]
 # The client's side (module client): requests and the opening of a
 # WebSocket, under the same bounds; https and wss with `tls` on too. ring
 # for random bytes and the WebSocket handshake's hash.
-client = ["tokio", "dep:ring", "dep:base64ct"]
+client = ["tokio", "dep:ring", "dep:base64ct", "dep:windows-sys"]
 
 [dev-dependencies]
 base64ct = { version = "1.8.0", default-features = false, features = ["alloc"] }
