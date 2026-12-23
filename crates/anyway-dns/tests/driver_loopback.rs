@@ -655,12 +655,15 @@ fn what_a_browse_holds_is_told_beside_what_is_answered() {
     let quick = desk.lookup(&name, LookupFor::Reading, within).unwrap();
     assert_eq!((quick.addresses.len(), quick.conflict), (1, false));
     // The other answers, without taking the first one's place.
-    let lookup = desk
+    let mut lookup = desk
         .start_lookup(&name, LookupFor::Changing, within)
         .unwrap();
     std::thread::sleep(Duration::from_millis(400));
     assert!(lookup.try_wait().is_none());
     say(vec![address(2, false)]);
+    std::thread::sleep(Duration::from_millis(2_500));
+    let gave = lookup.try_wait().expect("done by now");
+    assert_eq!(lookup.try_wait(), Some(gave), "the same again");
     let both = lookup.wait().unwrap();
     assert_eq!((both.addresses.len(), both.conflict), (2, true), "{both:?}");
 }

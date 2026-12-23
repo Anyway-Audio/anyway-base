@@ -17,8 +17,8 @@ repository and are in
   `Mdns::lookup(host, purpose, within)`, `Mdns::start_lookup`, and
   `lookup::Lookups`, the state machine with no I/O. It asks for A and AAAA
   records together and gives every address it is told, with its interface;
-  more than one of a kind on one network is a `conflict`, not chosen
-  between. `LookupFor::Reading` is quick; `LookupFor::Changing` listens for
+  two IPv4 or two link-local IPv6 addresses on one network are a
+  `conflict`, not chosen between. `LookupFor::Reading` is quick; `LookupFor::Changing` listens for
   1.1 s, for a caller about to change something on the device.
 - `anyway-dns`, browsing: **devices that lose their power give their
   places to new ones.** An instance's SRV and address live two minutes,

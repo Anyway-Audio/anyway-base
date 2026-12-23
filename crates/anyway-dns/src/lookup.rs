@@ -81,6 +81,12 @@ pub enum LookupFor {
     /// To read or show something: quick.
     Reading,
     /// To change something: listens for whoever else has the name.
+    ///
+    /// The caller must check who answers at the address all the same,
+    /// before it changes anything: that it is the device it means, by
+    /// something only that device says. A second device is not noticed that
+    /// tells nothing but global IPv6 addresses, is on another network, or is
+    /// silent; and nobody who forges answers can be told from a device.
     Changing,
 }
 
@@ -134,11 +140,18 @@ pub struct HostAddresses {
     /// each, or two devices on two networks: that cannot be told apart
     /// here, and is not a `conflict`.
     pub addresses: Vec<HostAddress>,
-    /// There were two addresses of one kind on one interface, or more than
-    /// are given: two devices with one name (RFC 6762 §9), one that moved a
-    /// moment ago, one with two addresses, or somebody who forges answers.
-    /// These look the same. Choosing one would be a guess: change nothing
-    /// on the strength of it.
+    /// There were two IPv4 addresses or two link-local IPv6 addresses on
+    /// one interface, or more than are given: two devices with one name
+    /// (RFC 6762 §9), one that moved a moment ago, one with two IPv4
+    /// addresses, or somebody who forges answers. These look the same.
+    /// Choosing one would be a guess: change nothing on the strength of it.
+    ///
+    /// Several global IPv6 addresses are common for one device and are no
+    /// conflict; a second device shows by its own link-local address. **Two
+    /// devices that tell nothing but global IPv6 addresses are not
+    /// noticed.** Nor is a second one that a browse heard from in the last
+    /// 10 s, for [`LookupFor::Reading`]: its record has taken the first
+    /// one's place in the browse.
     pub conflict: bool,
     /// There were more than [`LookupLimits::max_answers`]; then `conflict`
     /// too.
@@ -155,8 +168,14 @@ impl HostAddresses {
         let mut addresses: Vec<HostAddress> = told.into_iter().collect();
         addresses.sort_unstable();
         addresses.dedup();
+        // A host has one address of each of these on a network, as a rule.
+        // Of global IPv6 addresses it often has several.
+        let one_each = |a: &&HostAddress| match a.address {
+            IpAddr::V4(_) => true,
+            IpAddr::V6(a) => a.is_unicast_link_local(),
+        };
         let mut kinds: BTreeMap<(IfIndex, bool), usize> = BTreeMap::new();
-        for a in &addresses {
+        for a in addresses.iter().filter(one_each) {
             *kinds.entry((a.interface, a.address.is_ipv4())).or_default() += 1;
         }
         (!addresses.is_empty()).then_some(HostAddresses {
@@ -194,7 +213,8 @@ pub enum LookupError {
     NoAnswer,
     /// A host answered that it has neither an A nor an AAAA record.
     NoAddress,
-    /// Too many lookups at once: see [`LookupLimits`].
+    /// Too many lookups at once: see [`LookupLimits`]. The name was not
+    /// asked for: nothing is known of it.
     Busy,
 }
 
@@ -409,10 +429,13 @@ impl Lookups {
         }
         let ends = |n: &Asked, w: &Waiter| n.done_at(w).unwrap_or(u64::MAX).min(w.deadline);
         let names = self.names.iter().filter(|n| !n.waiting.is_empty());
+        let queue = names.clone().any(|n| !n.placed);
         names
             .flat_map(|n| {
                 let ask = n.asks().then_some(n.next_at);
-                n.waiting.iter().map(|w| ends(n, w)).chain(ask)
+                let lets_go = n.tired_at().filter(|_| queue);
+                let ends = n.waiting.iter().map(move |w| ends(n, w));
+                ends.chain(ask).chain(lets_go)
             })
             .min()
     }
@@ -449,7 +472,7 @@ impl Lookups {
                 return;
             };
             if placed >= self.limits.max_names.max(1) {
-                let tired = |n: &&mut Asked| n.placed && n.unanswered >= TRIES && n.next_at <= now;
+                let tired = |n: &&mut Asked| n.tired_at().is_some_and(|at| at <= now);
                 let tired = self.names.iter_mut().filter(tired);
                 let Some(tired) = tired.min_by_key(|n| n.queued) else {
                     return;
@@ -499,19 +522,26 @@ impl Lookups {
 
     fn run(&mut self, now: u64) {
         self.forget(now);
+        let asked_on = !self.interfaces.is_empty();
         for asked in &mut self.names {
             let ends = |w: &Waiter| {
                 let done = asked.done_at(w).is_some_and(|at| at <= now);
                 (done || w.deadline <= now).then_some(!done)
             };
-            let ended: Vec<(LookupId, bool)> = asked
+            let ended: Vec<(Waiter, bool)> = asked
                 .waiting
                 .iter()
-                .filter_map(|w| Some((w.id, ends(w)? && w.purpose == LookupFor::Changing)))
+                .filter_map(|w| Some((*w, ends(w)?)))
                 .collect();
-            for (id, cut_short) in ended {
-                self.done.push_back((id, asked.outcome(cut_short)));
-                asked.waiting.retain(|w| w.id != id);
+            for (waiter, early) in ended {
+                let cut_short = early && waiter.purpose == LookupFor::Changing;
+                let outcome = match asked.outcome(cut_short) {
+                    // It waited for a place all the while.
+                    Err(_) if waiter.asked.is_none() && asked_on => Err(LookupError::Busy),
+                    outcome => outcome,
+                };
+                self.done.push_back((waiter.id, outcome));
+                asked.waiting.retain(|w| w.id != waiter.id);
             }
         }
         self.place(now);
@@ -560,6 +590,15 @@ impl Asked {
         let answered = self.heard.as_ref().is_some_and(|h| h.first.is_some());
         let wants = |w: &Waiter| w.purpose == LookupFor::Changing || !answered;
         self.placed && self.waiting.iter().any(wants)
+    }
+
+    /// When it lets go of its place, if another waits for one: a second
+    /// after the last of [`TRIES`] questions in vain.
+    fn tired_at(&self) -> Option<u64> {
+        let tried = self.placed && self.unanswered >= TRIES;
+        self.last
+            .filter(|_| tried)
+            .map(|l| l.saturating_add(SECOND))
     }
 
     /// When `waiter` has heard enough, if anything was heard.
@@ -670,6 +709,9 @@ mod tests {
     fn v4(n: u8) -> IpAddr {
         IpAddr::V4(Ipv4Addr::new(192, 0, 2, n))
     }
+
+    /// The first 16 bits of a link-local IPv6 address (RFC 4291 §2.5.6).
+    const LINK_LOCAL: u16 = 0xfe80;
 
     fn v6(n: u16) -> IpAddr {
         IpAddr::V6(Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, n))
@@ -846,7 +888,12 @@ mod tests {
             conflict(&[(IF1, 1, &[v4(1)]), (IF1, 1, &[v4(2)])]),
             (both, true)
         );
-        assert!(conflict(&[(IF1, 1, &[v6(1)]), (IF1, 2, &[v6(2)])]).1);
+        // An ordinary device has a link-local IPv6 address and some others.
+        let own = |n: u16| IpAddr::V6(Ipv6Addr::new(LINK_LOCAL, 0, 0, 0, 0, 0, 0, n));
+        let dual = [v4(1), own(1), v6(1), v6(2)];
+        assert!(!conflict(&[(IF1, 1, &dual)]).1, "one device");
+        assert!(conflict(&[(IF1, 1, &dual), (IF1, 2, &[own(2), v6(3)])]).1);
+        assert!(!conflict(&[(IF1, 1, &[own(1)]), (IF2, 1, &[own(2)])]).1);
         assert!(
             !conflict(&[(IF1, 1, &[v4(1)]), (IF1, 2, &[v4(1)])]).1,
             "the same"
@@ -1009,20 +1056,23 @@ mod tests {
                 .unwrap()
                 .placed
         };
-        run(&mut l, 10, 6_000);
-        assert!(!amp(&l), "the third question has its time to be answered");
-        let (sent, _) = run(&mut l, 6_000, 7_300);
+        // One that has not the time to wait is told that it was not asked.
+        let short = l.start(&local("late"), Reading, 3_000, 20).unwrap();
+        let (_, done) = run(&mut l, 20, 4_000);
+        assert_eq!(done, [(3_000, short, Err(LookupError::Busy))]);
+        assert!(!amp(&l), "the third question has its second to be answered");
+        let (sent, _) = run(&mut l, 4_000, 4_400);
         assert!(amp(&l) && !sent.is_empty());
         assert_eq!(l.names.iter().filter(|n| n.placed).count(), 8);
-        answer(&mut l, IF1, 1, &[v4(1)], 7_300);
+        answer(&mut l, IF1, 1, &[v4(1)], 4_400);
         assert_eq!(
-            told(&run(&mut l, 7_300, 7_600).1[0].2),
+            told(&run(&mut l, 4_400, 4_700).1[0].2),
             (vec![v4(1)], false)
         );
         // The one that made room has a place again: nobody else waits.
         assert_eq!(l.names.iter().filter(|n| n.placed).count(), 8);
         assert_eq!(
-            run(&mut l, 7_600, 70_000).1.len(),
+            run(&mut l, 4_700, 70_000).1.len(),
             8,
             "each has its outcome"
         );

@@ -588,6 +588,7 @@ impl Mdns {
             id,
             deadline,
             answer,
+            gave: None,
         })
     }
 
@@ -612,6 +613,8 @@ pub struct LookupHandle {
     id: Option<LookupId>,
     deadline: Instant,
     answer: Receiver<Outcome>,
+    /// What [`LookupHandle::try_wait`] gave.
+    gave: Option<Result<HostAddresses, MdnsError>>,
 }
 
 impl fmt::Debug for LookupHandle {
@@ -622,7 +625,10 @@ impl fmt::Debug for LookupHandle {
 
 impl LookupHandle {
     /// Waits for the outcome, until the deadline given at the start.
-    pub fn wait(self) -> Result<HostAddresses, MdnsError> {
+    pub fn wait(mut self) -> Result<HostAddresses, MdnsError> {
+        if let Some(gave) = self.gave.take() {
+            return gave;
+        }
         // The thread answers by the deadline; it is not trusted to.
         let left = self.deadline.saturating_duration_since(Instant::now());
         match self.answer.recv_timeout(left + 4 * COMMAND_POLL) {
@@ -632,13 +638,16 @@ impl LookupHandle {
         }
     }
 
-    /// The outcome, if it is there.
-    pub fn try_wait(&self) -> Option<Result<HostAddresses, MdnsError>> {
-        match self.answer.try_recv() {
-            Ok(outcome) => Some(outcome.map_err(MdnsError::Lookup)),
-            Err(TryRecvError::Empty) => None,
-            Err(TryRecvError::Disconnected) => Some(Err(MdnsError::Stopped)),
+    /// The outcome, once it is there; the same each time after.
+    pub fn try_wait(&mut self) -> Option<Result<HostAddresses, MdnsError>> {
+        if self.gave.is_none() {
+            self.gave = match self.answer.try_recv() {
+                Ok(outcome) => Some(outcome.map_err(MdnsError::Lookup)),
+                Err(TryRecvError::Empty) => None,
+                Err(TryRecvError::Disconnected) => Some(Err(MdnsError::Stopped)),
+            };
         }
+        self.gave.clone()
     }
 }
 
