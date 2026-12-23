@@ -114,6 +114,18 @@ jobs:
         env:
           ANYWAY_STREAM_MDNS_TESTS: "1"
         run: cargo test -p anyway-dns --features test-hooks --test driver_loopback -- --include-ignored --nocapture
+      # The browse through DNS servers, against one of the test's own on
+      # loopback; and the reading of this machine's own servers.
+      - name: Browsing through a DNS server, on loopback
+        run: cargo test -p anyway-dns --features std --lib --test unicast_driver
+      # A computer that starts before its network: the way to the DNS server
+      # comes up while the browse is asking. In a network namespace, as root.
+      - name: Browsing through a DNS server, the network up after the start
+        run: |
+          test=$(cargo test -p anyway-dns --features std --test unicast_driver --no-run --message-format=json \
+            | jq -r 'select(.target.name? == "unicast_driver") | .executable // empty')
+          sudo unshare -n "$test" --ignored --nocapture --exact \
+            a_browse_started_before_the_network_finds_it_later
       # anyway-analyzer on a capture tcpdump makes of datagrams sent over
       # loopback (an RTP stream and PTP messages in domain 110, to
       # 127.0.0.1) in a network namespace of its own: what a real capture
@@ -175,6 +187,10 @@ jobs:
         env:
           ANYWAY_STREAM_MDNS_TESTS: "1"
         run: cargo test -p anyway-dns --features test-hooks --test driver_loopback -- --include-ignored --nocapture
+      # The browse through DNS servers, against one of the test's own on
+      # loopback; and the reading of this machine's own servers.
+      - name: Browsing through a DNS server, on loopback
+        run: cargo test -p anyway-dns --features std --lib --test unicast_driver
 
   windows:
     name: Windows
@@ -210,6 +226,10 @@ jobs:
         env:
           ANYWAY_STREAM_MDNS_TESTS: "1"
         run: cargo test -p anyway-dns --features test-hooks --test driver_loopback -- --include-ignored --nocapture
+      # The browse through DNS servers, against one of the test's own on
+      # loopback; and the reading of this machine's own servers.
+      - name: Browsing through a DNS server, on loopback
+        run: cargo test -p anyway-dns --features std --lib --test unicast_driver
 
   # A cargo-fuzz target for each parser of network input (fuzz/README.md),
   # built and run on the seed corpus: 60 s each in the full suite, 10 s
@@ -250,7 +270,7 @@ jobs:
           FUZZ_TOOLCHAIN: nightly-2026-12-01
         run: |
           failed=0
-          for target in rtp sdp sap ptp rtsp dns_wire dns_message pcm_decode link http_head http_host http_page http_token http_answer pairing_line pairing_messages pairing_limits key_change trust_book analyzer; do
+          for target in rtp sdp sap ptp rtsp dns_wire dns_message dns_unicast pcm_decode link http_head http_host http_page http_token http_answer pairing_line pairing_messages pairing_limits key_change trust_book analyzer; do
             scripts/fuzz-quiet.sh "$target" "$SECONDS_EACH" "$RUNNER_TEMP/corpus/$target" || failed=1
           done
           exit "$failed"

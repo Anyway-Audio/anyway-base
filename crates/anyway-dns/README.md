@@ -42,8 +42,14 @@ What it holds now:
   state machine with no I/O, for a program that was given the name and
   never browsed for the device. All that is told is given: two devices
   with one name are a `conflict`, not chosen between.
-- `driver` (feature `std`): all three on real IPv4 UDP sockets, run by
-  one thread (below).
+- `unicast`: browsing for a service through a network's DNS servers, in
+  its own domains, as a state machine with no I/O. An answer is believed
+  only about what was asked, and is a candidate and no more: DNSSEC is not
+  checked.
+- `driver` (feature `std`): the browser, the responder and the resolver on
+  real IPv4 UDP sockets, run by one thread (below); and `DnsBrowse`, the
+  browse through DNS servers, on a thread of its own, with the servers and
+  domains the computer is set up with (`system_dns`).
 
 ## Browser
 

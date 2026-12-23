@@ -124,8 +124,10 @@
 //! IPv6; registering through the system's daemon (later tasks); a link
 //! that goes down and up between two rescans is not seen as such.
 
+mod ask;
 mod interfaces;
 mod socket;
+mod system;
 
 use std::boxed::Box;
 use std::collections::BTreeMap;
@@ -140,7 +142,9 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 use std::vec::Vec;
 
+pub use ask::{DnsBrowse, DnsBrowseConfig, DnsBrowseState};
 pub use interfaces::{list_interfaces, InterfaceChoice, InterfaceInfo};
+pub use system::{system_dns, SystemDns};
 
 use crate::browser::{BrowseEvent, BrowseLimits, Browser, Dropped, Held};
 use crate::lookup::{
