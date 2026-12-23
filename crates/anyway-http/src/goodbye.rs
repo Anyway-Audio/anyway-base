@@ -15,6 +15,7 @@
 use std::collections::VecDeque;
 use std::pin::Pin;
 use std::prelude::rust_2024::*;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::task::{Context, Poll, ready};
 use std::time::Duration;
@@ -45,6 +46,8 @@ pub struct Goodbye {
     until: Option<Pin<Box<Sleep>>>,
     ended: bool,
     left: usize,
+    /// Something came since the sending side was ended.
+    heard: bool,
 }
 
 impl Default for Goodbye {
@@ -62,6 +65,7 @@ impl Goodbye {
             until: None,
             ended: false,
             left: bytes,
+            heard: false,
         }
     }
 
@@ -93,14 +97,15 @@ impl Goodbye {
                 return Poll::Ready(());
             }
             self.left = self.left.saturating_sub(n);
+            self.heard = true;
         }
         cx.waker().wake_by_ref();
         Poll::Pending
     }
 
     /// Whether the sending side is ended and nothing came since.
-    pub(crate) fn is_quiet(&self, bytes: usize) -> bool {
-        self.ended && self.left == bytes
+    pub(crate) fn is_quiet(&self) -> bool {
+        self.ended && !self.heard
     }
 }
 
@@ -109,15 +114,26 @@ impl Goodbye {
 /// A connection that says goodbye needs no place among those that are
 /// served: give its place back first. So peers that never close keep nobody
 /// out, however many they are. They wait here, and when one more comes than
-/// may wait, the one that has waited longest is dropped: it had the most
-/// time to read. That one, and only if it still sends, can lose its last
-/// words, as it would with no wait at all.
+/// may wait, one is dropped: the one that has waited longest of those that
+/// have sent nothing since their end was said, which loses nothing by it;
+/// only when all of them have sent something, the one that has waited longest
+/// of all. That one can lose its last words, as it would with no wait at
+/// all. So a flood of connections that never close cuts nobody else short,
+/// unless each of them sends as well.
 ///
 /// Clones are of the same server.
 #[derive(Clone, Debug)]
 pub struct Goodbyes {
     most: usize,
-    waiting: Arc<Mutex<VecDeque<Arc<Notify>>>>,
+    waiting: Arc<Mutex<VecDeque<Arc<Waits>>>>,
+}
+
+/// One that waits.
+#[derive(Debug, Default)]
+struct Waits {
+    leave: Notify,
+    /// Its peer has sent something.
+    heard: AtomicBool,
 }
 
 impl Goodbyes {
@@ -134,11 +150,20 @@ impl Goodbyes {
     where
         S: AsyncRead + AsyncWrite + Unpin,
     {
-        let place = self.place();
-        let mut wanted = std::pin::pin!(place.leave.notified());
-        std::future::poll_fn(|cx| match goodbye.poll(&mut stream, cx) {
-            Poll::Pending => wanted.as_mut().poll(cx),
-            ready => ready,
+        // What was unread is read first, so that it is known who sends.
+        let first = std::future::poll_fn(|cx| Poll::Ready(goodbye.poll(&mut stream, cx)));
+        if first.await.is_ready() {
+            return;
+        }
+        let place = self.place(goodbye.heard);
+        let mut wanted = std::pin::pin!(place.waits.leave.notified());
+        std::future::poll_fn(|cx| {
+            let ends = goodbye.poll(&mut stream, cx);
+            (place.waits.heard).store(goodbye.heard, Ordering::Relaxed);
+            match ends {
+                Poll::Pending => wanted.as_mut().poll(cx),
+                Poll::Ready(()) => Poll::Ready(()),
+            }
         })
         .await;
     }
@@ -148,33 +173,38 @@ impl Goodbyes {
         self.list().len()
     }
 
-    fn place(&self) -> Place<'_> {
-        let leave = Arc::new(Notify::new());
+    fn place(&self, heard: bool) -> Place<'_> {
+        let waits = Arc::new(Waits {
+            leave: Notify::new(),
+            heard: heard.into(),
+        });
         let mut list = self.list();
-        list.push_back(leave.clone());
+        list.push_back(waits.clone());
         while list.len() > self.most {
-            if let Some(oldest) = list.pop_front() {
-                oldest.notify_one();
+            let quiet = |w: &Arc<Waits>| !w.heard.load(Ordering::Relaxed);
+            let goes = list.iter().position(quiet).unwrap_or(0);
+            if let Some(waits) = list.remove(goes) {
+                waits.leave.notify_one();
             }
         }
         drop(list);
-        Place { of: self, leave }
+        Place { of: self, waits }
     }
 
-    fn list(&self) -> MutexGuard<'_, VecDeque<Arc<Notify>>> {
+    fn list(&self) -> MutexGuard<'_, VecDeque<Arc<Waits>>> {
         self.waiting.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
 
-/// One that waits; gone from the list when it is dropped.
+/// A place in the list, given back when it is dropped.
 struct Place<'a> {
     of: &'a Goodbyes,
-    leave: Arc<Notify>,
+    waits: Arc<Waits>,
 }
 
 impl Drop for Place<'_> {
     fn drop(&mut self) {
-        (self.of.list()).retain(|waits| !Arc::ptr_eq(waits, &self.leave));
+        (self.of.list()).retain(|waits| !Arc::ptr_eq(waits, &self.waits));
     }
 }
 
@@ -248,6 +278,51 @@ mod tests {
         let none = Goodbyes::new(0);
         none.say(stream, Goodbye::default()).await;
         assert_eq!(peer.read(&mut [0; 8]).await.unwrap(), 0);
+    }
+
+    /// Forty peers one after another, each sending for 200 ms after its end
+    /// was said, and meanwhile `flood` connections a second that never
+    /// close: how many of the forty could send to their end.
+    async fn ended_well(flood: u64, floods_send: bool) -> usize {
+        let goodbyes = Goodbyes::new(8);
+        let says = goodbyes.clone();
+        let flooding = tokio::spawn(async move {
+            let mut peers = VecDeque::new();
+            loop {
+                tokio::time::sleep(Duration::from_micros(1_000_000 / flood)).await;
+                let (mut peer, stream) = duplex(64);
+                if floods_send {
+                    peer.write_all(b"x").await.unwrap();
+                }
+                peers.push_back(peer);
+                let says = says.clone();
+                tokio::spawn(async move { says.say(stream, Goodbye::default()).await });
+            }
+        });
+        let mut well = 0;
+        for _ in 0..40 {
+            let (mut peer, stream) = duplex(64);
+            let says = goodbyes.clone();
+            tokio::spawn(async move { says.say(stream, Goodbye::default()).await });
+            let mut sent = 0;
+            while sent < 20 && peer.write_all(b"more").await.is_ok() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+                sent += 1;
+            }
+            well += usize::from(sent == 20);
+        }
+        flooding.abort();
+        well
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_flood_that_never_closes_cuts_nobody_short_that_still_sends() {
+        for flood in [20, 50, 1_000] {
+            assert_eq!(ended_well(flood, false).await, 40, "{flood} a second");
+        }
+        // One that sends as well does: only a limit for each address would
+        // hold it, and the listener has the addresses.
+        assert_eq!(ended_well(1_000, true).await, 0);
     }
 
     /// Over sockets, with a peer that goes on sending before it reads: a
