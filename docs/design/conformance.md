@@ -328,9 +328,10 @@ Not departures at all: `--send-on-wifi`, and anonymous AES70 access (a security 
 
 Corrected on 2026-12-22: `--nmos-allow-origin` was in that list. IS-04 and IS-05 ask for CORS headers
 on every answer, and Route gives them only to the pages listed, so it is a departure:
-`nmos.cors-listed`. The safe default stays. Route does not read the conformance setting yet. When it
-does (phase 5), strict must not open the node to every web page unasked; how it carries this row out
-is to be decided then.
+`nmos.cors-listed`. The safe default stays, under strict too: strict never opens a node to every web
+page by itself. Route is to report the row as residual unless the operator gives
+`--nmos-allow-origin '*'`. Route does not read the conformance setting yet (phase 5), and `resolve`
+does not list a row that has a switch as residual, so Route has to add it.
 
 **Count.** 46 departures against the current editions: 35 D, 9 O and 2 X. There are also 5
 older-edition rows and 18 shortfalls. Ten of the D rows and seven of the shortfalls were added on

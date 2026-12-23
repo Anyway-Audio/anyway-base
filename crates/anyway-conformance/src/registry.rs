@@ -871,8 +871,10 @@ pub const DEPARTURES: &[Departure] = &[
              page open in a browser that reaches the node may start, stop and re-route its streams",
             Some("--nmos-allow-origin '*'"),
         ),
-        "Route does not read the conformance setting yet. When it does, strict must not open the \
-         node to every page unasked: how it carries this row out is to be decided then",
+        "Strict never opens the node to every page by itself: under it Route is to keep the safe \
+         default and report this row as residual, unless the operator gives the flag. Route \
+         does not read the conformance setting yet, and resolve() does not list a row that has a \
+         switch as residual: Route has to add it",
     ),
     // --- Opt-in (O): 9 ---
     d(
