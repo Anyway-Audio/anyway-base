@@ -73,12 +73,32 @@ So it is lifted, not written a second time: the browse goes into
 One question a message (PTR, then SRV and TXT, then A and AAAA). TCP when an
 answer is cut short. 2 s for an answer, two tries, then the next server.
 Asked again after the records' time to live, not sooner than 30 s and not
-later than 5 min. A time to live of 0 is not "gone", as in multicast DNS,
+later than 5 min, counted from the list. A time to live of 0 is not "gone", as in multicast DNS,
 but "for this answer only": dnsmasq gives it to all its own names, and the
 first version found nothing there. After a round in which no server answered:
 5 s later, then twice as long each time up to 60 s (a computer may start
 before its network). CNAME records are not followed: the host of an SRV
 record may not be one (RFC 2782).
+
+A zone may list many names that nobody answers about. What is told, and when:
+
+- When all is known it is told together, so a program that takes the best
+  registry has them all to choose from. That is the ordinary case.
+- Once a round has lasted as long as one answer may (2 s), somebody is
+  silent: from then on each that is whole is told as it comes, and who is
+  not in the list any more is told as gone.
+- The list is asked for again when it is due, whether all in it were asked
+  about or not. Those who have waited longest come first in the next round,
+  so each has its turn: with 16 questions at once, 400 dead names delay a
+  new one by some 100 s, and 1,000 by some 4 min.
+- About a name that said nothing nothing more is asked in that round.
+- A list with a record that could not be read ends nobody: it may be the one
+  that names whoever is missing. It is asked for again after 30 s.
+
+There is no switch for this: it serves NMOS and RAVENNA alike. What differs
+by service is said when a browse is made: a subtype
+(`_ravenna_session._sub._rtsp._tcp`), and that TXT records are left out,
+since RAVENNA's zones may have none.
 
 What was found stays while no server confirms it, marked with the time since
 when: no server answers, there are others now, or none. The laptop may have

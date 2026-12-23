@@ -24,6 +24,22 @@ repository and are in
 - `anyway-conformance`: `Standard::Nmos.document()` is "AMWA NMOS", where it
   was a list of documents that went stale. A statement for NMOS names its
   documents in its facts.
+- **Added** `anyway-dns`: a browse through DNS servers (`unicast`,
+  `driver::DnsBrowse`) takes a subtype, as the service's whole name:
+  `_ravenna_session._sub._rtsp._tcp`. And it can leave TXT records out
+  (`UnicastBrowser::leave_txt_out`, `DnsBrowseConfig::no_txt`), for services
+  whose zones have none.
+- `anyway-dns` (`unicast`): names in a zone that nobody answers about hold
+  the others back no longer. Until now nothing was told before each had
+  timed out. Now what is whole is told once 2 s have passed, the list is
+  asked for again when it is due, and those who have waited longest are asked
+  about first. Where all answer, all is told together, as before.
+- **Fixed** `anyway-dns` (`unicast`, in 0.1.0-beta.13 and beta.14): when one
+  record of a DNS server's list could not be read, every service missing from
+  what was read was taken to be gone. In Anyway Control a registry that is
+  there would disappear, for up to five minutes, until a list came that could
+  be read. Now nobody is ended by such a list, and it is asked for
+  again after 30 s.
 
 ## 0.1.0-beta.14
 

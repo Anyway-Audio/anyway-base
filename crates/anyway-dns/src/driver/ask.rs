@@ -59,6 +59,9 @@ pub struct DnsBrowseConfig {
     /// it, or of the only ones there are. Where there are several and none
     /// is for it, it is not asked, and [`DnsBrowseState::trouble`] says so.
     pub domains: Option<Vec<Name>>,
+    /// Whether TXT records are left out
+    /// ([`UnicastBrowser::leave_txt_out`]). Default: no.
+    pub no_txt: bool,
     /// The bounds.
     pub limits: UnicastLimits,
 }
@@ -97,7 +100,8 @@ pub struct DnsBrowse {
 }
 
 impl DnsBrowse {
-    /// Looks for `service` (`_nmos-query._tcp`). It starts without a
+    /// Looks for `service` (`_nmos-query._tcp`, or with a subtype
+    /// `_ravenna_session._sub._rtsp._tcp`). It starts without a
     /// network too, and asks until there is one. Nothing is sent to a
     /// multicast group. Events that nobody takes are left out from some
     /// number on, and [`UnicastEvent::EventsDropped`] says so.
@@ -114,6 +118,7 @@ impl DnsBrowse {
         // A person's own word for both is enough.
         let named = config.servers.is_some() && config.domains.is_some();
         browser.ask_private_names_anywhere(named);
+        browser.leave_txt_out(config.no_txt);
         let mut run = Run {
             browser,
             config,

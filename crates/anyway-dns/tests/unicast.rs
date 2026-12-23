@@ -11,7 +11,7 @@ use anyway_dns::unicast::{
     Ask, DnsNetwork, DomainState, Missing, UnicastBrowser, UnicastError, UnicastEvent as Event,
     UnicastLimits,
 };
-use anyway_dns::{Message, Name, Record, RecordData, Txt, TYPE_AAAA, TYPE_PTR, TYPE_SRV};
+use anyway_dns::{Message, Name, Record, RecordData, Txt, TYPE_AAAA, TYPE_PTR, TYPE_SRV, TYPE_TXT};
 
 const SERVICE: &str = "_nmos-query._tcp";
 
@@ -1013,4 +1013,355 @@ fn a_server_that_fails_for_ipv6_only_holds_nothing_back() {
         assert_eq!(words(&less), ["updated hall at [192.0.2.1]:80"]);
         assert!(n.b.services().all(|s| s.unconfirmed_since.is_none()));
     }
+}
+
+/// A browse for RAVENNA's sessions, as Anyway Stream makes it.
+fn sessions(limits: UnicastLimits) -> Net {
+    let mut n = Net::new(&[]);
+    n.b = UnicastBrowser::new(SESSIONS, limits).unwrap();
+    n.b.leave_txt_out(true);
+    n.b.set_network(0, &network(&[server(1)], &[name("example.com")]));
+    n
+}
+
+const SESSIONS: &str = "_ravenna_session._sub._rtsp._tcp";
+
+fn many() -> UnicastLimits {
+    let mut limits = UnicastLimits::default();
+    (limits.max_instances, limits.at_once) = (1_024, 16);
+    limits.latest = limits.soonest;
+    limits
+}
+
+impl Zone {
+    /// A session as RAVENNA's zones have it: listed by its subtype, and
+    /// without a TXT record.
+    fn session(self, label: &str, ip: &str) -> Zone {
+        let (instance, host) = (
+            format!("{label}._rtsp._tcp.example.com"),
+            "desk.example.com",
+        );
+        self.listed(label)
+            .with(&instance, 0, srv(0, 8554, host))
+            .with(host, 0, address(ip))
+    }
+
+    fn listed(self, label: &str) -> Zone {
+        let instance = format!("{label}._rtsp._tcp.example.com");
+        let list = format!("{SESSIONS}.example.com");
+        self.with(&list, 0, RecordData::Ptr(name(&instance)))
+    }
+
+    /// Answers as a server that says nothing about names it does not have.
+    fn or_silence(&self, query: &[u8]) -> Option<Vec<u8>> {
+        let m = self.answer(query);
+        (m.rcode == 0).then(|| m.write().unwrap())
+    }
+}
+
+#[test]
+fn a_subtype_is_browsed_and_txt_records_may_be_left_out() {
+    let zone = Zone::default().session("Mix", "198.51.100.7");
+    let mut n = sessions(UnicastLimits::default());
+    let events = n.zone(100_000, &zone);
+    assert_eq!(words(&events), ["found Mix at [198.51.100.7]:8554"]);
+    let Event::Found(found) = &events[0] else {
+        panic!()
+    };
+    assert_eq!(found.txt, Txt::default());
+    let txt = |n: &Net| n.asked.iter().any(|(.., kind)| *kind == TYPE_TXT);
+    assert!(!txt(&n), "nor is it asked for");
+    // Else it is a zone half made.
+    let mut n = sessions(UnicastLimits::default());
+    n.b.leave_txt_out(false);
+    assert_eq!(n.zone(100_000, &zone), []);
+    assert!(txt(&n));
+    assert_eq!(n.b.incomplete().next().unwrap().missing, Missing::Txt);
+    for bad in [
+        "._sub._rtsp._tcp",
+        "a.b._sub._rtsp._tcp",
+        "_a._sub._rtsp",
+        "_a._sub._b._sub._rtsp._tcp",
+    ] {
+        let made = UnicastBrowser::new(bad, UnicastLimits::default());
+        assert_eq!(made.err(), Some(UnicastError::BadService), "{bad}");
+    }
+}
+
+/// A caller that takes the best has them all to choose from; but a name that
+/// is dead does not hold back the others for longer than an answer may take.
+#[test]
+fn what_is_whole_is_told_together_or_as_it_comes() {
+    let two = Zone::default()
+        .registry("hall", "198.51.100.3", 8010)
+        .registry("van", "198.51.100.4", 8010);
+    // All answer, each after 100 ms: nothing is told before all is known.
+    let mut n = Net::new(&[1]);
+    let mut open: Vec<(u64, Ask)> = Vec::new();
+    for now in (0..1_000).step_by(50) {
+        n.now = now;
+        let (due, later) = open.into_iter().partition(|(at, _)| now >= at + 100);
+        open = later;
+        for (_, ask) in due {
+            let answer = two.answer(&ask.query).write().unwrap();
+            n.b.answer(now, ask.id, ask.server, &answer);
+        }
+        open.extend(std::iter::from_fn(|| n.next()).map(|ask| (now, ask)));
+        let told = std::iter::from_fn(|| n.b.poll_event()).count();
+        assert!(told == 0 || (told == 2 && open.is_empty()), "{now}: {told}");
+    }
+    assert_eq!(n.state(), DomainState::Has(2));
+
+    // One is dead.
+    let list = format!("{SERVICE}.example.com");
+    let dead = RecordData::Ptr(name(&format!("dead.{SERVICE}.example.com")));
+    let zone = two.clone().with(&list, 120, dead);
+    let mut n = Net::new(&[1]);
+    assert_eq!(n.run(1_999, &|a| zone.or_silence(&a.query)), []);
+    let events = n.run(2_000, &|a| zone.or_silence(&a.query));
+    assert_eq!(events.len(), 2, "{events:?}");
+    assert_eq!(n.state(), DomainState::Has(2));
+    // It is said to lack what it lacks once it was asked for twice, and
+    // nothing is told twice.
+    assert_eq!(n.b.incomplete().count(), 0);
+    assert_eq!(n.run(5_000, &|a| zone.or_silence(&a.query)), []);
+    assert_eq!(n.b.incomplete().next().unwrap().missing, Missing::Srv);
+    let of_dead = n.asked.iter().filter(|(.., kind)| *kind == TYPE_SRV);
+    assert_eq!(of_dead.count(), 4, "the dead one twice, and not its TXT");
+    // One of the good ones goes: that is told early too.
+    let left = Zone::default().registry("van", "198.51.100.4", 8010);
+    let dead = RecordData::Ptr(name(&format!("dead.{SERVICE}.example.com")));
+    let left = left.with(&list, 120, dead);
+    let events = n.run(122_500, &|a| left.or_silence(&a.query));
+    assert_eq!(words(&events), ["lost hall._nmos-query._tcp.example.com"]);
+}
+
+/// A list with a record that cannot be read may name whoever is missing.
+#[test]
+fn a_list_that_is_not_read_whole_loses_nobody() {
+    let zone = Zone::default().session("Mix", "198.51.100.7");
+    for dead in [false, true] {
+        let mut n = sessions(UnicastLimits::default());
+        assert_eq!(n.zone(1_000, &zone).len(), 1);
+        let whole = std::cell::Cell::new(false);
+        let says = |ask: &Ask| {
+            let mut m = zone.answer(&ask.query);
+            if m.questions[0].record_type != TYPE_PTR {
+                return (m.rcode == 0).then(|| m.write().unwrap());
+            }
+            if dead {
+                m.answers = Zone::default().listed("Dead").listed("Mix").0;
+            }
+            if whole.get() {
+                m.answers.pop();
+                return m.write().ok();
+            }
+            let mut bytes = m.write().unwrap();
+            // Its last name ends in a pointer past the message's end.
+            let end = bytes.len();
+            bytes[end - 2..].copy_from_slice(&[0xff, 0xff]);
+            let read = Message::parse(&bytes).unwrap();
+            assert_eq!((read.answers.len(), read.skipped), (usize::from(dead), 1));
+            Some(bytes)
+        };
+        assert_eq!(n.run(100_000, &says), [], "{dead}");
+        assert_eq!(n.state(), DomainState::Has(1));
+        whole.set(true);
+        let events = n.run(200_000, &says);
+        assert_eq!(
+            words(&events),
+            ["lost Mix._rtsp._tcp.example.com"],
+            "{dead}"
+        );
+    }
+}
+
+/// Names that nobody answers about at all; and names whose service is
+/// answered and whose hosts are silent.
+#[test]
+fn dead_names_keep_nobody_out() {
+    let good = Zone::default().session("Mix", "198.51.100.7");
+    for half_dead in [false, true] {
+        let mut dead = Zone::default();
+        for k in 0..400 {
+            dead = dead.listed(&format!("Dead {k}"));
+        }
+        let lists = std::cell::Cell::new(0);
+        let says = |ask: &Ask| {
+            let mut m = good.answer(&ask.query);
+            let question = m.questions[0].clone();
+            if question.record_type == TYPE_PTR {
+                lists.set(lists.get() + 1);
+                // It comes with the second list.
+                let first = lists.get() == 1;
+                m.answers = dead.0.clone();
+                m.answers
+                    .extend(good.0[..1].iter().filter(|_| !first).cloned());
+                return m.write().ok();
+            }
+            if m.rcode != 0 && half_dead && question.record_type == TYPE_SRV {
+                let host = format!("silent.{}", question.name);
+                let service = Record::new(question.name, 0, srv(0, 8554, &host));
+                (m.rcode, m.answers) = (0, vec![service]);
+            }
+            (m.rcode == 0).then(|| m.write().unwrap())
+        };
+        let mut n = sessions(many());
+        let mut at = 0;
+        while n.b.services().next().is_none() {
+            at += 1_000;
+            // (It is behind 400: 16 at a time, 4 s each, from 30 s on.)
+            assert!(at <= 170_000, "half dead {half_dead}: not found");
+            assert!(n.run(at, &says).len() <= 1);
+        }
+        println!("half dead {half_dead}: found after {} s", at / 1_000);
+        // The list was asked for all the while.
+        assert!(lists.get() as u64 >= at / 34_000, "{}", lists.get());
+        // And it stays, confirmed.
+        assert_eq!(n.run(at + 300_000, &says), []);
+        assert_eq!(n.b.services().next().unwrap().unconfirmed_since, None);
+    }
+}
+
+/// For any mix: each that is listed is asked about within a time that follows
+/// from how many there are, and whoever answers is found.
+#[test]
+fn every_name_is_asked_about_in_time_whatever_the_others_are() {
+    let mut worst = (0, 0);
+    for seed in 1..=16u64 {
+        let mut x = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        let mut below = |n: u64| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            (x >> 20) % n
+        };
+        let most = [1_000, 40, 40, 300, 300, 300, 100, 17][(seed % 8) as usize];
+        let whole = below(101);
+        let half = whole + below(101 - whole);
+        let change = [0, 1, 30][below(3) as usize];
+        let kind = |n: u64| n * 37 % 100;
+        // Each is silent for at most 4 s, 16 at once; and once more for those
+        // that were open when a list was due.
+        let bound = 2 * (most / 16 + 2) * 4_000 + 30_000;
+        let mut names: Vec<u64> = (0..most).collect();
+        let mut new = most;
+        let mut n = sessions(many());
+        let mut waits: std::collections::BTreeMap<u64, u64> = Default::default();
+        let mut open: Vec<(u64, Ask)> = Vec::new();
+        let mut last_list = 0;
+        for step in 0..(2 * bound / 200) {
+            n.now = step * 200;
+            let now = n.now;
+            for (_, ask) in std::mem::take(&mut open) {
+                let mut m = Message::parse(&ask.query).unwrap();
+                (m.response, m.edns) = (true, None);
+                let question = m.questions[0].clone();
+                let text = question.name.to_string();
+                let digits: String = text[1..].chars().take_while(char::is_ascii_digit).collect();
+                let of = digits.parse::<u64>().unwrap_or_default();
+                m.answers = match question.record_type {
+                    TYPE_PTR => {
+                        assert!(now - last_list <= 35_000, "seed {seed}: the list waits: {last_list} to {now}, {most} {whole} {half} {change}");
+                        last_list = now;
+                        for _ in 0..change {
+                            let at = below(most) as usize;
+                            waits.remove(&names[at]);
+                            names[at] = new;
+                            new += 1;
+                        }
+                        for one in &names {
+                            waits.entry(*one).or_insert(now);
+                        }
+                        let all = names
+                            .iter()
+                            .map(|n| Zone::default().listed(&format!("s{n}")));
+                        all.flat_map(|z| z.0).collect()
+                    }
+                    TYPE_SRV if kind(of) < half => {
+                        let host = srv(0, 8554, &format!("h{of}.example.com"));
+                        vec![Record::new(question.name, 0, host)]
+                    }
+                    TYPE_SRV => continue,
+                    _ if text.starts_with('s') => Vec::new(),
+                    _ if kind(of) >= whole => continue,
+                    TYPE_AAAA => Vec::new(),
+                    _ => vec![Record::new(question.name, 0, address("198.51.100.7"))],
+                };
+                n.b.answer(now, ask.id, ask.server, &m.write().unwrap());
+            }
+            while let Some(ask) = n.next() {
+                let question = Message::parse(&ask.query).unwrap().questions[0].clone();
+                if question.record_type == TYPE_SRV {
+                    let text = question.name.to_string();
+                    let digits: String =
+                        text[1..].chars().take_while(char::is_ascii_digit).collect();
+                    let since = waits.insert(digits.parse().unwrap(), now);
+                    worst = worst.max((now - since.unwrap_or(now), seed));
+                }
+                open.push((now, ask));
+            }
+            n.b.handle_timeout(now);
+            while n.b.poll_event().is_some() {}
+            for (one, since) in &waits {
+                assert!(
+                    now - since <= bound,
+                    "seed {seed}: s{one} of {most} waits for {} s, {whole} whole, {half} answer \
+                     about the service, {change} change",
+                    (now - since) / 1_000
+                );
+            }
+        }
+        if change == 0 {
+            let good = names.iter().filter(|n| kind(**n) < whole).count();
+            assert_eq!(n.b.services().count(), good, "seed {seed}");
+        }
+    }
+    println!("the longest wait: {} s (seed {})", worst.0 / 1_000, worst.1);
+}
+
+/// Who was asked last when a list fell due is not believed afterwards.
+#[test]
+fn an_answer_to_a_round_that_is_over_is_not_taken() {
+    let mut zone = Zone::default();
+    for k in 0..200 {
+        zone = zone.listed(&format!("Dead {k}"));
+    }
+    let mut n = sessions(many());
+    let old = std::cell::RefCell::new(Vec::new());
+    n.run(29_500, &|ask| {
+        old.borrow_mut().push(ask.clone());
+        zone.or_silence(&ask.query)
+    });
+    n.run(30_500, &|ask| zone.or_silence(&ask.query));
+    for ask in old.into_inner() {
+        let empty = Zone::default().answer(&ask.query).write().unwrap();
+        assert!(!n.b.answer(n.now, ask.id, ask.server, &empty));
+    }
+}
+
+/// Found by the fuzzer: the last question of a round is one that no server
+/// may be asked, and the shortest-lived record has ended by then.
+#[test]
+fn a_round_that_ends_with_a_name_nobody_may_be_asked_begins_anew_at_once() {
+    let list = format!("{SESSIONS}.example.com");
+    let mix = "Mix._rtsp._tcp.example.com";
+    let zone = Zone::default()
+        .with(&list, 300, RecordData::Ptr(name(mix)))
+        .with(mix, 0, srv(0, 8554, "desk.local"));
+    let mut limits = many();
+    limits.latest = 300_000;
+    limits.answer_within = 60_000;
+    let mut n = sessions(limits);
+    let says = |ask: &Ask| zone.answer(&ask.query).write().unwrap();
+    let ask = n.next().unwrap();
+    assert!(n.b.answer(0, ask.id, ask.server, &says(&ask)));
+    let ask = n.next().unwrap();
+    n.now = 40_000;
+    assert!(n.b.answer(n.now, ask.id, ask.server, &says(&ask)));
+    let ask = n.next().expect("the list again");
+    assert_eq!(n.asked.last().unwrap().2, TYPE_PTR);
+    assert_eq!(n.next(), None);
+    assert_eq!(n.b.incomplete().next().unwrap().missing, Missing::Address);
+    assert!(n.b.answer(n.now, ask.id, ask.server, &says(&ask)));
 }
