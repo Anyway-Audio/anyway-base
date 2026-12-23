@@ -175,7 +175,8 @@ pub(crate) async fn read_within<S: AsyncRead + AsyncWrite + Unpin>(
         }
     };
     let (mut request, length) = parse_head_within(&carry[..end], longest).map_err(refused)?;
-    carry.drain(..end);
+    // What stays is what was read past the head, in a buffer of its size.
+    *carry = carry.split_off(end);
     if request.expect_continue
         && carry.len() < length
         && !write_all(stream, b"HTTP/1.1 100 Continue\r\n\r\n").await
@@ -191,6 +192,7 @@ pub(crate) async fn read_within<S: AsyncRead + AsyncWrite + Unpin>(
         if here > 0 {
             make_room(&mut body, here, length, memory).await?;
             body.extend(carry.drain(..here));
+            carry.shrink_to_fit();
         }
         while body.len() < length {
             let mut buf = [0u8; 8192];
@@ -256,6 +258,43 @@ fn refused(status: u16) -> Stop {
 const FIRST_BODY_BYTES: usize = 8 * 1024;
 /// Why a body is refused that there is no memory for.
 pub(crate) const NO_MEMORY: &str = "there is no memory for another request's body now";
+
+/// The pieces of [`write_within`].
+const PIECE_BYTES: usize = 8 * 1024;
+
+/// Writes `parts` within [`WRITE_TIMEOUT`], telling `memory` of each piece
+/// that went; false if it could not, or had to give way.
+pub(crate) async fn write_within<S: AsyncWrite + Unpin>(
+    stream: &mut S,
+    parts: [&[u8]; 2],
+    memory: &Hold,
+) -> bool {
+    let write = async {
+        for mut part in parts {
+            while !part.is_empty() {
+                let n = stream.write(&part[..part.len().min(PIECE_BYTES)]).await?;
+                if n == 0 {
+                    return Err(std::io::ErrorKind::WriteZero.into());
+                }
+                // TLS holds a sealed copy of what the system did not take:
+                // of one piece, not of all.
+                stream.flush().await?;
+                memory.moved();
+                part = &part[n..];
+            }
+        }
+        Ok::<(), std::io::Error>(())
+    };
+    let mut write = std::pin::pin!(timeout(WRITE_TIMEOUT, write));
+    let mut gives_way = std::pin::pin!(memory.wanted());
+    std::future::poll_fn(|cx| {
+        if let Poll::Ready(done) = write.as_mut().poll(cx) {
+            return Poll::Ready(matches!(done, Ok(Ok(()))));
+        }
+        gives_way.as_mut().poll(cx).map(|()| false)
+    })
+    .await
+}
 
 /// Writes bytes within [`WRITE_TIMEOUT`]; false if it could not.
 pub async fn write_all<S: AsyncWrite + Unpin>(stream: &mut S, bytes: &[u8]) -> bool {

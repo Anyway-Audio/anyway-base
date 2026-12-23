@@ -822,7 +822,7 @@ fn room_among_few_handshakes() {
 #[tokio::test]
 async fn limits_are_set_at_once() {
     let ordinary = Limits::default().memory();
-    assert!((30_000_000..36_000_000).contains(&ordinary), "{ordinary}");
+    assert!((56_000_000..60_000_000).contains(&ordinary), "{ordinary}");
     let limits = Limits {
         seats: Some(SeatLimits {
             per_address: 1,
@@ -950,5 +950,113 @@ async fn a_body_is_held_until_the_service_is_done() {
     assert_eq!(status(&ask(at, &get("/go")).await), "200");
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(status(&ask(at, &post("/x", 1, 1)).await), "200");
+    task.abort();
+}
+
+/// Answers with as many bytes as the path says.
+struct Sized;
+
+impl Service for Sized {
+    fn answer(&self, request: &Request, _: SocketAddr) -> Response {
+        let bytes = request.target()[1..]
+            .trim_end_matches("?x")
+            .parse()
+            .unwrap();
+        let mut r = Response::new(200);
+        // In a buffer that is larger than it need be.
+        r.body = Vec::with_capacity(2 * bytes);
+        r.body.resize(bytes, b'y');
+        r.send_body = request.method() != "HEAD";
+        r
+    }
+}
+
+fn answers(answer: usize, answers: usize) -> Limits {
+    Limits {
+        answer,
+        answers,
+        ..Limits::default()
+    }
+}
+
+#[tokio::test]
+async fn an_answer_has_a_limit_to_the_byte() {
+    let limits = answers(100_000, 100_000);
+    let told = Arc::new(Mutex::new(Vec::new()));
+    let tell = told.clone();
+    let make = |s: Server<Sized>| {
+        s.limits(limits)
+            .long_answers(move |a: &LongAnswer| tell.lock().unwrap().push(a.clone()))
+    };
+    let (at, counters, task) = run(Sized, make, ApiOptions::default()).await;
+    let head = ask(at, &get("/20000")).await.len() - 20_000;
+    // One digit more in its length would be one byte more.
+    let most = 100_000 - head;
+    let whole = ask(at, &get(&format!("/{most}"))).await;
+    assert_eq!((status(&whole), whole.len()), ("200", 100_000));
+    assert!(whole[head..].bytes().all(|b| b == b'y'));
+    // Twice: it is told once.
+    for _ in 0..2 {
+        let long = ask(at, &get(&format!("/{}?x", most + 1))).await;
+        assert_eq!(status(&long), "500", "{long}");
+    }
+    let counts = counters.read();
+    assert_eq!((counts.long_answers, counts.refused()), (2, 0));
+    let wanted = LongAnswer {
+        path: format!("/{}", most + 1),
+        bytes: 100_001,
+        limit: 100_000,
+        since: 1,
+    };
+    assert_eq!(*told.lock().unwrap(), [wanted]);
+    // The answers to a HEAD, and those around the first piece's size.
+    let of = get("/50000").replace("GET", "HEAD");
+    let head = ask(at, &of).await;
+    assert!(head.contains("Content-Length: 50000\r\n") && head.ends_with("\r\n\r\n"));
+    for n in (0..3).chain(16_200..16_500) {
+        let answer = ask(at, &get(&format!("/{n}"))).await;
+        let body = answer.split_once("\r\n\r\n").unwrap().1;
+        assert_eq!(body.len(), n);
+    }
+    task.abort();
+}
+
+/// Reads nothing of an answer that the system cannot take whole.
+async fn deaf(at: SocketAddr, bytes: usize) -> TcpStream {
+    let socket = tokio::net::TcpSocket::new_v4().unwrap();
+    socket.set_recv_buffer_size(4096).unwrap();
+    let mut c = socket.connect(at).await.unwrap();
+    c.write_all(get(&format!("/{bytes}")).as_bytes())
+        .await
+        .unwrap();
+    c
+}
+
+/// So many bytes for all answers: one more is told why; a client that does
+/// not read gives way after a second; one that goes gives them back.
+#[tokio::test]
+async fn all_answers_have_a_limit() {
+    // More than a system's buffers take of one connection.
+    const BIG: usize = 20_000_000;
+    let limits = answers(BIG + 1000, BIG + 1000);
+    let (at, counters, task) = run(Sized, |s| s.limits(limits), ApiOptions::default()).await;
+    let gone = deaf(at, BIG).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let refused = ask(at, &get("/50000")).await;
+    assert_eq!(status(&refused), "503");
+    assert!(refused.contains("\r\nRetry-After: 1\r\n"), "{refused}");
+    assert_eq!((counters.read().answers, counters.read().refused()), (1, 1));
+    // A small one needs none of it.
+    assert_eq!(status(&ask(at, &get("/100")).await), "200");
+    drop(gone);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(ask(at, &get("/50000")).await.matches('y').count(), 50_000);
+
+    let mut slow = deaf(at, BIG).await;
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert_eq!(status(&ask(at, &get("/50000")).await), "200");
+    let mut got = Vec::new();
+    let _ = slow.read_to_end(&mut got).await;
+    assert!(got.len() < BIG, "{}", got.len());
     task.abort();
 }

@@ -24,7 +24,7 @@ pub struct Conn {
 enum Inner {
     Plain(TcpStream),
     #[cfg(feature = "tls")]
-    Tls(Box<tokio_rustls::server::TlsStream<TcpStream>>),
+    Tls(Box<tokio_rustls::server::TlsStream<Shaken>>),
 }
 
 impl std::fmt::Debug for Inner {
@@ -49,7 +49,8 @@ impl From<TcpStream> for Conn {
 
 impl Conn {
     #[cfg(feature = "tls")]
-    pub(crate) fn tls(stream: tokio_rustls::server::TlsStream<TcpStream>) -> Conn {
+    pub(crate) fn tls(mut stream: tokio_rustls::server::TlsStream<Shaken>) -> Conn {
+        stream.get_mut().0.left = None;
         Conn {
             inner: Inner::Tls(Box::new(stream)),
         }
@@ -59,7 +60,7 @@ impl Conn {
         match &self.inner {
             Inner::Plain(s) => s,
             #[cfg(feature = "tls")]
-            Inner::Tls(s) => s.get_ref().0,
+            Inner::Tls(s) => &s.get_ref().0.tcp,
         }
     }
 
@@ -81,6 +82,85 @@ impl Conn {
     /// See [`TcpStream::set_nodelay`].
     pub fn set_nodelay(&self, nodelay: bool) -> io::Result<()> {
         self.tcp().set_nodelay(nodelay)
+    }
+}
+
+/// The most a client may send before its TLS handshake is done, in bytes.
+/// A usual client sends 0.5 to 2 kB; without this one could have the TLS
+/// library keep 64 KiB of a first message that never ends.
+#[cfg(feature = "tls")]
+pub(crate) const MAX_HANDSHAKE_BYTES: usize = 8 * 1024;
+
+/// What is below TLS: a connection of which only so much is read until its
+/// handshake is done.
+#[cfg(feature = "tls")]
+pub(crate) struct Shaken {
+    tcp: TcpStream,
+    /// How much more is read of it; `None`: all.
+    left: Option<usize>,
+}
+
+#[cfg(feature = "tls")]
+impl From<TcpStream> for Shaken {
+    fn from(tcp: TcpStream) -> Shaken {
+        Shaken {
+            tcp,
+            left: Some(MAX_HANDSHAKE_BYTES),
+        }
+    }
+}
+
+#[cfg(feature = "tls")]
+impl AsyncRead for Shaken {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let Some(left) = self.left else {
+            return Pin::new(&mut self.tcp).poll_read(cx, buf);
+        };
+        if left == 0 {
+            let why = "too long a TLS handshake";
+            return Poll::Ready(Err(io::Error::new(io::ErrorKind::InvalidData, why)));
+        }
+        let mut part = ReadBuf::new(buf.initialize_unfilled_to(left.min(buf.remaining())));
+        std::task::ready!(Pin::new(&mut self.tcp).poll_read(cx, &mut part))?;
+        let n = part.filled().len();
+        buf.advance(n);
+        self.left = Some(left - n);
+        Poll::Ready(Ok(()))
+    }
+}
+
+#[cfg(feature = "tls")]
+impl AsyncWrite for Shaken {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.tcp).poll_write(cx, buf)
+    }
+
+    fn poll_write_vectored(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        bufs: &[io::IoSlice<'_>],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.tcp).poll_write_vectored(cx, bufs)
+    }
+
+    fn is_write_vectored(&self) -> bool {
+        self.tcp.is_write_vectored()
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.tcp).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.tcp).poll_shutdown(cx)
     }
 }
 

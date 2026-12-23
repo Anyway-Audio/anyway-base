@@ -296,6 +296,11 @@ impl Response {
         }
     }
 
+    /// Whether the body itself is sent.
+    pub(crate) fn sends_body(&self) -> bool {
+        self.send_body && self.status != 204
+    }
+
     /// An error with its reason as plain text.
     pub fn error(status: u16) -> Response {
         let mut r = Response::new(status);
@@ -338,6 +343,15 @@ pub fn reason(status: u16) -> &'static str {
 /// The bytes of an answer. Header values are the handler's own; a CR or LF
 /// in one (there should be none) is written as a space.
 pub fn encode(r: &Response, close: bool) -> Vec<u8> {
+    let mut out = encode_head(r, close);
+    if r.sends_body() {
+        out.extend_from_slice(&r.body);
+    }
+    out
+}
+
+/// [`encode`] without the body.
+pub(crate) fn encode_head(r: &Response, close: bool) -> Vec<u8> {
     let mut out = format!("HTTP/1.1 {} {}\r\n", r.status, reason(r.status)).into_bytes();
     for (name, value) in &r.headers {
         let value: String = value
@@ -354,9 +368,6 @@ pub fn encode(r: &Response, close: bool) -> Vec<u8> {
     } else {
         b"Connection: keep-alive\r\n\r\n"
     });
-    if r.send_body && r.status != 204 {
-        out.extend_from_slice(&r.body);
-    }
     out
 }
 

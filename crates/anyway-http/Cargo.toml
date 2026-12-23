@@ -72,3 +72,7 @@ all-features = true
 [[example]]
 name = "https"
 required-features = ["self-signed"]
+
+[[test]]
+name = "memory"
+required-features = ["self-signed"]

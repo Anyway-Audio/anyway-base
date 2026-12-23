@@ -427,7 +427,7 @@ impl Tls {
     /// The handshake itself, whose turn it is.
     pub(crate) async fn handshake(&self, stream: TcpStream) -> io::Result<Conn> {
         let config = Arc::clone(&self.config.read().unwrap_or_else(|e| e.into_inner()));
-        let stream = tokio_rustls::TlsAcceptor::from(config).accept(stream);
+        let stream = tokio_rustls::TlsAcceptor::from(config).accept(stream.into());
         Ok(Conn::tls(stream.await?))
     }
 }

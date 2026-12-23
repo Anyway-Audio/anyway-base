@@ -181,12 +181,12 @@ rate hold the places for as long as their files last.
   the name the browser used, and a rebinding page passes. Behind a
   proxy, have it pass `Host` through unchanged, or check the name in the
   proxy.
-- **Memory on a small device, at the defaults.** `SeatLimits::default`
-  lets 512 connections in at once, and each may hold a head and a body
-  being read (8 KiB and 256 KiB) and an answer being written: about
-  266 MiB at the worst when each answer is as large as a body may be.
-  A small device lowers `SeatLimits::total` to what it has: 16 seats
-  are about 8 MiB by the same sum.
+- **Memory on a small device, at the defaults.** An API's server holds
+  at most 57.9 MB with them (`api::Limits::memory`; 54.9 MB measured
+  with everything full at once, under TLS). A small device sets lower
+  ones with `api::Server::limits`: 16 seats, 4 handlers and shorter
+  bodies and answers come to 3.8 MB. What the service itself holds, and
+  what its WebSockets queue, is not in it.
 
 How the API listener's rule for newcomers does at its defaults (512
 seats; measured in a network namespace, every hostile address opening a

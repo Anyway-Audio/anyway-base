@@ -344,23 +344,85 @@ mod tests {
         assert!(!hold(9).grow(1).await);
     }
 
-    /// The shape: four hosts that send all the time keep others out for as
-    /// long as that; of four that send slowly, a second.
+    /// The shape, at the usual limits: four hosts can take it all, three
+    /// cannot. Those that stop let others in after a second, those that are
+    /// slow after two, and those that never are keep others out.
     #[tokio::test(start_paused = true)]
     async fn shape_of_the_bytes() {
-        for (every, gets_in) in [(None, true), (Some(900), true)] {
-            let pot = Pot::new(8 << 20, 256 << 10);
-            for n in 0..32 {
-                held(&pot, ip(1 + n % 4), 256 << 10, every);
+        let limits = crate::limits::Limits::default();
+        for (total, one) in [
+            (limits.bodies, limits.body),
+            (limits.answers, limits.one_answer()),
+        ] {
+            let part = total / 4 / 10;
+            for (hosts, every, waits) in [
+                (3, None, 0),
+                (4, None, 1000),
+                (4, Some(900), 2000),
+                (4, Some(100), 2000),
+            ] {
+                let pot = Pot::new(total, one);
+                for n in 0..hosts * 10 {
+                    held(&pot, ip(1 + n % hosts), part, every);
+                }
+                pause(1).await;
+                let gets_in = async || pot.hold(ip(9)).grow(part).await;
+                if waits > 0 {
+                    pause(waits - 100).await;
+                    assert!(!gets_in().await, "{hosts} {every:?}");
+                    pause(200).await;
+                }
+                assert!(gets_in().await, "{hosts} {every:?}");
+            }
+            // Never slow: each is whole in time, and the next one begins.
+            let pot = Pot::new(total, one);
+            for n in 0..40 {
+                let pot = pot.clone();
+                tokio::spawn(async move {
+                    loop {
+                        let hold = pot.hold(ip(1 + n % 4));
+                        if hold.grow(part).await {
+                            pause(500 + 10 * u64::from(n)).await;
+                        }
+                        drop(hold);
+                    }
+                });
             }
             pause(1).await;
-            assert_eq!(pot.held(), 8 << 20);
-            assert!(!pot.hold(ip(9)).grow(1).await);
-            pause(2000).await;
-            assert_eq!(pot.hold(ip(9)).grow(256 << 10).await, gets_in, "{every:?}");
+            for _ in 0..20 {
+                assert!(!pot.hold(ip(9)).grow(part).await);
+                pause(507).await;
+            }
         }
-        // A machine with IPv6 addresses without end is sixteen hosts, and
-        // may have it all: only its slowness lets others in.
+    }
+
+    /// An honest site of 50 clients in one IPv6 /64, each with six
+    /// connections at once: bodies of 16 KiB each, answers of 12 kB, or one
+    /// of either that is as large as 64 KiB for each client.
+    #[tokio::test(start_paused = true)]
+    async fn an_honest_site_has_its_bytes() {
+        let limits = crate::limits::Limits::default();
+        let client = |n: u16| IpAddr::from([0x2001, 0xdb8, 0, 1, 0x5054, 0xff, 0xfe00, n]);
+        for (total, one, each) in [
+            (limits.bodies, limits.body, 16 << 10),
+            (limits.answers, limits.one_answer(), 12_000),
+        ] {
+            for (connections, bytes) in [(6, each), (1, 64 << 10)] {
+                let pot = Pot::new(total, one);
+                let mut all = Vec::new();
+                for n in 0..50 * connections {
+                    let hold = pot.hold(client(100 + n % 50));
+                    assert!(hold.grow(bytes).await, "{n} of {bytes}");
+                    all.push(hold);
+                }
+            }
+        }
+    }
+
+    /// A machine with IPv6 addresses without end is sixteen hosts, and may
+    /// have it all: only its slowness lets others in.
+    #[tokio::test(start_paused = true)]
+    async fn shape_of_the_bytes_from_one_subnet() {
         let pot = Pot::new(1600, 100);
         let six = |n: u16| IpAddr::from([0x2001, 0xdb8, 0, 1, 0, 0, 0, n]);
         for n in 0..16 {

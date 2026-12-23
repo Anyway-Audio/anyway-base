@@ -12,6 +12,22 @@ repository and are in
 
 ## Unreleased
 
+- `anyway-http`: `api::Limits`, set by `Server::limits`, says what an API's
+  server may hold at once: seats, handlers, connections that wait for
+  their TLS handshake, the longest body and all bodies, the longest answer
+  and all answers being sent. `Limits::memory` adds them up: 57.9 MB as
+  they are, 3.8 MB for a small device; measured with all of it full.
+- `anyway-http`, limits a program may now meet, each with a setting: an
+  answer of an API's service over 1,000,000 bytes is not sent, its client
+  is told 500 (`Limits::answer`, `Server::long_answers`); all bodies being
+  received or worked on may take 8 MB and all answers being sent 6 MB, a
+  quarter of either for one address, and past that a request is told 503
+  (`Limits::bodies`, `Limits::answers`). The page listener has no limit on
+  an answer, as before.
+- `anyway-http`: a client may send 8 KiB before its TLS handshake is done;
+  one with a longer first message is closed. It could have the server keep
+  64 KiB of one that never ended. With no setting; for both listeners.
+
 ## 0.1.0-beta.11
 
 Nine crates. Eight are published with this release: `anyway-dns`,
