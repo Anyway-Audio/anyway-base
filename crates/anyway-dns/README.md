@@ -185,7 +185,5 @@ Alpha: expect the interface to change.
 - 0.1.0-alpha.1: the first release.
 
 Licensed under the [GNU Affero General Public License, version 3 or
-later](LICENSE) (AGPL-3.0-or-later) from the release after 0.1.0-beta.1;
-versions already published keep the licence they were published under (the
-Mozilla Public License 2.0 for 0.1.0-beta.1). Commercial licences: see
+later](LICENSE) (AGPL-3.0-or-later). Commercial licences: see
 [COMMERCIAL.md](https://github.com/Anyway-Audio/anyway-stream/blob/main/COMMERCIAL.md).
