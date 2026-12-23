@@ -205,3 +205,73 @@ fn small_worst_case_within_stated_bound() {
     eprintln!("browser_bytes: small limits, stated bound {tables} + {queues} bytes");
     assert!(held <= tables, "{held} > {tables}");
 }
+
+/// The bytes a browser says it holds are never less than it does, however
+/// short or long the names and texts, and however its tables have grown
+/// (just past a doubling is the worst): else `max_bytes` would bound
+/// nothing. Nor far more, for records of a usual size.
+#[test]
+fn the_bytes_told_are_never_less_than_those_held() {
+    let from = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 10)), 5353);
+    let oca = ServiceType::new("_oca._tcp", "local").unwrap();
+    let texts: [(&str, Vec<Vec<u8>>); 4] = [
+        ("one empty string", vec![Vec::new()]),
+        ("400 short strings", vec![b"a".to_vec(); 400]),
+        (
+            "usual",
+            vec![
+                b"txtvers=1".to_vec(),
+                b"protovers=1".to_vec(),
+                vec![b'x'; 60],
+            ],
+        ),
+        ("long", vec![vec![b'x'; 255]; 5]),
+    ];
+    for (what, strings) in texts {
+        for (label, host) in [(4, 14), (30, 40), (63, 255)] {
+            for n in [1usize, 5, 9, 129, 257, 1_025] {
+                let mut limits = BrowseLimits::default();
+                limits.max_instances = 2_000;
+                let mut browser = Browser::new(vec![oca.clone()], limits);
+                browser.interface_up(IF1, &[Ipv4Addr::new(192, 0, 2, 1)], 0);
+                while browser.poll_transmit(1).is_some() {}
+                let before = live();
+                for i in 0..n {
+                    let name =
+                        Name::instance(&format!("{i:0>label$}"), oca.instance_parent()).unwrap();
+                    let host = long_name(1000 + i, host, "local");
+                    let rr = |name: &Name, data| Record::new(name.clone(), 4500, data);
+                    let mut message = Message::response();
+                    message.answers = vec![
+                        rr(oca.browse_name(), RecordData::Ptr(name.clone())),
+                        rr(
+                            &name,
+                            RecordData::Srv {
+                                priority: 0,
+                                weight: 0,
+                                port: 1,
+                                target: host.clone(),
+                            },
+                        ),
+                        rr(&name, RecordData::Txt(Txt::new(&strings).unwrap())),
+                        rr(&host, RecordData::A(Ipv4Addr::new(10, 0, 0, 1))),
+                    ];
+                    let bytes = message.write().unwrap();
+                    browser.handle(IF1, from, &bytes, 1);
+                }
+                while browser.poll_event().is_some() {}
+                while browser.poll_transmit(1).is_some() {}
+                assert_eq!(browser.instances().count(), n);
+                let (held, told) = (live() - before, browser.held().bytes);
+                println!("{what}, label {label}, {n}: held {held}, told {told}");
+                assert!(
+                    told + 4096 >= held,
+                    "{what}, label {label}, {n}: held {held}, told {told}"
+                );
+                if what == "usual" && label == 30 && n > 100 {
+                    assert!(told < 2 * held, "{n}: held {held}, told {told}");
+                }
+            }
+        }
+    }
+}

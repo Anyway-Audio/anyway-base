@@ -140,7 +140,7 @@ use std::vec::Vec;
 
 pub use interfaces::{list_interfaces, InterfaceChoice, InterfaceInfo};
 
-use crate::browser::{BrowseEvent, BrowseLimits, Browser};
+use crate::browser::{BrowseEvent, BrowseLimits, Browser, Dropped, Held};
 use crate::name::Name;
 use crate::responder::{
     Responder, ResponderError, ResponderEvent, ResponderLimits, ServiceId, ServiceSpec,
@@ -286,6 +286,23 @@ pub struct DriverStats {
     pub browse_events_held: usize,
     /// The interfaces used now, with their addresses.
     pub interfaces: Vec<(IfIndex, Vec<Ipv4Addr>)>,
+    /// Each browse that runs now: how much it holds, and what it dropped
+    /// at its limits, so that a program can say when something on the
+    /// network is missing from what is found.
+    pub browses: Vec<BrowseStats>,
+}
+
+/// One browse of [`DriverStats`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct BrowseStats {
+    /// The service types browsed, as given to [`Mdns::browse`].
+    pub services: Vec<ServiceType>,
+    /// What it holds now, of [`MdnsConfig::browse_limits`].
+    pub held: Held,
+    /// What it has dropped since it started. While
+    /// [`Dropped::refused`] rises, instances are missing.
+    pub dropped: Dropped,
 }
 
 /// For tests only, behind the `test-hooks` feature, not a stable
@@ -828,6 +845,15 @@ impl Driver {
                     .interfaces
                     .iter()
                     .map(|(index, active)| (*index, ipv4(&active.addresses)))
+                    .collect();
+                stats.browses = self
+                    .browses
+                    .iter()
+                    .map(|b| BrowseStats {
+                        services: b.browser.types().to_vec(),
+                        held: b.browser.held(),
+                        dropped: b.browser.dropped(),
+                    })
                     .collect();
                 let _ = reply.send(stats);
             }

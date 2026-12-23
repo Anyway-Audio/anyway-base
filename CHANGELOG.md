@@ -12,6 +12,24 @@ repository and are in
 
 ## Unreleased
 
+- `anyway-dns`, browsing: **devices that lose their power give their
+  places to new ones.** An instance's SRV and address live two minutes,
+  its PTR and TXT 75, and until those ran out it held its place in a full
+  table: where whole crews of devices come and go, new ones were not
+  found for more than an hour. One that has not resolved for 10 s
+  (`browser::QUIET_MS`) now gives way when there is no room otherwise,
+  the longest silent first; one that resolves, or is being asked for the
+  first time, never does.
+- `anyway-dns`: `BrowseLimits::max_bytes` bounds what a browser holds in
+  bytes (default: no bound but the counts), so that a program that must
+  hold thousands of instances need not let a hostile host fill each of
+  them with 12 KB.
+- `anyway-dns`: what a browse drops can be told. `Dropped::refused` counts
+  the instances that found no place (while it rises, some on the network
+  are missing) and `Dropped::gave_way` those that gave theirs;
+  `Browser::held` says how much is held; `DriverStats::browses` gives both
+  for each browse that runs. The driver told nothing of it before.
+
 - The gates: `scripts/check-doc-links.py` fails when a Markdown file
   links to a file that is not in the repository. It does not check
   headings (`#...`) or addresses outside the repository. The same file
