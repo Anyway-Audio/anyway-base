@@ -123,6 +123,11 @@ fn the_retired_rows() {
                 "ptp.profile-identifier",
                 "ptp.follower-priority",
                 "aes67.master-ranges",
+                "ptp.time-source",
+                "ptp.leap-flags",
+                "ptp.priority2-fixed",
+                "st2059-2.fixed-values",
+                "st2059-2.pdelay-interval",
             ],
             _ => &[],
         };

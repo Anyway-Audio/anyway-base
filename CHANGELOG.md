@@ -12,6 +12,16 @@ repository and are in
 
 ## Unreleased
 
+- `anyway-conformance`: `ptp.records-kept`, `ptp.stated-interval`,
+  `ptp.listen-floor` and `ptp.first-delay-req` have a switch,
+  `--conformance`: off under strict in Anyway Stream from 0.1.0-beta.11.
+  A product that takes this version must carry the rows out, or show them
+  as residual.
+- `anyway-conformance`: `ptp.priority2-fixed`, `ptp.leap-flags`,
+  `ptp.time-source`, `st2059-2.fixed-values` and
+  `st2059-2.pdelay-interval` are retired for Anyway Stream from
+  0.1.0-beta.11. `ptp.port-states` names the states that are missing:
+  FAULTY, DISABLED and PASSIVE.
 - `anyway-dns`, browsing: **devices that lose their power give their
   places to new ones.** An instance's SRV and address live two minutes,
   its PTR and TXT 75, and until those ran out it held its place in a full
