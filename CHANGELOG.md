@@ -12,6 +12,13 @@ repository and are in
 
 ## Unreleased
 
+- **Breaking** `anyway-conformance`, feature `statement`, for code that
+  builds `Facts` itself: it has the new public fields `part` and `part_asks`,
+  and it is `#[non_exhaustive]` now, so that this is the last time a field
+  breaks it (code that only reads facts from files needs no change). And
+  `Facts::unanswered` gives `Option<Vec<&str>>`, borrowed from the facts,
+  where it gave `&'static str`. No repository of ours builds `Facts` outside
+  the crate.
 - **Added** `anyway-http`: `goodbye` (feature `tokio`), the end of a
   connection, so that what was written last arrives. A socket closed with
   bytes of its peer unread is reset, and on Windows the peer then loses what

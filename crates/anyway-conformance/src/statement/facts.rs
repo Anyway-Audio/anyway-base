@@ -270,6 +270,7 @@ pub struct ProductFacts {
 
 /// One standard's facts for one product.
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub struct Facts {
     /// The standard.
     pub standard: Standard,
