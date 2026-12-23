@@ -409,7 +409,7 @@ impl Client {
                 };
                 let by = through();
                 let stream = match by {
-                    Through::Routes => TcpStream::connect(addr).await,
+                    Through::Routes => TcpStream::connect(to).await,
                     Through::Interface(by) => {
                         let socket = interface::socket(to, by);
                         socket.map_err(|_| Error::Interface)?.connect(to).await
