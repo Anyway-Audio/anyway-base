@@ -218,7 +218,7 @@ The registry is a static table in `anyway-conformance`. Its source is one data f
 
 Numbers in the "Was" column are the scorecard's 3.2 row labels.
 
-**On by default (D): 35**
+**On by default (D): 37**
 
 | ID | Was | Product | Standard, clause | Ours | Standard's | Why | Switch today |
 |---|---|---|---|---|---|---|---|
@@ -257,6 +257,7 @@ Numbers in the "Was" column are the scorecard's 3.2 row labels.
 | `st2110-10.fragments` | (none) | Stream, Route | ST 2110-10 6.3 (shall) | A stream whose packets are larger than its interface takes (a VPN's 1,420 bytes, say) is sent in fragments, with a warning | No fragment leaves a sender | Many receivers put fragments together, and such a stream plays today | `--conformance` (Stream, from 0.1.0-beta.11) |
 | `nmos.no-reapply` | (none) | Route | IS-05 Behaviour (shall), statement 5-BE-b | An activation that changes nothing starts the stream again, bounded: one in 30 s at most, and while it plays only the first of a run less than 30 s apart; one held back is answered 200 too | Every activation applies the settings again | A controller that repeats itself does not keep a stream down | none |
 | `nmos.sends-left-out` | (none) | Route | IS-04 Data Model (shall), statement 4-DM-b | A send to a unicast address, or of an encoding other than L16 and L24, is not in the Node API | Every Source and Flow is advertised | The Senders are multicast RTP, and their Flows raw audio of a stated bit depth | none |
+| `nmos.dns-registry-first` | (none) | Control | IS-04 Discovery (should), statements 4-UM-d and 4-UM-e | Registries that the DNS server names come before those found by multicast, whatever their priority; and multicast is browsed too while none that it names responds or can be used | All that were found in one order of priority, and no multicast browse once there was a unicast response, whether what it names responds or not | Anyone in the room can announce a registry of priority 0 by multicast, and nobody there may take the site's own away | `--conformance` (Control, after 0.1.0-beta.11) |
 | `nmos.cors-listed` | (none) | Route | IS-04 APIs (shall), statements 4-API-d and 4-API-f; IS-05 APIs (shall), statement 5-API-d | A web page is answered, with CORS headers, only if its origin is listed; any other gets 403 | Every answer has CORS headers, for any page | With no authorization (IS-10), a page allowed in can change the node. **What the switch opens: any web page open in a browser that reaches the node may start, stop and re-route its streams** | `--nmos-allow-origin '*'` |
 
 **Opt-in (O): 9**
@@ -334,10 +335,11 @@ page by itself. Route is to report the row as residual unless the operator gives
 `--nmos-allow-origin '*'`. Route does not read the conformance setting yet (phase 5), and `resolve`
 does not list a row that has a switch as residual, so Route has to add it.
 
-**Count.** 47 departures against the current editions: 36 D, 9 O and 2 X. There are also 5
+**Count.** 48 departures against the current editions: 37 D, 9 O and 2 X. There are also 5
 older-edition rows and 18 shortfalls. Eleven of the D rows and seven of the shortfalls were added on
-2026-12-22, found while the statements for IEEE 1588, ST 2059-2 and NMOS were written. Of those
-`nmos.cors-listed`, `ptp.sync-required`, `ptp.records-kept`, `ptp.stated-interval`,
+2026-12-22, found while the statements for IEEE 1588, ST 2059-2 and NMOS were written, and
+`nmos.dns-registry-first` on 2026-12-23. Of those
+`nmos.cors-listed`, `nmos.dns-registry-first`, `ptp.sync-required`, `ptp.records-kept`, `ptp.stated-interval`,
 `ptp.listen-floor`, `ptp.first-delay-req` and `st2110-10.fragments` have a switch; under strict the
 others are residual.
 

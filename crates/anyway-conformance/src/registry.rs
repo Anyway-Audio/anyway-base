@@ -442,11 +442,11 @@ const STREAM_GAPS: &[(Product, &str)] = &[(Product::Stream, "0.1.0-beta.11")];
 /// How many rows the registry has.
 pub const DEPARTURE_COUNT: usize = DEPARTURES.len();
 
-/// The registry. Design 2.2: 36 D, 9 O and 2 X rows against the current
-/// editions (the 47 departures), 5 E rows, 18 G rows, and the S rows that
+/// The registry. Design 2.2: 37 D, 9 O and 2 X rows against the current
+/// editions (the 48 departures), 5 E rows, 18 G rows, and the S rows that
 /// have IDs.
 pub const DEPARTURES: &[Departure] = &[
-    // --- On by default (D): 35 ---
+    // --- On by default (D): 37 ---
     d(
         "aes67.priority1",
         "S1, K2",
@@ -904,6 +904,20 @@ pub const DEPARTURES: &[Departure] = &[
         "every Source and Flow is advertised",
         "The Senders are multicast RTP, and their Flows raw audio of a stated bit depth",
         None,
+    ),
+    d(
+        "nmos.dns-registry-first",
+        "(none)",
+        Kind::D,
+        CONTROL,
+        &[
+            row(St::Nmos, IS04, "Discovery", "4-UM-d", Should),
+            row(St::Nmos, IS04, "Discovery", "4-UM-e", Should),
+        ],
+        "registries that the DNS server names come before those found by multicast, whatever their priority; and multicast is browsed too while none that it names responds or can be used",
+        "all that were found in one order of priority, and no multicast browse once there was a unicast response, whether what it names responds or not",
+        "Anyone in the room can announce a registry of priority 0 by multicast, and nobody there may take the site's own away",
+        Some("--conformance"),
     ),
     noted(
         d(
