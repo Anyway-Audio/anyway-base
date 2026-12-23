@@ -1265,7 +1265,7 @@ pub const DEPARTURES: &[Departure] = &[
         Kind::G,
         STREAM,
         &[cl(St::St2059_2, ST2059, "6.5.2", Shall)],
-        "announceReceiptTimeout, logAnnounceInterval and logSyncInterval cannot be set under the profile",
+        "logAnnounceInterval and logSyncInterval cannot be set under the profile",
         "each can be set within its range",
         "Not built: the flags are refused, as this clock only follows there",
         None,

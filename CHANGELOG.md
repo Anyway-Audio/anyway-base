@@ -40,6 +40,9 @@ repository and are in
   `ptp.serve-hold=on` is strict with that one departure. They were
   refused, though the statements print them. A global after an override
   has a reason of its own, `ParseErrorKind::GlobalNotFirst`.
+- `anyway-conformance`: `st2059-2.fixed-values` names only the two
+  intervals: Anyway Stream takes `--ptp-announce-timeout` under ST 2059-2
+  from 0.1.0-beta.10.
 - `anyway-conformance`, feature `statement`: the check fails when a
   statement or the page prints a setting that the parser or the resolver
   refuses, in the product's own notes too. `statement::printed_settings`
