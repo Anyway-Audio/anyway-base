@@ -1137,24 +1137,43 @@ async fn all_answers_have_a_limit_with(buffer: u32) {
     assert_eq!(waits.await.unwrap().matches('y').count(), 50_000);
     assert_eq!(counters.read().cut, 0);
 
+    let before = crate::io::SENT.with(|all| all.get());
     let mut slow = deaf_with(at, BIG, buffer).await;
     let peer = slow.local_addr().unwrap();
     // What the buffers took pays for up to four seconds, and two are given:
     // a system may take more of it as time goes (Windows does), so how long
     // it is cannot be told here. The one that waits is told 503 after 2 s,
-    // so it asks again until the slow one has given way, and a fault in which
-    // it does not fails at the bound, well past the 4 + 2 + 2 s that a
-    // single ask can see.
-    let bound = std::time::Instant::now() + Duration::from_secs(30);
+    // so it asks again until the slow one has given way. It may keep the
+    // room for as long as the system takes its bytes at the least rate
+    // (16 kB a second), and for 4 + 2 s after the last that it took, with
+    // the ask that sees it (2 s) and a margin: past either, that is a
+    // fault, and what is said is what the server sent and when it last did.
+    let begun = std::time::Instant::now();
+    let (mut seen, mut last) = (0, begun);
     loop {
         let answer = ask(at, &get("/50000")).await;
         if status(&answer) == "200" {
             break;
         }
         assert_eq!(status(&answer), "503", "{answer}");
+        let (now, sent) = (
+            std::time::Instant::now(),
+            crate::io::SENT.with(|all| all.get()) - before,
+        );
+        if sent > seen {
+            (seen, last) = (sent, now);
+        }
+        let (waited, idle) = (now - begun, now - last);
+        let buys = Duration::from_secs((sent / 16_384) as u64);
         assert!(
-            std::time::Instant::now() < bound,
-            "the slow one did not give way in 30 s"
+            idle < Duration::from_secs(12),
+            "the slow one did not give way: the server sent {sent} bytes, none \
+             in the last {idle:?}, and it has been {waited:?}"
+        );
+        assert!(
+            waited < buys + Duration::from_secs(12),
+            "the slow one did not give way: the server sent {sent} bytes, \
+             which buy {buys:?} at the least rate, and it has been {waited:?}"
         );
     }
     let mut got = Vec::new();
