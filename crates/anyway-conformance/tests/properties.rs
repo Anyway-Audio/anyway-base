@@ -115,7 +115,6 @@ fn residual_snapshot(p: Product) -> DepartureSet {
             "ptp.stated-interval",
             "ptp.listen-floor",
             "ptp.first-delay-req",
-            "ptp.follower-priority",
             "ptp.management-read-only",
             "st2059-2.fixed-values",
             "st2059-2.pdelay-interval",
@@ -213,8 +212,9 @@ fn strict_with_no_overrides_leaves_only_the_residuals() {
 /// tables (2.2, the Product column), not recomputed from the registry by
 /// the resolver's own rule: a wrong kind or product on a row shows here.
 fn today_snapshot(p: Product) -> DepartureSet {
-    // ptp.clock-identity and ptp.profile-identifier: retired in Stream.
-    const PTP_STREAM: [&str; 16] = [
+    // ptp.clock-identity, ptp.profile-identifier and ptp.follower-priority:
+    // retired in Stream.
+    const PTP_STREAM: [&str; 15] = [
         "aes67.priority1",
         "aes67.announce-interval",
         "aes67.announce-timeout",
@@ -229,7 +229,6 @@ fn today_snapshot(p: Product) -> DepartureSet {
         "ptp.stated-interval",
         "ptp.listen-floor",
         "ptp.first-delay-req",
-        "ptp.follower-priority",
         "ptp.management-read-only",
     ];
     let mut names: Vec<&str> = Vec::new();
@@ -269,6 +268,7 @@ fn today_snapshot(p: Product) -> DepartureSet {
             names.extend([
                 "ptp.clock-identity",
                 "ptp.profile-identifier",
+                "ptp.follower-priority",
                 "st2110-10.ipv4-only",
                 "mdns.conflict-hold",
                 "aes70.lock-managers",

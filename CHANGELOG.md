@@ -31,6 +31,9 @@ repository and are in
   it), a flag that is not there fails. `statement::printed_lines` gives
   the lines, for a product to try with its own command. **Breaking** for
   code that builds `Facts` or `ProductFacts` itself: each has a new field.
+- `anyway-conformance`: `ptp.follower-priority` is retired for Anyway
+  Stream from 0.1.0-beta.10: a clock that only follows reports priority1
+  and priority2 128.
 - `anyway-conformance`: overrides may stand alone (`aes67=strict`). They
   have no global then, so they are over what the lower sources give, or
   the built-in `anyway`: over a file that says `strict`,

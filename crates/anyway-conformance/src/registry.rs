@@ -806,21 +806,24 @@ pub const DEPARTURES: &[Departure] = &[
         "A lost first answer does not hold the lock up, for 32 s at the slowest",
         None,
     ),
-    d(
-        "ptp.follower-priority",
-        "(none)",
-        Kind::D,
-        STREAM.with(ROUTE),
-        &[
-            cl(St::Ptp, PTP, "I.3.2", Shall),
-            cl(St::St2059_2, ST2059, "6.5.2", Shall),
-            cl(St::Aes67, AES67, "A.2.2", Shall),
-        ],
-        "a clock that only follows reports priority1 and priority2 255",
-        "128 unless set",
-        "The value of a clock of last resort; it weighs nothing while the clock does not serve",
-        None,
-    ),
+    Departure {
+        retired: &[(Product::Stream, "0.1.0-beta.10")],
+        ..d(
+            "ptp.follower-priority",
+            "(none)",
+            Kind::D,
+            STREAM.with(ROUTE),
+            &[
+                cl(St::Ptp, PTP, "I.3.2", Shall),
+                cl(St::St2059_2, ST2059, "6.5.2", Shall),
+                cl(St::Aes67, AES67, "A.2.2", Shall),
+            ],
+            "a clock that only follows reports priority1 and priority2 255",
+            "128 unless set",
+            "The value of a clock of last resort; it weighs nothing while the clock does not serve",
+            None,
+        )
+    },
     d(
         "ptp.management-read-only",
         "(none)",
