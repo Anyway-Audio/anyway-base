@@ -139,8 +139,13 @@ fn residual_snapshot(p: Product) -> DepartureSet {
             "nmos.is-10",
             "nmos.no-reapply",
             "nmos.sends-left-out",
+            "nmos.map-sends-routed",
+            "nmos.map-answered-early",
+            "nmos.monitor-new-start",
+            "nmos.monitor-not-measured",
             "nmos.source-port",
             "nmos.unicast-dns-sd",
+            "nmos.leap-seconds-built-in",
             "ptp.leap-flags",
             "ptp.priority2-fixed",
             "ptp.management-read-only",
@@ -267,6 +272,10 @@ fn today_snapshot(p: Product) -> DepartureSet {
                 "nmos.no-reapply",
                 "nmos.sends-left-out",
                 "nmos.cors-listed",
+                "nmos.map-sends-routed",
+                "nmos.map-answered-early",
+                "nmos.monitor-new-start",
+                "nmos.monitor-not-measured",
             ]);
         }
         Product::Phone => {

@@ -258,7 +258,11 @@ Numbers in the "Was" column are the scorecard's 3.2 row labels.
 | `nmos.no-reapply` | (none) | Route | IS-05 Behaviour (shall), statement 5-BE-b | An activation that changes nothing starts the stream again, bounded: one in 30 s at most, and while it plays only the first of a run less than 30 s apart; one held back is answered 200 too | Every activation applies the settings again | A controller that repeats itself does not keep a stream down | none |
 | `nmos.sends-left-out` | (none) | Route | IS-04 Data Model (shall), statement 4-DM-b | A send to a unicast address, or of an encoding other than L16 and L24, is not in the Node API | Every Source and Flow is advertised | The Senders are multicast RTP, and their Flows raw audio of a stated bit depth | none |
 | `nmos.dns-registry-first` | (none) | Control | IS-04 Discovery (should), statements 4-UM-d and 4-UM-e | Registries that the DNS server names come before those found by multicast, whatever their priority; and multicast is browsed too while none that it names responds or can be used | All that were found in one order of priority, and no multicast browse once there was a unicast response, whether what it names responds or not | Anyone in the room can announce a registry of priority 0 by multicast, and nobody there may take the site's own away | `--conformance` (Control, after 0.1.0-beta.11) |
-| `nmos.cors-listed` | (none) | Route | IS-04 APIs (shall), statements 4-API-d and 4-API-f; IS-05 APIs (shall), statement 5-API-d | A web page is answered, with CORS headers, only if its origin is listed; any other gets 403 | Every answer has CORS headers, for any page | With no authorization (IS-10), a page allowed in can change the node. **What the switch opens: any web page open in a browser that reaches the node may start, stop and re-route its streams** | `--nmos-allow-origin '*'` |
+| `nmos.cors-listed` | (none) | Route | IS-04 APIs (shall), statements 4-API-d and 4-API-f; IS-05 APIs (shall), statement 5-API-d; IS-08 APIs (shall), statement 8-API-d | A web page is answered, with CORS headers, only if its origin is listed; any other gets 403 | Every answer has CORS headers, for any page | With no authorization (IS-10), a page allowed in can change the node. **What the switch opens: any web page open in a browser that reaches the node may start, stop and re-route its streams** | `--nmos-allow-origin '*'` |
+| `nmos.map-sends-routed` | (none) | Route | IS-08 Behaviour (should), statement 8-BE-a | Each channel of a new send carries one of the card's inputs, always; a map that asks for none there is answered 400 | The channels of a new Output are not routed | A send is made of the inputs a person or controller picks, 1 to 8 of them; the patch has no empty channel, and one would change the patch file, AES70 and the page | none |
+| `nmos.map-answered-early` | (none) | Route | IS-08 Behaviour (should), statement 8-BE-b | An immediate change of the channel map is answered once it is taken and saved; the sound follows, and `activation_time` is when it was taken | It is answered once it is applied to the audio, and `activation_time` is when that was | A 200 says that the change is saved, not that it is heard yet: the sound may have to wait for a stream to be joined | none |
+| `nmos.monitor-new-start` | (none) | Route | BCP-008-01 Overview: the reporting delay, the reset of the counters and of the messages (shall), statements 8-01-a to 8-01-c; BCP-008-02 the same, 8-02-a to 8-02-c | While it is on, or off for less than a second, an activation that changes nothing, or that comes with no packet received or sent since the last, reads healthy anew once in 30 s at most; between, what is true stays shown and nothing is reset | Every activation reads healthy for the reporting delay, and resets counters and messages | A controller that repeats itself every few seconds would show a dead stream as healthy for good, and nobody watching would learn that there is no sound | none |
+| `nmos.monitor-not-measured` | (none) | Route | BCP-008-01 Overview: link, connection, external synchronization and stream status (shall), statements 8-01-d to 8-01-g; BCP-008-02: link, transmission, external synchronization and essence status, 8-02-d to 8-02-g | A status that cannot be told reads partially healthy (for the link: some down), with a message that starts "Not measured:" | Those values stand for something seen, and there is none for "not known", but that a Sender whose essence cannot be checked reads healthy if it has essence to send | Healthy would be a claim nobody checked; the message says what it is | none |
 
 **Opt-in (O): 9**
 
@@ -313,12 +317,16 @@ are built.
 | `st2059-2.pdelay-interval` | Stream | ST 2059-2:2021 6.5.2 (shall) | With peer delay, a Pdelay_Req every second unless set, and no faster. **Retired for Stream from 0.1.0-beta.11** |
 | `nmos.second-leg` | Route | IS-05 RTP Transport (shall), statement 5-RTP-f | A Receiver's second leg is shown, and accepted when set, and nothing is received on it. **Retired for Route from 0.1.0-beta.4**: the second leg is received |
 | `nmos.source-port` | Route | IS-05 RTP Transport (shall), statement 5-RTP-a | A Sender's source_port is accepted and shown, and the system picks the port |
-| `nmos.unicast-dns-sd` | Route | IS-04 Discovery (should), statement 4-RO-b | Registries are looked for by multicast DNS only, or given by hand |
+| `nmos.unicast-dns-sd` | Route | IS-04 Discovery (should), statement 4-RO-b; IS-09 Discovery (should), statement 9-DI-a | Registries are looked for by multicast DNS only, or given by hand |
+| `nmos.leap-seconds-built-in` | Route | IS-08 Behaviour (shall), statement 8-BE-c | The offset between TAI and UTC is built into the program on Windows, and mostly on macOS: 37 s, right today, renewed with a release. On Linux it comes from the kernel or the system's leap second list, and is the built-in one where neither has it |
 
 **Choices (S): recorded, not counted as departures.**
 - `aes70.oca-version`: 3 (row M10).
 - `aes70.pdu-lenient` (row M21).
 - `aes70.no-tls-udp`: AES70-3 8.4.1 makes these transports optional.
+- `nmos.labels-refused`: a controller cannot set a user label over IS-12 in Route (401). MS-05-02
+  (NcObject, "Generic getter and setter", statement MS-NC-a) leaves it to the device to refuse a property that is not marked
+  read-only, so strict changes nothing. AMWA's `nmos-testing` gives 26 fails in IS-12-01 for it.
 - `aes70.authority`: see Q1.
 - `clock.degraded-class`: 187, or the AES67 values; 1588-2019 Table 4 and AES67 Table A.2.
 - ST 2022-7 Class A or B (Class C is refused).
@@ -335,10 +343,11 @@ page by itself. Route is to report the row as residual unless the operator gives
 `--nmos-allow-origin '*'`. Route does not read the conformance setting yet (phase 5), and `resolve`
 does not list a row that has a switch as residual, so Route has to add it.
 
-**Count.** 48 departures against the current editions: 37 D, 9 O and 2 X. There are also 5
-older-edition rows and 18 shortfalls. Eleven of the D rows and seven of the shortfalls were added on
-2026-12-22, found while the statements for IEEE 1588, ST 2059-2 and NMOS were written, and
-`nmos.dns-registry-first` on 2026-12-23. Of those
+**Count.** 52 departures against the current editions: 41 D, 9 O and 2 X. There are also 5
+older-edition rows and 19 shortfalls. Eleven of the D rows and seven of the shortfalls were added on
+2026-12-22, found while the statements for IEEE 1588, ST 2059-2 and NMOS were written. On 2026-12-23
+came `nmos.dns-registry-first`, and four more D rows and a shortfall for NMOS channel mapping and
+status monitoring: Route has those from the release that has IS-08 and IS-12. Of all these
 `nmos.cors-listed`, `nmos.dns-registry-first`, `ptp.sync-required`, `ptp.records-kept`, `ptp.stated-interval`,
 `ptp.listen-floor`, `ptp.first-delay-req` and `st2110-10.fragments` have a switch; under strict the
 others are residual.
