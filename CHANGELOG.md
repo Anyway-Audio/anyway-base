@@ -17,6 +17,11 @@ repository and are in
   headings (`#...`) or addresses outside the repository. The same file
   as Anyway Stream's.
 
+- `anyway-conformance`: `ptp.sync-required` has a switch,
+  `--conformance`: off under strict in Anyway Stream from 0.1.0-beta.10.
+  A product that takes this version must carry the row out, or show it as
+  residual.
+
 - `anyway-conformance`, statements: `strict_with` in a standard's facts,
   the flags that strict for it needs besides the setting
   (`--ptp-profile st2059-2`), is said in the line that says how strict is
@@ -26,17 +31,26 @@ repository and are in
   it), a flag that is not there fails. `statement::printed_lines` gives
   the lines, for a product to try with its own command. **Breaking** for
   code that builds `Facts` or `ProductFacts` itself: each has a new field.
+- `anyway-conformance`: `ptp.follower-priority` is retired for Anyway
+  Stream from 0.1.0-beta.10: a clock that only follows reports priority1
+  and priority2 128.
 - `anyway-conformance`: overrides may stand alone (`aes67=strict`). They
   have no global then, so they are over what the lower sources give, or
   the built-in `anyway`: over a file that says `strict`,
   `ptp.serve-hold=on` is strict with that one departure. They were
   refused, though the statements print them. A global after an override
   has a reason of its own, `ParseErrorKind::GlobalNotFirst`.
+- `anyway-conformance`: `st2059-2.fixed-values` names only the two
+  intervals: Anyway Stream takes `--ptp-announce-timeout` under ST 2059-2
+  from 0.1.0-beta.10.
 - `anyway-conformance`, feature `statement`: the check fails when a
   statement or the page prints a setting that the parser or the resolver
   refuses, in the product's own notes too. `statement::printed_settings`
   gives the settings a text prints, for a product to try with its own
   command.
+- `anyway-conformance`: `ptp.leap-flags` is about a clock on its own time:
+  Anyway Stream from 0.1.0-beta.10 announces the leap second of a master
+  it has lost while it carries that one's time on.
 - `anyway-conformance`: `ptp.foreign-window-floor` switches by itself; it
   no longer goes with `aes67.announce-interval` and
   `aes67.announce-timeout`, which go with `aes67.priority1`.
