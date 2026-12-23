@@ -230,9 +230,9 @@ Numbers in the "Was" column are the scorecard's 3.2 row labels.
 | `ptp.follow-then-take-over` | S5 | Stream, Route | 1588-2019 9.3.3 | A better clock follows the current master, then takes over | State decision applies at once | No time step when a clock joins | **none** |
 | `ptp.serve-hold` | S6 | Stream, Route | 1588-2019 9.2.6.12 | After a better master goes, waits four of its largest recent Announce gaps (each at most 16 s, 6 s at least, 48 s while fewer than two are known; about 6.5 s after the last Announce in the normal case) | Serve when the timeout expires | No two masters when a lost master comes back | **none** |
 | `ptp.two-worse-announces` | S7 | Stream, Route | 1588-2019 9.3.3 (the reason: ER 1009 5.11) | Takes over at the second worse Announce | At the first | One bad Announce cannot move the network | **none** |
-| `ptp.clock-identity` | S9, K6 | Stream, Clock, Route | 1588-2019 7.5.2.2.1, 7.5.2.2.2.2 | The 2008 EUI-64 form from the MAC (FF-FE in the middle); random with no MAC; on Clock, ptp4l's own | An NUI-48 from an OUI we own, or an NUI-64 | Old form. **Replaced by the local plan (2.3); retires then** | `--clock-id` |
+| `ptp.clock-identity` | S9, K6 | Stream, Clock, Route | 1588-2019 7.5.2.2.1, 7.5.2.2.2.2 | The 2008 EUI-64 form from the MAC (FF-FE in the middle); random with no MAC; on Clock, ptp4l's own | An NUI-48 from an OUI we own, or an NUI-64 | Old form. **Replaced by the local plan (2.3): retired for Stream from 0.1.0-beta.8 and for Route from 0.1.0-beta.4** | `--clock-id` |
 | `ptp.manufacturer-identity` | S11 | Stream, Route | 1588-2019 8.2.5.2 | 00-00-00 | An OUI or CID that the manufacturer owns | None is owned. An Administrator CID is not owned (802-2024 8.4.4.1) | none (stays residual) |
-| `ptp.profile-identifier` | S11a | Stream, Route | 1588-2019 I.3.1, I.4.1 | Reports the 2008 default profiles' identifiers (J.3.1, J.4.1) in CLOCK_DESCRIPTION | The 2019 identifiers | Not changed yet; the fix is phase 2 (added after the #157 review) | none |
+| `ptp.profile-identifier` | S11a | Stream, Route | 1588-2019 I.3.1, I.4.1 | Reports the 2008 default profiles' identifiers (J.3.1, J.4.1) in CLOCK_DESCRIPTION | The 2019 identifiers | Added after the #157 review. **Retired for Stream from 0.1.0-beta.8 and for Route from 0.1.0-beta.4** | none |
 | `aes67.sync-fallback` | S13 | Stream, Route | AES67-2023 4.0 | Falls back to stream timing after 15 s without a lock | Time from PTP | Keeps playing | `--sync-failure` |
 | `aes67.domain-mismatch` | S14 | Stream, Route | AES67-2023 8.2 (row 8.2-4, should) | Joins the stream's domain | Does not connect | Works with no set-up | none |
 | `aes67.rtcp` | S17 | Stream, Route | AES67-2023 6.3 (6.3-11/12, should) | No RTCP | RTCP per RFC 3550 clause 6 | Not built | none |
@@ -793,7 +793,7 @@ What landed in Anyway Stream, and where it differs from the plan above.
   TSDELAY, except with `--card`, whose delay is not known, where the row
   stays on and a line says so; `receive --sync-failure` defaults to
   `report`.
-- Retired, for Stream only (Route pins an older Stream and Clock runs ptp4l, so there
+- Retired, for Stream first (Route pinned an older Stream until its 0.1.0-beta.4 and Clock runs ptp4l, so there
   the rows stay live until each carries the change out):
   `ptp.clock-identity` (the local plan, 2.3, in every mode;
   **Breaking**), `aes67.master-ranges` (the interval flags under the AES67

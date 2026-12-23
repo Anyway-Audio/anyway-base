@@ -128,7 +128,11 @@ fn the_retired_rows() {
                 "st2059-2.fixed-values",
                 "st2059-2.pdelay-interval",
             ],
-            Product::Route => &["nmos.second-leg"],
+            Product::Route => &[
+                "ptp.clock-identity",
+                "ptp.profile-identifier",
+                "nmos.second-leg",
+            ],
             _ => &[],
         };
         assert_eq!(retired, want, "{p}");

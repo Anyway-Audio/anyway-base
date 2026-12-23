@@ -400,8 +400,8 @@ fn the_command_line_wins_in_any_order() {
     assert_eq!(a.spec().to_string(), "strict");
 }
 
-/// Review of #4, A2: Stream carries phase 2 out; Route pins an older
-/// Stream and Clock runs ptp4l, so there the rows are still in force.
+/// Review of #4, A2: a row is in force where the change was not carried
+/// out: Clock runs ptp4l, and Route has no flags for the intervals.
 #[test]
 fn a_row_is_retired_only_for_the_product_that_carried_it_out() {
     let on = |p, text: &str, name| {
@@ -410,8 +410,8 @@ fn a_row_is_retired_only_for_the_product_that_carried_it_out() {
             .is_on(id(name))
     };
     for (name, still) in [
-        ("ptp.clock-identity", &[Product::Clock, Product::Route][..]),
-        ("ptp.profile-identifier", &[Product::Route]),
+        ("ptp.clock-identity", &[Product::Clock][..]),
+        ("ptp.profile-identifier", &[]),
         ("aes67.master-ranges", &[Product::Route]),
     ] {
         assert!(!on(Product::Stream, "anyway", name), "{name}");
