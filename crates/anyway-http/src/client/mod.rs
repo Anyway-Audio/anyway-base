@@ -9,7 +9,10 @@
 //! for all of it, and what can be read two ways is refused.
 //!
 //! - A connection is made only to an address that the program's filter
-//!   admits, asked after any look-up of a name.
+//!   admits, asked after any look-up of a name; **and never to this
+//!   machine**, by loopback or by one of its own addresses, unless the
+//!   program opens that by name ([`Client::with_loopback`],
+//!   [`Client::with_own_addresses`]).
 //! - **No redirect is followed.** The caller gets the 3xx.
 //! - Names are looked up only by who the program says ([`Names`]).
 //! - Under TLS only the authorities and keys the operator named are
@@ -25,7 +28,7 @@
 //! use anyway_http::client::{Client, Request, Url};
 //! # async fn f() -> Result<(), Box<dyn std::error::Error>> {
 //! let lan = anyway_http::peers::PeerFilter::default();
-//! let client = Client::new(move |ip| lan.admits(ip));
+//! let client = Client::new(move |to| lan.admits(to.ip()));
 //! let url = Url::parse("http://192.0.2.10:8010/x-nmos/query/v1.3/nodes")?;
 //! let answer = client.send(Request::get(url).limit(1 << 20)).await?;
 //! println!("{} {}", answer.head.status, answer.body.len());
@@ -33,6 +36,7 @@
 //! ```
 
 mod names;
+mod reach;
 mod request;
 mod session;
 mod stream;
@@ -44,14 +48,17 @@ mod url;
 
 use std::boxed::Box;
 use std::fmt;
+use std::future::{Future, poll_fn};
 use std::net::{IpAddr, SocketAddr};
+use std::pin::pin;
 use std::prelude::rust_2024::*;
 use std::sync::Arc;
+use std::task::Poll;
 use std::time::Duration;
 
 use base64ct::{Base64, Encoding};
 use ring::rand::SecureRandom;
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::time::{Instant, timeout_at};
 
@@ -60,6 +67,7 @@ pub use crate::answer::{Head, MAX_ANSWER_HEAD_BYTES};
 use crate::authority::Key;
 use crate::prefix::canonical;
 pub use names::{Addresses, NameFault, Names, SystemNames};
+use reach::Reach;
 pub use request::{DEFAULT_LIMIT, DEFAULT_TIME, Request};
 pub use session::Session;
 pub use stream::Stream;
@@ -129,13 +137,22 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
-/// An answer.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// An answer. Its `Debug` says how long the body is, not what is in it.
+#[derive(Clone, PartialEq, Eq)]
 pub struct Answer {
     /// Its status and header fields.
     pub head: Head,
     /// Its body.
     pub body: Vec<u8>,
+}
+
+impl fmt::Debug for Answer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Answer")
+            .field("head", &self.head)
+            .field("body", &format_args!("{} bytes", self.body.len()))
+            .finish()
+    }
 }
 
 /// What a call tells while it goes on.
@@ -159,12 +176,13 @@ pub struct Opened {
     pub protocol: Option<String>,
 }
 
-type Admits = dyn Fn(IpAddr) -> bool + Send + Sync;
+type Admits = dyn Fn(SocketAddr) -> bool + Send + Sync;
 
 /// Sends requests. Cheap to clone; it holds no connection.
 #[derive(Clone)]
 pub struct Client {
     admits: Arc<Admits>,
+    reach: Reach,
     names: Option<Arc<dyn Names>>,
     #[cfg(feature = "tls")]
     tls: Option<Arc<rustls::ClientConfig>>,
@@ -178,16 +196,38 @@ impl fmt::Debug for Client {
 
 impl Client {
     /// One that connects to the addresses `admits` says yes to (an IPv4
-    /// address seen as IPv6 is asked for as IPv4). It is asked for every
-    /// address right before the connection, also for one a name led to: a
-    /// name is no way inside.
-    pub fn new(admits: impl Fn(IpAddr) -> bool + Send + Sync + 'static) -> Client {
+    /// address seen as IPv6 is asked for as IPv4; a link-local one comes
+    /// with its zone). It is asked for every address right before the
+    /// connection, also for one a name led to: a name is no way inside.
+    ///
+    /// It is not asked for this machine's own addresses, loopback among
+    /// them, and those are refused: a filter of the local network such as
+    /// [`PeerFilter`](crate::peers::PeerFilter) admits them, since it is
+    /// made for a listener's peers.
+    pub fn new(admits: impl Fn(SocketAddr) -> bool + Send + Sync + 'static) -> Client {
         Client {
             admits: Arc::new(admits),
+            reach: Reach::default(),
             names: None,
             #[cfg(feature = "tls")]
             tls: None,
         }
+    }
+
+    /// Lets it connect to loopback addresses, if `admits` says yes too: for
+    /// a program that talks to another on this machine, and for tests.
+    /// Never for URLs that somebody else wrote.
+    #[must_use]
+    pub fn with_loopback(mut self) -> Client {
+        self.reach.loopback = true;
+        self
+    }
+
+    /// The same for the addresses that this machine's interfaces have.
+    #[must_use]
+    pub fn with_own_addresses(mut self) -> Client {
+        self.reach.own = true;
+        self
     }
 
     /// With somebody to look host names up. Without, only addresses, and
@@ -218,12 +258,12 @@ impl Client {
         mut tell: impl FnMut(Progress) + Send,
     ) -> Result<Answer, Error> {
         let text = plain(&request, "Connection: close\r\n")?;
-        let by = Instant::now() + request.within;
+        let by = after(request.within);
         let mut stream = self.connect(&request.url, by).await?;
         tell(Progress::Connected);
         let mut carry = Vec::new();
         let got = exchange(&mut stream, &mut carry, &request, &text, by, &mut tell).await;
-        stream.close().await;
+        stream.close(by).await;
         got.map_err(Into::into)
     }
 
@@ -259,16 +299,17 @@ impl Client {
             ));
         }
         let text = request.encode(&own)?;
-        let by = Instant::now() + request.within;
+        let by = after(request.within);
         let mut stream = self.connect(&request.url, by).await?;
         let mut rest = Vec::new();
-        let head = timeout_at(by, async {
-            let wrote = write(&mut stream, &text).await;
-            let read = answer::read_head(&mut stream, &mut rest, "GET", || ()).await;
-            read.map_err(|e| if wrote { e.into() } else { Error::Closed })
-        })
-        .await
-        .map_err(|_| Error::Timeout)??;
+        let head = {
+            let (mut from, to) = tokio::io::split(&mut stream);
+            let read = answer::read_head(&mut from, &mut rest, "GET", || ());
+            let (head, _) = timeout_at(by, beside(to, &text, read))
+                .await
+                .map_err(|_| Error::Timeout)?;
+            head?
+        };
         let mut chosen = head.all("sec-websocket-protocol");
         let protocol = chosen.next().map(str::to_string);
         let right = head.status == 101
@@ -281,7 +322,7 @@ impl Client {
             && protocol.as_deref().is_none_or(|p| protocols.contains(&p));
         drop(chosen);
         if !right {
-            stream.close().await;
+            stream.close(by).await;
             return Err(Error::NotOpened(Box::new(head)));
         }
         Ok(Opened {
@@ -312,14 +353,21 @@ impl Client {
         let admitted = found
             .into_iter()
             .take(MAX_ADDRESSES)
-            .filter(|a| (self.admits)(canonical(a.ip())));
+            .filter(|a| self.reach.allows(*a, reach::own_addresses))
+            .filter(|a| (self.admits)(plain_v4(*a)));
         let mut last = Error::NotAdmitted;
         for addr in admitted {
-            let until = by.min(Instant::now() + CONNECT_TIMEOUT);
+            let until = by.min(after(CONNECT_TIMEOUT));
             let connected = timeout_at(until, async {
                 let stream = TcpStream::connect(addr)
                     .await
                     .map_err(|_| Error::NoConnection)?;
+                let ends = stream
+                    .local_addr()
+                    .and_then(|l| Ok((l, stream.peer_addr()?)));
+                if !ends.is_ok_and(|(from, to)| self.reach.allows_made(from, to)) {
+                    return Err(Error::NotAdmitted);
+                }
                 let _ = stream.set_nodelay(true);
                 #[cfg(feature = "tls")]
                 if let Some((connector, host)) = &tls {
@@ -404,8 +452,19 @@ fn plain(request: &Request, own: &str) -> Result<Vec<u8>, Error> {
     request.encode(own)
 }
 
-async fn write(stream: &mut Stream, text: &[u8]) -> bool {
-    stream.write_all(text).await.is_ok() && stream.flush().await.is_ok()
+/// The moment `time` from now: with a time that no clock counts to, one
+/// far enough.
+fn after(time: Duration) -> Instant {
+    const FAR: Duration = Duration::from_secs(30 * 365 * 86_400);
+    Instant::now() + time.min(FAR)
+}
+
+/// An IPv4 address seen as IPv6, as IPv4.
+fn plain_v4(addr: SocketAddr) -> SocketAddr {
+    match canonical(addr.ip()) {
+        IpAddr::V4(ip) => SocketAddr::from((ip, addr.port())),
+        IpAddr::V6(_) => addr,
+    }
 }
 
 /// How an exchange failed: with nothing heard on a connection that may
@@ -434,7 +493,35 @@ impl From<Fault> for Error {
     }
 }
 
-/// Writes a request and reads its answer, by the deadline.
+/// Sends `text` while `read` goes on, and gives what that gives: a server
+/// may answer, and refuse, before it has read all of a request, and its
+/// answer is lost if nobody listens until the last byte is out. Whether
+/// all was sent.
+async fn beside<T>(
+    mut to: impl AsyncWrite + Unpin,
+    text: &[u8],
+    read: impl Future<Output = T>,
+) -> (T, bool) {
+    let write = async {
+        to.write_all(text).await?;
+        to.flush().await
+    };
+    let (mut write, mut read) = (pin!(write), pin!(read));
+    let mut sent = None;
+    let got = poll_fn(|cx| {
+        if sent.is_none()
+            && let Poll::Ready(wrote) = write.as_mut().poll(cx)
+        {
+            sent = Some(wrote.is_ok());
+        }
+        read.as_mut().poll(cx)
+    })
+    .await;
+    (got, sent == Some(true))
+}
+
+/// Writes a request and reads its answer, by the deadline. Whether the
+/// connection may be used again is in the answer's head.
 async fn exchange(
     stream: &mut Stream,
     carry: &mut Vec<u8>,
@@ -443,11 +530,9 @@ async fn exchange(
     by: Instant,
     tell: &mut (impl FnMut(Progress) + Send),
 ) -> Result<Answer, Failed> {
-    let work = async {
-        // A server may answer before it has read all, and close: what it
-        // said is read all the same.
-        let _ = write(stream, text).await;
-        let head = answer::read_head(stream, carry, &request.method, || {
+    let (mut from, to) = tokio::io::split(stream);
+    let read = async {
+        let head = answer::read_head(&mut from, carry, &request.method, || {
             tell(Progress::FirstByte);
         })
         .await
@@ -459,15 +544,21 @@ async fn exchange(
         if head.status == 101 {
             return Err(Failed::With(Error::Unreadable));
         }
-        match answer::read_body(stream, carry, &head, request.limit).await {
+        match answer::read_body(&mut from, carry, &head, request.limit).await {
             Ok(body) => Ok(Answer { head, body }),
             Err(Fault::TooLarge) => Err(Failed::With(Error::TooLarge(Box::new(head)))),
             Err(e) => Err(Failed::With(e.into())),
         }
     };
-    timeout_at(by, work)
+    let (got, sent) = timeout_at(by, beside(to, text, read))
         .await
-        .unwrap_or(Err(Failed::With(Error::Timeout)))
+        .map_err(|_| Failed::With(Error::Timeout))?;
+    got.map(|mut answer| {
+        // With part of the request unsent, what is sent next would be
+        // read as the rest of it.
+        answer.head.keeps &= sent;
+        answer
+    })
 }
 
 /// The `Sec-WebSocket-Accept` for a key (RFC 6455 section 4.2.2).

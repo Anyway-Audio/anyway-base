@@ -9,7 +9,7 @@ use std::prelude::rust_2024::*;
 
 use tokio::io::{AsyncRead, AsyncReadExt};
 
-use crate::head::{MAX_HEADERS, value_is_clean};
+use crate::head::{MAX_HEADERS, value_is_clean, without_token};
 
 /// The longest head of an answer, and the longest trailers.
 pub const MAX_ANSWER_HEAD_BYTES: usize = 16 * 1024;
@@ -18,8 +18,10 @@ pub(crate) const MAX_INTERIM: usize = 4;
 /// The longest line that begins a chunk, with its extensions.
 const MAX_CHUNK_LINE: usize = 1024;
 
-/// The head of an answer: its status and its fields, as they came.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// The head of an answer: its status and its fields, as they came. Its
+/// `Debug` leaves out what a log must not hold: the values of fields that
+/// carry secrets, and an `access_token` in a link.
+#[derive(Clone, PartialEq, Eq)]
 pub struct Head {
     /// The status.
     pub status: u16,
@@ -27,6 +29,44 @@ pub struct Head {
     /// Whether the connection may carry another request after this answer.
     pub(crate) keeps: bool,
     pub(crate) framing: Framing,
+}
+
+impl std::fmt::Debug for Head {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Head")
+            .field("status", &self.status)
+            .field("fields", &Fields(&self.fields))
+            .finish_non_exhaustive()
+    }
+}
+
+/// Header fields for a log: one that may carry a secret shows its name
+/// alone.
+pub(crate) struct Fields<'a>(pub(crate) &'a [(String, String)]);
+
+impl std::fmt::Debug for Fields<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        const SECRET: [&str; 8] = [
+            "auth",
+            "cookie",
+            "token",
+            "key",
+            "secret",
+            "session",
+            "password",
+            "credential",
+        ];
+        let mut map = f.debug_map();
+        for (name, value) in self.0 {
+            let lower = name.to_ascii_lowercase();
+            if SECRET.iter().any(|s| lower.contains(s)) {
+                map.entry(name, &format_args!("[hidden]"));
+            } else {
+                map.entry(name, &without_token(value));
+            }
+        }
+        map.finish()
+    }
 }
 
 /// Where the body ends.
@@ -102,7 +142,8 @@ impl Head {
             // become U+FFFD, and are no reason to lose the answer.
             let value = String::from_utf8_lossy(h.value);
             let value = value.trim_matches([' ', '\t']);
-            if !value_is_clean(value) {
+            // (A tab may stand between two words: RFC 9110 section 5.5.)
+            if value.split('\t').any(|part| !value_is_clean(part)) {
                 return Err(Fault::Bad);
             }
             fields.push((h.name.to_string(), value.to_string()));
@@ -249,7 +290,7 @@ pub(crate) async fn read_body<S: AsyncRead + Unpin>(
         Framing::ToEnd => {
             body = std::mem::take(carry);
             while body.len() <= limit {
-                let room = limit + 1 - body.len();
+                let room = (limit - body.len()).saturating_add(1);
                 if !more(stream, &mut body, room).await? {
                     return Ok(body);
                 }
@@ -389,6 +430,10 @@ mod tests {
             ),
             (format!("{head}Content-Length: 0\r\n\r\n"), ""),
             ("HTTP/1.1 204 No Content\r\n\r\n".to_string(), ""),
+            (
+                format!("{head}Server: a\tb\r\nContent-Length: 1\r\n\r\na"),
+                "a",
+            ),
             (
                 format!("{head}X: \u{e9}\r\nContent-Length: 1\r\n\r\na"),
                 "a",

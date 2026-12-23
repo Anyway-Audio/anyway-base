@@ -17,10 +17,16 @@ repository and are in
   each under a bound in bytes and one deadline; HTTPS with `tls` on too,
   believing only the authorities and keys the operator names. No redirect
   is followed, a request that changes something is never sent twice, and an
-  access token goes over TLS only.
-- `anyway-http` (`auth`): an authorization server's answers are read by the
-  client's reader. One with two equal `Content-Length` fields, or one in a
-  content coding nobody asked for, is refused.
+  access token goes over TLS only. It never connects to this machine, by
+  loopback or by one of its own addresses, unless the program opens that by
+  name.
+- **Changed** `anyway-http` (`auth`): an authorization server's answers are
+  read by the client's reader. Refused now, and read before: an answer in a
+  content coding (nobody asked for one), one whose status line comes after
+  an empty line, a `Content-Length` with a sign (`+2`), and a chunked body
+  without the empty line at its end.
+- `anyway-http`: `head::without_token` also takes an `access_token` out that
+  follows a `;`, so that it does not reach a log.
 
 ## 0.1.0-beta.11
 

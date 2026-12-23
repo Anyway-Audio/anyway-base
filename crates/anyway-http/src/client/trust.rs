@@ -6,8 +6,8 @@
 use std::prelude::rust_2024::*;
 use std::sync::Arc;
 
-use rustls::client::WebPkiServerVerifier;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
+use rustls::client::{Resumption, WebPkiServerVerifier};
 use rustls::crypto::CryptoProvider;
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
@@ -88,12 +88,16 @@ impl Trust {
             signed,
             provider: Arc::clone(&provider),
         };
-        let config = ClientConfig::builder_with_provider(provider)
+        let mut config = ClientConfig::builder_with_provider(provider)
             .with_protocol_versions(&VERSIONS)
             .map_err(|_| TlsError::NotMade)?
             .dangerous()
             .with_custom_certificate_verifier(Arc::new(verifier))
             .with_no_client_auth();
+        // rustls would keep sessions by the server's name alone, for all of
+        // its ports, and take one up again without looking at the
+        // certificate. A `Session` keeps its connection instead.
+        config.resumption = Resumption::disabled();
         Ok(Arc::new(config))
     }
 }

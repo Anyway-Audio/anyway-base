@@ -19,7 +19,7 @@ fn ms(n: u64) -> Duration {
 }
 
 fn client() -> Client {
-    Client::new(|ip| ip.is_loopback())
+    Client::new(|to| to.ip().is_loopback()).with_loopback()
 }
 
 /// A server that does as it is told: `each` gets the number of the
@@ -282,10 +282,11 @@ async fn only_an_address_that_is_admitted_is_called() {
     // A filter for the network, not for this machine.
     let asked = Arc::new(Mutex::new(Vec::new()));
     let log = Arc::clone(&asked);
-    let lan = Client::new(move |ip| {
-        log.lock().unwrap().push(ip);
-        !ip.is_loopback()
-    });
+    let lan = Client::new(move |to| {
+        log.lock().unwrap().push(to.ip());
+        !to.ip().is_loopback()
+    })
+    .with_loopback();
     let named = Url::parse(&format!("http://studio.example:{port}/")).unwrap();
     // A name that leads inside, an address, one written as IPv6, and one
     // that a URL carries.
@@ -353,6 +354,138 @@ async fn only_an_address_that_is_admitted_is_called() {
     let mute = client().with_names(Arc::new(Mute));
     let got = mute.send(get("http://a/").within(ms(100))).await;
     assert_eq!(got, Err(Error::Timeout));
+}
+
+#[tokio::test]
+async fn this_machine_is_not_reached_by_somebody_elses_url() {
+    // The review of 37fd38e0: with the filter a listener has for its
+    // peers, a PATCH that a registry could name was carried out by this
+    // program's own API.
+    let h = answering(OK).await;
+    let port = h.at.port();
+    let lan = || {
+        let peers = crate::peers::PeerFilter::default();
+        Client::new(move |to| peers.admits(to.ip()))
+    };
+    let patch = |url: Url| Request::new("PATCH", url).body("application/json", b"{}".to_vec());
+    let urls = ["127.0.0.1", "127.1.2.3", "0.0.0.0", "[::1]", "[::]"]
+        .map(|host| Url::parse(&format!("http://{host}:{port}/")).unwrap());
+    for client in [lan(), Client::new(|_| true), lan().with_own_addresses()] {
+        for url in &urls {
+            let got = client.send(patch(url.clone())).await;
+            assert_eq!(got, Err(Error::NotAdmitted), "{url}");
+        }
+        let name = Url::parse("http://studio.example/").unwrap().found_at(h.at);
+        assert_eq!(client.send(patch(name)).await, Err(Error::NotAdmitted));
+    }
+    assert_eq!(h.connections(), 0);
+    // Opened by name, the unspecified address stays closed.
+    let open = Client::new(|_| true).with_loopback().with_own_addresses();
+    open.send(patch(urls[0].clone())).await.unwrap();
+    for url in [&urls[2], &urls[4]] {
+        assert_eq!(open.send(patch(url.clone())).await, Err(Error::NotAdmitted));
+    }
+
+    // An address of this machine's own interfaces, where it has one.
+    let own = reach::own_addresses().unwrap();
+    let Some(ip) = own.into_iter().find(|ip| ip.is_ipv4() && !ip.is_loopback()) else {
+        return;
+    };
+    let listener = TcpListener::bind((ip, 0)).await.unwrap();
+    let at = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        stream.write_all(OK.as_bytes()).await.unwrap();
+        let _ = tokio::io::copy(&mut stream, &mut tokio::io::sink()).await;
+    });
+    let url = Url::at(Scheme::Http, at, "/").unwrap();
+    assert_eq!(
+        lan().send(patch(url.clone())).await,
+        Err(Error::NotAdmitted)
+    );
+    open.send(patch(url)).await.unwrap();
+}
+
+#[tokio::test]
+async fn an_answer_is_heard_while_the_request_is_still_being_sent() {
+    // It answers at once and reads nothing: the rest of 8 MB is never
+    // taken. What it said is the answer, and not "I don't know".
+    let h = host(|_, (mut stream, _)| async move {
+        stream
+            .write_all(b"HTTP/1.1 413 x\r\nContent-Length: 0\r\n\r\n")
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_secs(60)).await;
+    })
+    .await;
+    let from = Instant::now();
+    let mut s = Session::new(client(), h.url("/"));
+    let put = Request::new("PUT", h.url("/")).body("text/plain", vec![b'x'; 8_000_000]);
+    let answer = s.send(put.within(ms(3_000))).await.unwrap();
+    assert_eq!(answer.head.status, 413);
+    assert!(from.elapsed() < ms(1_500), "{:?}", from.elapsed());
+    // Half a request is on that connection: it is not used again.
+    assert!(!s.is_connected());
+
+    // One that reads all of it, and answers while it does.
+    let h = host(|_, (stream, _)| async move {
+        let (mut from, mut to) = stream.into_split();
+        to.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4000000\r\n\r\n")
+            .await
+            .unwrap();
+        let mut nowhere = tokio::io::sink();
+        let read = tokio::io::copy(&mut from, &mut nowhere);
+        let big = vec![b'y'; 4_000_000];
+        let (_, wrote) = tokio::join!(read, to.write_all(&big));
+        wrote.unwrap();
+    })
+    .await;
+    let put = Request::new("PUT", h.url("/")).body("text/plain", vec![b'x'; 8_000_000]);
+    let answer = client().send(put.limit(4_000_000)).await.unwrap();
+    assert_eq!(answer.body.len(), 4_000_000);
+}
+
+#[tokio::test]
+async fn nothing_secret_is_printed_and_no_size_is_too_much() {
+    let moved = "HTTP/1.1 302 x\r\nLocation: https://a.example/?x=1;access_token=SECRET\r\n\
+        Set-Cookie: a=SECRET\r\nX-Api-Key: SECRET\r\nContent-Length: 6\r\n\r\nSECRET";
+    let h = answering(moved).await;
+    let ws = Url::parse(&format!("ws://{}/?a=1&b;c", h.at)).unwrap();
+    let request = Request::get(h.url("/"))
+        .header("X-Api-Key", "SECRET")
+        .header("Cookie", "SECRET");
+    let mut printed = vec![format!("{request:?}")];
+    printed.push(format!("{:?}", client().send(request.clone()).await));
+    printed.push(format!("{:?}", client().send(request.limit(1)).await));
+    printed.push(format!(
+        "{:?}",
+        client().websocket(Request::get(ws), &[]).await
+    ));
+    for text in &printed {
+        assert!(
+            !text.contains("SECRET") && text.contains("[hidden]"),
+            "{text}"
+        );
+    }
+    assert!(printed[2].starts_with("Err(TooLarge(") && printed[3].starts_with("Err(NotOpened("));
+    // Half a token in the address is one, for a URL in the clear.
+    let url = h.url("/x?a=1;access_token=abc");
+    assert_eq!(
+        client().send(Request::get(url)).await,
+        Err(Error::TokenInClear)
+    );
+
+    // The largest there is, of time and of bytes.
+    let to_end = "HTTP/1.1 200 OK\r\n\r\nabc";
+    let h = host(move |_, mut wire| async move {
+        hear(&mut wire).await;
+        wire.0.write_all(to_end.as_bytes()).await.unwrap();
+    })
+    .await;
+    let all = Request::get(h.url("/"))
+        .within(Duration::MAX)
+        .limit(usize::MAX);
+    assert_eq!(client().send(all).await.unwrap().body, b"abc");
 }
 
 #[tokio::test]
@@ -675,6 +808,44 @@ async fn under_tls_only_who_the_operator_named_is_believed() {
             Err(Error::Certificate | Error::Closed | Error::Timeout)
         ),
         "{got:?}"
+    );
+}
+
+#[tokio::test]
+async fn every_connection_under_tls_looks_at_the_certificate() {
+    // No session is taken up again: it would be kept by the name alone.
+    let ca = Ca::new();
+    let acceptor = crate::tls::tests::acceptor(&Tls::new(vec![ca.ecdsa(NAME)]).unwrap());
+    let kinds = Arc::new(Mutex::new(Vec::new()));
+    let log = Arc::clone(&kinds);
+    let h = host(move |_, (stream, _)| {
+        let (acceptor, log) = (acceptor.clone(), Arc::clone(&log));
+        async move {
+            let mut stream = acceptor.accept(stream).await.unwrap();
+            let mut some = [0; 1000];
+            let _ = stream.read(&mut some).await.unwrap();
+            log.lock()
+                .unwrap()
+                .push(stream.get_ref().1.handshake_kind().unwrap());
+            stream.write_all(OK.as_bytes()).await.unwrap();
+            let _ = stream.shutdown().await;
+        }
+    })
+    .await;
+    let trusting = client()
+        .with_trust(&Trust::none().roots(ca.pem().as_bytes()))
+        .unwrap();
+    let url = Url::parse(&format!("https://{NAME}/")).unwrap();
+    for _ in 0..3 {
+        let get = Request::get(url.clone().found_at(h.at));
+        trusting.send(get).await.unwrap();
+    }
+    let kinds = kinds.lock().unwrap();
+    assert_eq!(kinds.len(), 3);
+    assert!(
+        kinds.iter().all(|k| *k == rustls::HandshakeKind::Full
+            || *k == rustls::HandshakeKind::FullWithHelloRetryRequest),
+        "{kinds:?}"
     );
 }
 

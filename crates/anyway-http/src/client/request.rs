@@ -7,6 +7,7 @@ use std::prelude::rust_2024::*;
 use std::time::Duration;
 
 use super::{Error, Url};
+use crate::answer::Fields;
 use crate::head::Secret;
 
 /// The most bytes of answer body when a request does not say.
@@ -35,8 +36,9 @@ const OWN: [&str; 14] = [
     "proxy-connection",
 ];
 
-/// A request. Its `Debug` shows no token.
-#[derive(Clone, Debug)]
+/// A request. Its `Debug` shows no token, no field that may carry a
+/// secret, and of the body its length.
+#[derive(Clone)]
 pub struct Request {
     pub(super) method: String,
     pub(super) url: Url,
@@ -45,6 +47,21 @@ pub struct Request {
     pub(super) bearer: Option<Secret>,
     pub(super) limit: usize,
     pub(super) within: Duration,
+}
+
+impl std::fmt::Debug for Request {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let body = self.body.as_ref().map_or(0, |(_, b)| b.len());
+        f.debug_struct("Request")
+            .field("method", &self.method)
+            .field("url", &self.url)
+            .field("fields", &Fields(&self.fields))
+            .field("bearer", &self.bearer)
+            .field("body", &format_args!("{body} bytes"))
+            .field("limit", &self.limit)
+            .field("within", &self.within)
+            .finish()
+    }
 }
 
 impl Request {

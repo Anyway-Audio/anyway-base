@@ -101,17 +101,34 @@ impl core::fmt::Debug for Secret {
 }
 
 /// A request target without its `access_token` parameters (RFC 6750
-/// section 2.3), whose values are secrets.
+/// section 2.3), whose values are secrets. The parts of a query are told
+/// apart at `&` and at `;`, as some servers do.
 pub fn without_token(target: &str) -> String {
     let Some((path, query)) = target.split_once('?') else {
         return target.to_string();
     };
     let mut out = path.to_string();
     let mut sep = '?';
-    for part in query.split('&').filter(|p| !is_token_parameter(p)) {
-        out.push(sep);
-        out.push_str(part);
-        sep = '&';
+    let mut rest = Some(query);
+    while let Some(from) = rest {
+        let end = from.find(['&', ';']);
+        let part = &from[..end.unwrap_or(from.len())];
+        if !is_token_parameter(part) {
+            out.push(sep);
+            out.push_str(part);
+            sep = '&';
+        }
+        rest = end.map(|end| {
+            // What stood before a part that stays goes with it.
+            if sep != '?' {
+                sep = if from[end..].starts_with(';') {
+                    ';'
+                } else {
+                    '&'
+                };
+            }
+            &from[end + 1..]
+        });
     }
     out
 }
@@ -484,6 +501,16 @@ mod tests {
         );
         assert_eq!(without_token(&r.target), "/ws?a=1&b");
         assert_eq!(without_token("/ws?access_token=made-up"), "/ws");
+        for (target, want) in [
+            ("/a?x=1;access_token=s", "/a?x=1"),
+            ("/a?access_token=s;x=1", "/a?x=1"),
+            ("/a?x=1;y=2&z;w", "/a?x=1;y=2&z;w"),
+            ("/a?x=1&access%5Ftoken=s;y=2", "/a?x=1;y=2"),
+            ("/a?", "/a?"),
+            ("/a?&", "/a?&"),
+        ] {
+            assert_eq!(without_token(target), want);
+        }
         assert!(!format!("{r:?}").contains("made-up"));
         // Two are a request that two readers could read two ways.
         assert_eq!(

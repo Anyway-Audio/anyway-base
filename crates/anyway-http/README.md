@@ -145,6 +145,13 @@ refused.
 - It connects only to addresses the program's filter admits
   (`Client::new`), asked right before the connection and after any
   look-up: a name is no way inside.
+- It never connects to this machine, whatever the filter says: a URL is
+  often somebody else's text (a registry's), and this program's own API
+  trusts a caller from here. `Client::with_loopback` and
+  `Client::with_own_addresses` open it, by name. The unspecified, group and
+  broadcast addresses stay closed.
+- An answer is read while the request is still being sent, so a refusal in
+  the middle of it (a 413) is heard.
 - **No redirect is followed**: the caller gets the 3xx.
 - Names are looked up only by who the program says (`Names`,
   `SystemNames`). A `.local` name cannot be looked up yet and is refused

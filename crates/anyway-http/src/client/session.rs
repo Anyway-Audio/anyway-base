@@ -64,7 +64,7 @@ impl Session {
             return Err(Error::BadRequest);
         }
         let text = plain(&request, "")?;
-        let by = Instant::now() + request.within;
+        let by = super::after(request.within);
         // Out of `self` while it is used: a call that is dropped half way
         // leaves none behind.
         let mut kept = self.kept.take();
@@ -73,7 +73,7 @@ impl Session {
             None => false,
         };
         if !usable && let Some(stream) = kept.take() {
-            stream.close().await;
+            stream.close(by).await;
         }
         if let Some(stream) = kept {
             tell(Progress::Connected);
@@ -101,7 +101,7 @@ impl Session {
         let got = exchange(&mut stream, &mut carry, request, text, by, tell).await;
         match &got {
             Ok(answer) if answer.head.keeps && carry.is_empty() => self.kept = Some(stream),
-            _ => stream.close().await,
+            _ => stream.close(by).await,
         }
         got
     }
@@ -109,7 +109,7 @@ impl Session {
     /// Closes the connection kept, if any.
     pub async fn close(mut self) {
         if let Some(stream) = self.kept.take() {
-            stream.close().await;
+            stream.close(super::after(super::CONNECT_TIMEOUT)).await;
         }
     }
 }

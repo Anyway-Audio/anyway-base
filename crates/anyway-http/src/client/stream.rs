@@ -13,6 +13,7 @@ use std::time::Duration;
 
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::net::TcpStream;
+use tokio::time::Instant;
 
 /// How long the end of a connection may take: TLS's word for it, and TCP's.
 const CLOSE_TIMEOUT: Duration = Duration::from_millis(250);
@@ -58,9 +59,11 @@ impl Stream {
         }
     }
 
-    /// Says goodbye, for no longer than [`CLOSE_TIMEOUT`].
-    pub(super) async fn close(mut self) {
-        let _ = tokio::time::timeout(CLOSE_TIMEOUT, self.shutdown()).await;
+    /// Says goodbye, for no longer than [`CLOSE_TIMEOUT`] and not past the
+    /// end of the call, `by`.
+    pub(super) async fn close(mut self, by: Instant) {
+        let by = by.min(Instant::now() + CLOSE_TIMEOUT);
+        let _ = tokio::time::timeout_at(by, self.shutdown()).await;
     }
 }
 
