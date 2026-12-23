@@ -22,11 +22,16 @@ repository and are in
   is told 500 (`Limits::answer`, `Server::long_answers`); all bodies being
   received or worked on may take 8 MB and all answers being sent 6 MB, a
   quarter of either for one address, and past that a request is told 503
-  (`Limits::bodies`, `Limits::answers`). The page listener has no limit on
+  (`Limits::bodies`, `Limits::answers`). For anything but a `GET`, `HEAD`
+  or `OPTIONS` that is said before the service is asked, so nothing was
+  done; the answer to one may be 64 KiB long, and a longer one is told
+  500 though the change was made (`Limits::answer_to_change`). The page listener has no limit on
   an answer, as before.
-- `anyway-http`: a client may send 8 KiB before its TLS handshake is done;
-  one with a longer first message is closed. It could have the server keep
-  64 KiB of one that never ended. With no setting; for both listeners.
+- **Security** `anyway-http`: a client may send 8 KiB before its TLS
+  handshake is done, and is closed after that. In 0.1.0-beta.11 it could
+  have the server keep 64 KiB of a first message that never ended, about
+  4 MB in all at the usual limit on turns (estimated). Only a program that
+  turned TLS on is affected. With no setting; for both listeners.
 
 ## 0.1.0-beta.11
 

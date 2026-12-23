@@ -292,8 +292,9 @@ pub struct Counts {
     /// Those of them told 503 for want of memory for their body
     /// ([`Limits::bodies`]).
     pub bodies: u64,
-    /// Answers of the service that were not sent for want of memory
-    /// ([`Limits::answers`]): their clients were told 503.
+    /// Requests told 503 for want of memory for their answer
+    /// ([`Limits::answers`]). Of these the service was asked only for a
+    /// `GET`, `HEAD` or `OPTIONS`.
     pub answers: u64,
     /// Answers longer than [`Limits::answer`]: their clients were told 500.
     /// A fault of the service or of the limit, not a client's.
@@ -937,6 +938,16 @@ impl<S: Service> Ctx<S> {
         }
     }
 
+    /// Says that there is no memory for an answer; the connection ends.
+    async fn no_room(&self, stream: &mut Pieces<Conn>) -> bool {
+        count(&self.counters.answers);
+        let why = "there is no memory to send another answer now";
+        let mut answer = self.service.refusal(503, why);
+        answer.headers.push(("Retry-After", "1".into()));
+        self.send(stream, answer, true).await;
+        false
+    }
+
     /// Asks the service for its answer and sends it, within
     /// [`Limits::answer`] and [`Limits::answers`]; false: the connection
     /// ends.
@@ -949,8 +960,28 @@ impl<S: Service> Ctx<S> {
         close: bool,
     ) -> bool {
         let path = request.target().split('?').next().unwrap_or("").to_string();
+        let Some(turn) = self.turn(&request, peer).await else {
+            self.unanswered(stream, Unanswered::Hangs).await;
+            return false;
+        };
+        let memory = self.answers.hold(peer.ip());
+        // What may change something is not begun without room for its
+        // answer: told 503 after it, a client would do it twice.
+        let changes = !matches!(request.method(), "GET" | "HEAD" | "OPTIONS");
+        let longest = match changes {
+            true => self.limits.answer_to_change.min(self.limits.answer),
+            false => self.limits.answer,
+        };
+        if changes {
+            if !memory.grow(longest.saturating_add(FIRST_PIECE_BYTES)).await {
+                drop(turn);
+                return self.no_room(stream).await;
+            }
+            // From now it gives way to nobody, or the answer is lost.
+            memory.settle();
+        }
         let ctx = self.clone();
-        let asked = self.ask(request, peer, move |service, request| {
+        let asked = self.call(turn, request, move |service, request| {
             let mut answer = service.answer(&request, peer);
             drop(request);
             // The body's bytes were its request's.
@@ -958,7 +989,7 @@ impl<S: Service> Ctx<S> {
             ctx.dress(&mut answer);
             let good = answer.status < 400;
             let bytes = encode_head(&answer, close).len() + answer.body.len();
-            match bytes > ctx.limits.answer {
+            match bytes > longest {
                 true => Err(bytes),
                 false => Ok((Written::new(answer, close), good)),
             }
@@ -978,7 +1009,7 @@ impl<S: Service> Ctx<S> {
                 self.long_answers.tell(|since| LongAnswer {
                     path,
                     bytes,
-                    limit: self.limits.answer,
+                    limit: longest,
                     since,
                 });
                 let answer = self.service.refusal(500, "the answer is too long to send");
@@ -989,16 +1020,12 @@ impl<S: Service> Ctx<S> {
         if good {
             self.served(peer);
         }
-        let memory = self.answers.hold(peer.ip());
-        if written.bytes() > FREE_ANSWER_BYTES && !memory.grow(written.bytes()).await {
+        if changes {
+            memory.shrink(written.bytes());
+        } else if written.bytes() > FREE_ANSWER_BYTES && !memory.grow(written.bytes()).await {
             drop(written);
             drop(turn);
-            count(&self.counters.answers);
-            let why = "there is no memory to send another answer now";
-            let mut answer = self.service.refusal(503, why);
-            answer.headers.push(("Retry-After", "1".into()));
-            self.send(stream, answer, true).await;
-            return false;
+            return self.no_room(stream).await;
         }
         // Until here it was one of the answers being made.
         drop(turn);
@@ -1033,9 +1060,24 @@ impl<S: Service> Ctx<S> {
         peer: SocketAddr,
         ask: impl FnOnce(&S, Request) -> T + Send + 'static,
     ) -> Result<(T, Turn), Unanswered> {
-        let path = request.target().split('?').next().unwrap_or("");
-        let turn = self.handlers.turn(peer.ip(), request.method(), path).await;
+        let turn = self.turn(&request, peer).await;
         let turn = turn.ok_or(Unanswered::Hangs)?;
+        self.call(turn, request, ask).await
+    }
+
+    /// A turn of the service for this request; none: it hangs.
+    async fn turn(&self, request: &Request, peer: SocketAddr) -> Option<Turn> {
+        let path = request.target().split('?').next().unwrap_or("");
+        self.handlers.turn(peer.ip(), request.method(), path).await
+    }
+
+    /// Calls the service in its turn.
+    async fn call<T: Send + 'static>(
+        &self,
+        turn: Turn,
+        request: Request,
+        ask: impl FnOnce(&S, Request) -> T + Send + 'static,
+    ) -> Result<(T, Turn), Unanswered> {
         let service = self.service.clone();
         let work = tokio::task::spawn_blocking(move || {
             // Outlives the call also when that panics.

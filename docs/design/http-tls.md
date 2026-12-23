@@ -60,7 +60,7 @@ has a test of its own that counts the addresses (`shape_of_*`,
 | **WebSocket** (half of the seats, 16 an address, half of all for one /64; as many more for loopback) | None is taken: it lasts until it ends | 16, and then only new WebSockets are kept out |
 | **Handler place** for the service's answer (16) | None is taken: addresses take turns | **1**, where a client may ask 16 times for what takes the service over 5 s; else none can, one waits for others' quick answers |
 | **Bytes for requests' bodies** (8 MB, a quarter for an address) | From a body of which nothing came for 1 s; then from one that has taken over 2 s, of the address that has the most and no less than the newcomer's. Not from one that is whole | 4, that send whole bodies again and again, each in under 2 s (about 32 Mbit/s together) |
-| **Bytes for answers being sent** (6 MB, a quarter for an address) | The same, of a client that does not read or reads slowly: its answer is cut | 4, that ask for long answers again and again and read each in under 2 s (about 24 Mbit/s); answers of up to 1 KiB always go |
+| **Bytes for answers being sent** (6 MB, a quarter for an address) | The same, of a client that does not read or reads slowly: its answer is cut | 4, that ask for long answers again and again and read each in under 2 s (about 24 Mbit/s); answers of up to 1 KiB to a read always go. The answer to a change is not taken either |
 
 Inside one /64 its addresses are weighed against each other, so there **one
 machine can shut out new clients of its own /64** (128 addresses for the
@@ -142,8 +142,18 @@ beside its answer: a buffer that grows while an answer is written into it
 takes up to three times the answer for a moment.
 
 Past a budget a request is refused (503, `Retry-After: 1`), not made to
-wait. An answer that finds no room was still worked out: the service has
-done what was asked. A body or an answer on a link so slow that it takes
+wait. **A 503 never hides a change**: for anything but a `GET`, `HEAD` or
+`OPTIONS`, room for the longest answer that the service may give to one
+(`Limits::answer_to_change`, 64 KiB) is taken before the service is asked,
+and the rest given back afterwards. No room is 503 and nothing done, so a
+controller may ask again. That answer gives way to nobody, though its
+client reads slowly. The answer to a read is worked out first, and may
+then find no room.
+
+What can still hide a change, as on any server: a client or a network that
+goes before the answer came, an answer not read within 5 s, a service that
+panics half way, and an answer longer than its limit, which is told 500 and
+in the log. A body or an answer on a link so slow that it takes
 over 2 s is cut only while the budget is used up.
 
 ## Size

@@ -16,8 +16,14 @@
 //!
 //! **Answers being sent share so many** ([`Limits::answers`]) by the same
 //! rule: a client that reads slowly gives way, and its answer is cut. One
-//! that finds no room is not sent, and its client told 503, though the
-//! service has done what was asked. An answer of up to 1 KiB is always sent.
+//! that finds no room is not sent, and its client told 503.
+//!
+//! **A 503 never hides a change.** Before the service is asked for anything
+//! but a `GET`, `HEAD` or `OPTIONS`, room is taken for the longest answer it
+//! may give ([`Limits::answer_to_change`]); when there is none, the client
+//! is told 503 and the service is not asked, so to ask again does nothing
+//! twice. That answer then gives way to nobody. The answer to a read is
+//! worked out first, and one of up to 1 KiB is always sent.
 
 use crate::api::{LOOPBACK_HANDSHAKES, MAX_HANDLERS, MAX_HANDSHAKES, MAX_HANDSHAKES_PER_ADDRESS};
 use crate::head::MAX_BODY_BYTES;
@@ -72,6 +78,14 @@ pub struct Limits {
     /// longer one is not sent: the client is told 500, and the program by
     /// [`crate::api::Server::long_answers`].
     pub answer: usize,
+    /// The longest answer to a request that may change something: any but a
+    /// `GET`, `HEAD` or `OPTIONS` (default 64 KiB; never more than
+    /// [`Limits::answer`]). So much of [`Limits::answers`] is taken before
+    /// the service is asked, and what the answer does not need is given
+    /// back. A longer one is told as a longer answer is: the client gets
+    /// 500, **though the change was made**, so set it to the longest that
+    /// the service gives.
+    pub answer_to_change: usize,
     /// What the answers being sent may take together (at least one
     /// [`Limits::answer`]).
     pub answers: usize,
@@ -88,6 +102,7 @@ impl Default for Limits {
             body: MAX_BODY_BYTES,
             bodies: 8_000_000,
             answer: 1_000_000,
+            answer_to_change: 64 * 1024,
             answers: 6_000_000,
         }
     }

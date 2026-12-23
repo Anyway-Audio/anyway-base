@@ -218,6 +218,16 @@ impl Hold {
         }
     }
 
+    /// Holds only `to` bytes from now, and gives the rest back.
+    pub(crate) fn shrink(&self, to: usize) {
+        let mut state = self.pot.state();
+        if let Some(me) = state.holders.iter_mut().find(|h| h.id == self.id) {
+            me.bytes = me.bytes.min(to);
+        }
+        drop(state);
+        self.pot.freed.notify_waiters();
+    }
+
     /// Nothing moves any more: it gives way to nobody until it is dropped.
     /// False: it was told to go before; who waits for that looks for
     /// another.
@@ -432,6 +442,23 @@ mod tests {
         assert!(!pot.hold(ip(9)).grow(1).await);
         pause(1000).await;
         assert!(pot.hold(ip(9)).grow(100).await);
+    }
+
+    /// Room taken before it is known how much is needed: the rest is there
+    /// for others at once, also for one that waits.
+    #[tokio::test(start_paused = true)]
+    async fn the_rest_is_given_back() {
+        let pot = Pot::new(200, 100);
+        let (one, two) = (pot.hold(ip(1)), pot.hold(ip(2)));
+        assert!(one.grow(100).await && one.settle());
+        assert!(two.grow(100).await && two.settle());
+        assert!(!pot.hold(ip(3)).grow(1).await);
+        one.shrink(30);
+        assert_eq!(pot.held(), 130);
+        assert!(pot.hold(ip(3)).grow(70).await);
+        // Never more than was held.
+        one.shrink(100);
+        assert_eq!(pot.held(), 130);
     }
 
     /// The time a connection was idle is not its body's.
