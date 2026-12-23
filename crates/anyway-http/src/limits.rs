@@ -62,8 +62,8 @@ pub(crate) fn refusals(seats: &SeatLimits) -> usize {
 ///   that. What an answer moved at once pays for up to 4 s more. After half a
 ///   second the host that has the most gives its latest up too, where that is
 ///   more than a quarter of what is full;
-/// - **who has waited 2 s for room** is told 503. For a place a request waits
-///   as long as calls end.
+/// - **who has waited 2 s for room** is told 503, whether or not a place is
+///   free meanwhile. For a place a request waits as long as calls end.
 ///
 /// A body that gives way is told 503; an answer is cut, which is counted
 /// ([`crate::api::Counts::cut`]) and told

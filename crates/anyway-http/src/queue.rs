@@ -102,6 +102,15 @@ struct Waiter {
     wake: Arc<Notify>,
 }
 
+/// What is held now, added up once for all that wait.
+struct Sums {
+    /// Of everybody, and of those that read.
+    all: usize,
+    reads: usize,
+    /// What each holder has of that.
+    own: HashMap<u64, (usize, bool)>,
+}
+
 struct State {
     rules: Rules,
     holders: Vec<Holder>,
@@ -114,6 +123,10 @@ struct State {
     /// When time alone may change something, and the waiter that wakes up
     /// for it: the others sleep until they are told.
     timer: Option<(u64, Instant)>,
+    /// Since when each waiter has lacked room, for the tests: apart from
+    /// [`Waiter::short`], which they check.
+    #[cfg(test)]
+    lacked: HashMap<u64, Instant>,
 }
 
 impl State {
@@ -145,7 +158,7 @@ impl State {
         let last = |w: &Waiter| self.turns.get(&w.host).copied().unwrap_or(0);
         let turn = |w: &Waiter| (much(w), last(w));
         let mut order: Vec<usize> = (0..self.waiting.len()).collect();
-        order.sort_by_key(|&i| (turn(&self.waiting[i]), i));
+        order.sort_by_cached_key(|&i| (turn(&self.waiting[i]), i));
         order
     }
 
@@ -164,43 +177,41 @@ impl State {
             self.answer(i, Err(Refused::NoRoom));
         }
         self.set_timer(now);
+        #[cfg(test)]
+        self.note_lacks(now);
     }
 
-    /// Serves the first that can be, if one can.
+    /// Serves the first that can be, if one can. Notes since when the others
+    /// wait for room: who lacks it itself, whether or not a place is free,
+    /// so that places that are always taken do not hide it; and who could
+    /// begin but for one before it that lacks it. Who lacks only a place
+    /// does not.
     fn serve_one(&mut self, now: Instant) -> bool {
-        let mut read_stuck = false;
-        // The usual case, with many waiting for a place: nothing to look for.
         let place = self.place_free();
-        let order = match place || self.waiting.iter().any(|w| !w.want.place) {
-            true => self.in_order(),
-            false => Vec::new(),
-        };
-        for i in order {
+        let held = self.sums(|_| true);
+        let (mut read_stuck, mut change_stuck) = (false, false);
+        for i in self.in_order() {
             let want = self.waiting[i].want;
-            if want.place && !place {
-                break;
-            }
-            if want.read && read_stuck {
-                continue;
-            }
-            if self.lacks(i, |_| true) == 0 {
+            let behind = change_stuck || want.read && read_stuck;
+            if self.lacks(i, &held) > 0 {
+                self.waiting[i].short.get_or_insert(now);
+                // Those that go will leave so much: is that enough?
+                while !behind
+                    && self.lacks(i, &self.sums(|h| !h.leaving)) > 0
+                    && self.one_goes(i, now)
+                {}
+                match want.read {
+                    true => read_stuck = true,
+                    false => change_stuck = true,
+                }
+            } else if want.place && !place {
+                self.waiting[i].short = None;
+            } else if behind {
+                self.waiting[i].short.get_or_insert(now);
+            } else {
                 self.grant(i, now);
                 return true;
             }
-            self.waiting[i].short.get_or_insert(now);
-            // Those that go will leave so much: is that enough?
-            while self.lacks(i, |h| !h.leaving) > 0 && self.one_goes(i, now) {}
-            if !want.read {
-                break;
-            }
-            read_stuck = true;
-        }
-        for w in &mut self.waiting {
-            // Behind one that lacks room it is room that they wait for.
-            w.short = match place || !w.want.place {
-                true => w.short.or(Some(now)),
-                false => None,
-            };
         }
         false
     }
@@ -237,17 +248,31 @@ impl State {
         wake.notify_one();
     }
 
-    /// How much there is too little for a waiter, where those holders count.
-    fn lacks(&self, waiter: usize, counts: impl Fn(&&Holder) -> bool) -> usize {
+    fn sums(&self, counts: impl Fn(&&Holder) -> bool) -> Sums {
+        let mut sums = Sums {
+            all: 0,
+            reads: 0,
+            own: HashMap::new(),
+        };
+        for h in self.holders.iter().filter(|h| h.bytes > 0).filter(counts) {
+            sums.all += h.bytes;
+            sums.reads += if h.read { h.bytes } else { 0 };
+            sums.own.insert(h.id, (h.bytes, h.read));
+        }
+        sums
+    }
+
+    /// How much there is too little for a waiter, where so much is held.
+    fn lacks(&self, waiter: usize, held: &Sums) -> usize {
         let Waiter { id, want, .. } = &self.waiting[waiter];
         // What it has is in what it wants.
-        let others = |h: &&Holder| h.id != *id && counts(h);
-        let all = self.sum(others) + want.bytes;
+        let (own, reads) = held.own.get(id).copied().unwrap_or((0, false));
+        let all = held.all - own + want.bytes;
         let lacks = all.saturating_sub(self.rules.total);
         if !want.read {
             return lacks;
         }
-        let reads = self.sum(|h| h.read && others(h)) + want.bytes;
+        let reads = held.reads - if reads { own } else { 0 } + want.bytes;
         lacks.max(reads.saturating_sub(self.rules.reads))
     }
 
@@ -332,6 +357,8 @@ impl Queue {
             turns: HashMap::new(),
             given: 0,
             timer: None,
+            #[cfg(test)]
+            lacked: HashMap::new(),
         })))
     }
 

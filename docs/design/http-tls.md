@@ -63,7 +63,13 @@ has a test of its own that counts the addresses (`shape_of_*`,
 
 **Slow** means under 16 KiB a second, and 2 s behind that; what an answer
 moved at once pays for up to 4 s more. Who has waited 2 s for room is told
-503; for a place a request waits as long as calls end.
+503, whether or not a place is free meanwhile; for a place a request waits
+as long as calls end.
+
+A head that only announces a body holds the body's room until it is slow. It
+costs who sends it almost nothing, and keeps others waiting: 0.13 to 0.19 s on
+average and 0.95 s at most, simulated with 3 to 5 addresses that announce 256
+KiB sixteen times each, all the time.
 
 Inside one /64 its addresses are weighed against each other, so there **one
 machine can shut out new clients of its own /64** (128 addresses for the

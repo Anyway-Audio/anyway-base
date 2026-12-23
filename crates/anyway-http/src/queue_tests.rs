@@ -485,8 +485,8 @@ async fn bodies_that_come_at_once_do_not_block_each_other() {
     assert!(from.elapsed() <= Duration::from_millis(4 * 27));
 }
 
-/// The review's: the time to wait for a place is not counted as time to
-/// wait for room, and those behind one that is refused are served.
+/// The time to wait for a place is not counted as time to wait for room,
+/// and one behind another that is refused is served.
 #[tokio::test(start_paused = true)]
 async fn room_is_waited_for_from_when_it_lacks() {
     let queue = Queue::new(Rules {
@@ -495,50 +495,45 @@ async fn room_is_waited_for_from_when_it_lacks() {
         places: 1,
         credit: CREDIT,
     });
-    let call = |bytes| Want {
+    let call = |bytes, read| Want {
         bytes,
         place: true,
-        read: true,
+        read,
     };
-    let sending = queue.hold(ip(1));
-    sending.get(call(200), ever).await.unwrap();
-    sending.made(200);
-    let runs = queue.hold(ip(2));
-    runs.get(call(100), ever).await.unwrap();
+    let runs = queue.hold(ip(1));
+    runs.get(call(100, false), ever).await.unwrap();
     let mut all = Vec::new();
-    for (n, bytes) in [(3, 700), (4, 10), (5, 10), (6, 10)] {
+    for (n, bytes) in [(2, 700), (3, 700), (4, 10)] {
         let queue = queue.clone();
         all.push(tokio::spawn(async move {
             let hold = queue.hold(ip(n));
-            let got = hold.get(call(bytes), ever).await;
-            (got, Instant::now())
+            let got = hold.get(call(bytes, true), ever).await;
+            let at = Instant::now();
+            if n == 2 {
+                // Begins to be sent at once, and is not slow.
+                hold.made(bytes);
+                for _ in 0..40 {
+                    pause(100).await;
+                    hold.moved(8192);
+                }
+            }
+            (got, at)
         }));
         pause(1).await;
     }
-    for _ in 0..30 {
-        pause(100).await;
-        sending.moved(8192);
-    }
+    // Longer than room is waited for: there is room for each of them.
+    pause(3000).await;
     let freed = Instant::now();
     drop(runs);
-    let keeps = async {
-        for _ in 0..30 {
-            pause(100).await;
-            sending.moved(8192);
-        }
-    };
-    let ends = async {
-        let mut ends = Vec::new();
-        for one in all {
-            ends.push(one.await.unwrap());
-        }
-        ends
-    };
-    let (ends, ()) = tokio::join!(ends, keeps);
-    assert_eq!(ends[0], (Err(Refused::NoRoom), freed + ROOM_WITHIN));
-    for end in &ends[1..] {
-        assert_eq!(*end, (Ok(()), freed + ROOM_WITHIN));
+    let mut ends = Vec::new();
+    for one in all {
+        ends.push(one.await.unwrap());
     }
+    // The first has all the room for reads, and is over its quarter: it is
+    // told to go for the second, and does not.
+    assert_eq!(ends[0], (Ok(()), freed));
+    assert_eq!(ends[1], (Err(Refused::NoRoom), freed + ROOM_WITHIN));
+    assert_eq!(ends[2], (Ok(()), freed + ROOM_WITHIN));
 }
 
 /// The review's: many small reads that never stop, and a large change that
@@ -609,4 +604,223 @@ async fn waiting_costs_nothing() {
     // Once to ask and once to be told, and a few for the timer.
     let woken = woken.load(std::sync::atomic::Ordering::Relaxed);
     assert!(woken <= 2 * 200 + 10, "{woken}");
+}
+
+/// The review's: a read that finds no room, while every place is always kept
+/// busy by short changes, has its answer after two seconds: that no place
+/// is free either does not start them again. And others are told to go for
+/// it, place or no place.
+#[tokio::test(start_paused = true)]
+async fn busy_places_do_not_hide_that_room_lacks() {
+    for (busy, places) in [(0, 1), (3, 1), (6, 2)] {
+        for goes in [false, true] {
+            let queue = Queue::new(Rules {
+                total: 1000,
+                reads: 750,
+                places,
+                credit: Duration::ZERO,
+            });
+            let call = |bytes, read| Want {
+                bytes,
+                place: true,
+                read,
+            };
+            // One host has all the room for reads, and is not slow.
+            let mut much = Vec::new();
+            for _ in 0..3 {
+                let hold = queue.hold(ip(1));
+                hold.get(call(250, true), ever).await.unwrap();
+                hold.made(250);
+                much.push(tokio::spawn(async move {
+                    loop {
+                        let next = Instant::now() + Duration::from_millis(100);
+                        if goes && timeout_at(next, hold.wanted()).await.is_ok() {
+                            return;
+                        }
+                        tokio::time::sleep_until(next).await;
+                        hold.moved(8192);
+                    }
+                }));
+            }
+            for n in 0..busy {
+                let queue = queue.clone();
+                tokio::spawn(async move {
+                    loop {
+                        let hold = queue.hold(ip(10 + n));
+                        if hold.get(call(10, false), ever).await.is_ok() {
+                            pause(50).await;
+                        }
+                    }
+                });
+            }
+            pause(20).await;
+            let hold = queue.hold(ip(5));
+            let from = Instant::now();
+            let get = hold.get(call(100, true), ever);
+            let got = tokio::time::timeout(5 * ROOM_WITHIN, get).await;
+            let got = got.expect("no answer");
+            let took = from.elapsed();
+            if goes {
+                assert_eq!(got, Ok(()), "{busy}");
+                // And then its turn of a place.
+                assert!(took <= PATIENCE + Duration::from_millis(400), "{took:?}");
+                assert_eq!(much.iter().filter(|m| m.is_finished()).count(), 1);
+            } else {
+                assert_eq!((got, took), (Err(Refused::NoRoom), ROOM_WITHIN), "{busy}");
+            }
+        }
+    }
+}
+
+struct Rng(u64);
+
+impl Rng {
+    fn n(&mut self, n: u64) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0 % n
+    }
+}
+
+impl State {
+    /// After each turn of the queue, from the bytes alone.
+    pub(super) fn note_lacks(&mut self, now: Instant) {
+        let held = self.sums(|_| true);
+        let lacks = |i: &usize| self.lacks(*i, &held) > 0;
+        let lacking = (0..self.waiting.len()).filter(lacks);
+        let lacking: Vec<u64> = lacking.map(|i| self.waiting[i].id).collect();
+        self.lacked.retain(|id, _| lacking.contains(id));
+        for id in lacking {
+            self.lacked.entry(id).or_insert(now);
+        }
+    }
+}
+
+/// What must be so at any time.
+fn check(queue: &Queue, seed: u64) {
+    let slack = Duration::from_millis(3);
+    let state = queue.state();
+    let now = Instant::now();
+    let first = state.waiting.first().map(|w| w.id);
+    assert!(state.timer.is_none_or(|t| Some(t.0) == first), "{seed}");
+    for w in &state.waiting {
+        if let Some(&since) = state.lacked.get(&w.id) {
+            assert!(now - since <= ROOM_WITHIN + slack, "{seed}: too late");
+            assert!(w.short.is_some_and(|at| at <= since), "{seed}: not known");
+        }
+        if let Some(short) = w.short {
+            let timer = state.timer.map(|t| t.1);
+            let timer = timer.unwrap_or_else(|| std::panic!("{seed}: no timer"));
+            assert!(timer <= short + ROOM_WITHIN, "{seed}: a late timer");
+            assert!(now <= timer + slack, "{seed}: a timer missed");
+        }
+    }
+}
+
+async fn random_run(seed: u64) {
+    let mut r = Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
+    let calls = r.n(2) == 0;
+    let queue = Queue::new(Rules {
+        total: 100,
+        reads: if calls { 75 } else { 100 },
+        places: if calls {
+            1 + r.n(3) as usize
+        } else {
+            usize::MAX
+        },
+        credit: Duration::from_secs(r.n(5)),
+    });
+    let n = 3 + r.n(12);
+    let mut tasks = Vec::new();
+    for _ in 0..n {
+        let queue = queue.clone();
+        let mut r = Rng(r.n(u64::MAX - 1) | 1);
+        tasks.push(tokio::spawn(async move {
+            pause(r.n(3000)).await;
+            let want = Want {
+                bytes: 1 + r.n(75) as usize,
+                place: calls,
+                read: calls && r.n(2) == 0,
+            };
+            let hold = queue.hold(ip(1 + r.n(5) as u8));
+            let from = Instant::now();
+            // Some are told that the service hangs, or go, at any time.
+            let hangs = (r.n(4) == 0).then(|| from + Duration::from_millis(r.n(2500)));
+            let leaves = if r.n(3) == 0 { r.n(2600) } else { 1 << 30 };
+            let get = hold.get(want, |now| match hangs {
+                Some(at) => (now < at).then_some(at),
+                None => ever(now),
+            });
+            let got = tokio::time::timeout(Duration::from_millis(leaves), get).await;
+            if got != Ok(Ok(())) {
+                return;
+            }
+            if calls {
+                pause(r.n(400)).await;
+                hold.made(1 + r.n(want.bytes as u64) as usize);
+            }
+            let (deaf, stubborn, settles) = (r.n(4) == 0, r.n(6) == 0, r.n(6) == 0);
+            let end = Instant::now() + Duration::from_millis(r.n(6000));
+            while Instant::now() < end {
+                let next = Instant::now() + Duration::from_millis(1 + r.n(300));
+                let told = timeout_at(next.min(end), hold.wanted()).await.is_ok();
+                if told && !stubborn {
+                    return;
+                }
+                tokio::time::sleep_until(next.min(end)).await;
+                if !deaf {
+                    hold.moved(r.n(8192) as usize);
+                }
+                if settles && r.n(4) == 0 {
+                    hold.settle();
+                }
+            }
+        }));
+    }
+    // And some are ended from outside.
+    let from = Instant::now();
+    let ends: Vec<_> = (0..r.n(5))
+        .map(|_| (Duration::from_millis(r.n(6000)), r.n(n) as usize))
+        .collect();
+    while tasks.iter().any(|t| !t.is_finished()) {
+        pause(1 + r.n(60)).await;
+        for &(at, i) in &ends {
+            if from.elapsed() >= at {
+                tasks[i].abort();
+            }
+        }
+        check(&queue, seed);
+        assert!(from.elapsed() < Duration::from_secs(90), "{seed}: for ever");
+    }
+    for one in tasks {
+        assert!(one.await.map_or_else(|e| e.is_cancelled(), |()| true));
+    }
+    let state = queue.state();
+    assert!(state.waiting.is_empty() && state.holders.is_empty() && state.timer.is_none());
+}
+
+/// The review's: whoever comes, goes, stops or is ended, at whatever time.
+/// `RUNS` for more of them.
+#[test]
+fn random_waits() {
+    let runs = std::env::var("RUNS").ok().and_then(|r| r.parse().ok());
+    let runs: u64 = runs.unwrap_or(400);
+    let threads: Vec<_> = (0..4)
+        .map(|t| {
+            std::thread::spawn(move || {
+                for seed in (1 + t..=runs).step_by(4) {
+                    let runtime = tokio::runtime::Builder::new_current_thread()
+                        .enable_time()
+                        .start_paused(true)
+                        .build()
+                        .unwrap();
+                    runtime.block_on(random_run(seed));
+                }
+            })
+        })
+        .collect();
+    for one in threads {
+        one.join().unwrap();
+    }
 }
