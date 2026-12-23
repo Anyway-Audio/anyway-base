@@ -43,14 +43,24 @@ each of them at its own next `cargo update`.
     #    project manager when its checks are green.
     #    (The tag below is made with the maintainer's commit identity.)
 
-    # 2. The tag, on the merge commit, signed with the release key:
+    # 2. Before the tag: the gates, and a dry run of the publish run on
+    #    the merge commit, by its full id. The tag's name is given for
+    #    the version only and does not exist yet. Look at that run
+    #    ("Publish", job "Check the tag and the packages"): it must be
+    #    green. A pushed tag cannot be moved, so a fault found after
+    #    tagging costs the version.
     git fetch origin && git checkout origin/main
     scripts/check.sh --all
+    gh workflow run publish.yml -f tag=v<version> -f dry_run=true \
+        -f ref=$(git rev-parse origin/main)
+
+    # 3. The tag, on that commit, signed with the release key:
     git -c gpg.format=ssh -c user.signingkey=<the release key's .pub> \
         tag -s v<version> -m "Anyway Base <version>"
     git push origin v<version>
 
-    # 3. A dry run, then the real one. The dry run needs no approval.
+    # 4. A dry run of the tag, then the real one. A dry run needs no
+    #    approval; the real one does not take `ref`.
     gh workflow run publish.yml -f tag=v<version> -f dry_run=true
     gh workflow run publish.yml -f tag=v<version> -f dry_run=false
 
@@ -64,7 +74,7 @@ the same tag: it goes on with the crates that are left. A published
 version is never replaced. If the fix needs a change to a crate, that is
 the next version.
 
-    # 4. The release page, with the CHANGELOG section as its text and
+    # 5. The release page, with the CHANGELOG section as its text and
     #    SHA256SUMS attached:
     gh release create v<version> --verify-tag --prerelease \
         --title "Anyway Base <version>" --notes-file <the section> SHA256SUMS
