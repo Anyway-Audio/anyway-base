@@ -61,6 +61,9 @@ repository and are in
   the tag's code. A run that publishes refuses it.
   `scripts/check-release-tag.sh` takes the commit as a second argument.
 
+- `anyway-conformance`: `nmos.no-reapply` says what is left of it in
+  Anyway Route from 0.1.0-beta.4: the same activation again starts the
+  stream again, with a bound on how often.
 - `anyway-conformance`, statements: a CI step in a job with one
   condition now counts as evidence, the one that keeps a job from running
   for a draft pull request or one of dependabot's:

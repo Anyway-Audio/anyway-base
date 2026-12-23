@@ -841,9 +841,9 @@ pub const DEPARTURES: &[Departure] = &[
         Kind::D,
         ROUTE,
         &[row(St::Nmos, IS05, "Behaviour", "5-BE-b", Shall)],
-        "an activation that changes nothing is answered and raises the version, and the stream is left as it is",
-        "the settings are applied again",
-        "A stream that plays is not interrupted",
+        "an activation that changes nothing starts the stream again, but not each time: while it plays, only the first of a run less than 30 s apart does; while it does not, one in 30 s; one held back is answered 200 too",
+        "every activation applies the settings again",
+        "A controller that repeats itself does not keep a stream down",
         None,
     ),
     d(
