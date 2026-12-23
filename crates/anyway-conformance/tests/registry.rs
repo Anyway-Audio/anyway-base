@@ -124,6 +124,7 @@ fn the_retired_rows() {
                 "ptp.follower-priority",
                 "aes67.master-ranges",
             ],
+            Product::Route => &["nmos.second-leg"],
             _ => &[],
         };
         assert_eq!(retired, want, "{p}");

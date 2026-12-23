@@ -54,6 +54,8 @@ repository and are in
 - `anyway-conformance`: `ptp.foreign-window-floor` switches by itself; it
   no longer goes with `aes67.announce-interval` and
   `aes67.announce-timeout`, which go with `aes67.priority1`.
+- `anyway-conformance`: `nmos.second-leg` is retired for Anyway Route from
+  0.1.0-beta.4: a Receiver's second leg is received.
 - Releasing: `publish.yml` has a new input, `ref`, for a dry run before
   the tag exists: the full id of a commit on main, checked in place of
   the tag's code. A run that publishes refuses it.

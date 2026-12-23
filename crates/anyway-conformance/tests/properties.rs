@@ -149,7 +149,6 @@ fn residual_snapshot(p: Product) -> DepartureSet {
             "nmos.is-10",
             "nmos.no-reapply",
             "nmos.sends-left-out",
-            "nmos.second-leg",
             "nmos.source-port",
             "nmos.unicast-dns-sd",
             "ptp.leap-flags",

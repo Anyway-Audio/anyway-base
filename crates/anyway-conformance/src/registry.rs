@@ -1288,17 +1288,20 @@ pub const DEPARTURES: &[Departure] = &[
         ),
         "Peer delay is itself an option under the profile (6.4)",
     ),
-    d(
-        "nmos.second-leg",
-        "(none)",
-        Kind::G,
-        ROUTE,
-        &[row(St::Nmos, IS05, "RTP Transport", "5-RTP-f", Shall)],
-        "a Receiver's second leg is shown, and accepted when set, and nothing is received on it",
-        "every parameter shown is used",
-        "Not built",
-        None,
-    ),
+    Departure {
+        retired: &[(Product::Route, "0.1.0-beta.4")],
+        ..d(
+            "nmos.second-leg",
+            "(none)",
+            Kind::G,
+            ROUTE,
+            &[row(St::Nmos, IS05, "RTP Transport", "5-RTP-f", Shall)],
+            "a Receiver's second leg is shown, and accepted when set, and nothing is received on it",
+            "every parameter shown is used",
+            "Not built",
+            None,
+        )
+    },
     d(
         "nmos.source-port",
         "(none)",
