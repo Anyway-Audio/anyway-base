@@ -25,7 +25,9 @@ repository and are in
   others wait, addresses in turn. Off by default.
 - `anyway-http`: access tokens, the resource server's side of AMWA IS-10
   (feature `auth`: `auth::Authorizer`, `api::Server::tls_and_tokens`).
-  Over HTTPS only. Off by default.
+  Over HTTPS only. Off by default. A token's `iat` and `nbf` may be 5 s
+  ahead of the device's clock, where IS-10 allows nothing
+  (`Authorizer::leeway`).
 - `anyway-http`: an API's `Service` is called on the runtime's blocking
   threads, at most 16 calls at once (`Server::handlers`), so it may wait
   for a lock or write a file; one that panics is a 500. It was called on

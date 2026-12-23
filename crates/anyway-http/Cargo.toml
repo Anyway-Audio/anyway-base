@@ -50,7 +50,7 @@ tokio = ["std", "dep:tokio", "dep:if-addrs"]
 # HTTPS (module tls; AMWA BCP-003-01) for the listeners of api and page.
 tls = ["tokio", "dep:rustls", "dep:tokio-rustls", "tokio/sync"]
 # A certificate a device makes for itself (module self_signed).
-self-signed = ["tls", "dep:rcgen", "dep:ring"]
+self-signed = ["tls", "dep:rcgen", "dep:ring", "dep:base64ct"]
 # Access tokens (module auth; AMWA IS-10, the resource server's side), with
 # the fetching of the authorization server's keys. Needs TLS: a token sent
 # in the clear is anybody's.

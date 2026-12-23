@@ -31,7 +31,7 @@ of 2026-11-20.
 | Keys the program loads itself | No age, and no fetch replaces them; an end only if asked for | A plant that works from a file is not shut out after a day. A stolen or withdrawn key of these is taken until the operator changes the file |
 | Longest token | 24 h ahead, settable | IS-10 says SHOULD be an hour at most. An authorization server that gives longer ones needs the setting raised |
 | Path form | A path not in its normal form is refused (400), not normalised | The path checked is then the path the service sees. A client that encodes what needs no encoding is refused |
-| Clock | No grace for `exp`, `iat`, `nbf`; a clock before 2026 is no clock (503) | IS-10 gives no grace. A device a second behind its authorization server refuses a token made that very second, if it has `iat` |
+| Clock | `iat` and `nbf` may be 5 s ahead, settable; `exp` has no grace; a clock before 2026 is no clock (503) | **A departure from IS-10**, which has a token refused whose `iat` is later than now. A device a second behind its authorization server would refuse every token just made. `Authorizer::leeway` of zero is IS-10's letter, for a strict setting |
 
 ## A slow or flooding client
 

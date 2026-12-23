@@ -318,15 +318,19 @@ impl Claims {
         })
     }
 
-    /// Whether it is good at `now` (seconds since 1970 UTC), with no grace:
-    /// IS-10 gives none.
-    pub fn good_at(&self, now: u64) -> bool {
+    /// Whether it is good at `now` (seconds since 1970 UTC). `iat` and `nbf`
+    /// may be `leeway` seconds ahead, for clocks that differ; `exp` has no
+    /// grace. IS-10 gives none for any of them: 0 is its letter.
+    pub fn good_at(&self, now: u64, leeway: u64) -> bool {
+        let latest = now.saturating_add(leeway);
         now < self.expires
-            && self.issued.is_none_or(|t| t <= now)
-            && self.not_before.is_none_or(|t| t <= now)
+            && self.issued.is_none_or(|t| t <= latest)
+            && self.not_before.is_none_or(|t| t <= latest)
     }
 
-    /// Whether it is for a device of one of these names.
+    /// Whether it is for a device of one of these names. An `aud` of `*`
+    /// is for every device there is: that is the issuer's to say, and is
+    /// taken as said.
     pub fn is_for<'a>(&self, names: impl IntoIterator<Item = &'a str>) -> bool {
         names
             .into_iter()
@@ -388,16 +392,19 @@ fn wildcard(pattern: &str, text: &str) -> bool {
 }
 
 /// Whether an `aud` entry names the device `name`: a DNS name, or an `http`
-/// or `https` URI with nothing but one (IS-10 forbids a port, a path and a
-/// query there). A first label `*` stands for one label or more (RFC 4592);
+/// or `https` URI with nothing but one and perhaps the slash at its end
+/// (IS-10 forbids a port, a path and a query there). A first label `*` stands for one label or more (RFC 4592);
 /// a `*` within a label, as in IS-10's own example `node-*.example.com`,
 /// for characters of that label only.
 fn audience_is(entry: &str, name: &str) -> bool {
     let entry = entry.to_ascii_lowercase();
-    let entry = entry
+    let uri = entry
         .strip_prefix("https://")
-        .or_else(|| entry.strip_prefix("http://"))
-        .unwrap_or(&entry);
+        .or_else(|| entry.strip_prefix("http://"));
+    let entry = match uri {
+        Some(host) => host.strip_suffix('/').unwrap_or(host),
+        None => &entry,
+    };
     if entry.contains([':', '/', '?', '#', '@']) {
         return false;
     }
@@ -472,7 +479,11 @@ mod tests {
             ("example", false),
             ("studio.example", false),
             ("https://node-7.studio.example:443", false),
-            ("https://node-7.studio.example/", false),
+            ("https://node-7.studio.example/", true),
+            ("https://node-7.studio.example//", false),
+            ("https://node-7.studio.example/a", false),
+            ("node-7.studio.example/", false),
+            ("https:///", false),
             ("https://a@node-7.studio.example", false),
             ("ftp://node-7.studio.example", false),
             ("node-7.studio.example.evil.example", false),

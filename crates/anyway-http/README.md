@@ -125,8 +125,13 @@ sleeps.) A token good for longer than 24 h is refused
 (`Authorizer::longest_token`). The trusted issuers are named by the
 program: a token of any other is refused, and nothing is looked up for
 it. The module `auth` has the rules in order, and what is left to the program: finding servers by DNS-SD,
-closing a WebSocket at its token's end, and the claims BCP-003-02 asks
-for on what is behind a path.
+closing a WebSocket at its token's end (`Access::ended`), naming the ones
+that take commands (`Authorizer::write_to_open`), and the claims
+BCP-003-02 asks for on what is behind a path.
+
+One departure from IS-10: a token whose `iat` or `nbf` is up to 5 s ahead
+of the device's clock is taken, since small devices' clocks differ.
+`Authorizer::leeway` of zero is IS-10's letter.
 
 ## The limits
 

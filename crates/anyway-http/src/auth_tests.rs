@@ -174,6 +174,7 @@ async fn each_claim_is_checked() {
         (json!({"exp": far as f64 + 0.5}), 200),
         (json!({"iat": far}), 401),
         (json!({"iat": null}), 200),
+        (json!({"iat": now() + 3, "nbf": now() + 3}), 200),
         (json!({"nbf": far}), 401),
         (json!({"nbf": now()}), 200),
         (json!({"nbf": "now"}), 401),
@@ -812,4 +813,83 @@ async fn given_keys_do_not_age_and_lend_that_to_no_other() {
     assert_eq!(status(&given, get()).await, 200);
     assert_eq!(keys.insert(&issuer, &set(&[])), Ok(true));
     assert_eq!(status(&given, get()).await, 401);
+}
+
+/// A clock a little behind the issuer's: `iat` and `nbf` have five seconds,
+/// `exp` none; nothing has any where IS-10's letter is asked for.
+#[tokio::test]
+async fn clocks_may_differ_a_little() {
+    const NOW: u64 = 1_800_000_000;
+    let (authorizer, _, _) = authorizer(&Ca::new());
+    let usual = authorizer.at(|| UNIX_EPOCH + Duration::from_secs(NOW));
+    let strict = usual.clone().leeway(Duration::ZERO);
+    for (change, by_default, strictly) in [
+        (json!({"iat": NOW}), 200, 200),
+        (json!({"iat": NOW + 1}), 200, 401),
+        (json!({"iat": NOW + 5}), 200, 401),
+        (json!({"iat": NOW + 6}), 401, 401),
+        (json!({"iat": NOW, "nbf": NOW + 5}), 200, 401),
+        (json!({"iat": NOW, "nbf": NOW + 6}), 401, 401),
+        (json!({"iat": NOW - 9, "exp": NOW + 1}), 200, 200),
+        (json!({"iat": NOW - 9, "exp": NOW}), 401, 401),
+    ] {
+        let mut all = claims(json!({"exp": NOW + 60}));
+        for (name, value) in change.as_object().unwrap() {
+            all[name] = value.clone();
+        }
+        let t = token(&all);
+        for (authorizer, want) in [(&usual, by_default), (&strict, strictly)] {
+            let got = status(authorizer, request("GET", SENDER, Some(&t))).await;
+            assert_eq!(got, want, "{change}");
+        }
+    }
+}
+
+/// A WebSocket that takes commands wants the right to write, though it is
+/// opened by a GET; and its token's end can be waited for.
+#[tokio::test]
+async fn a_websocket_for_commands() {
+    const CONNECT: &str = "/x-nmos/ncp/v1.0/connect";
+    let (authorizer, _, _) = authorizer(&Ca::new());
+    let named = authorizer.clone().write_to_open("/x-nmos/ncp/");
+    let open = |path: &str, rights: Value, exp: u64| {
+        let t = token(&claims(json!({"x-nmos-ncp": rights, "exp": exp})));
+        let mut r = request("GET", path, Some(&t));
+        r.websocket_key = Some("dGhlIHNhbXBsZSBub25jZQ==".into());
+        r
+    };
+    let (read, write) = (json!({"read": ["*"]}), json!({"write": ["*"]}));
+    let later = now() + 60;
+    assert_eq!(
+        status(&authorizer, open(CONNECT, read.clone(), later)).await,
+        200
+    );
+    assert_eq!(
+        status(&named, open(CONNECT, read.clone(), later)).await,
+        403
+    );
+    assert_eq!(
+        status(&named, open(CONNECT, write.clone(), later)).await,
+        200
+    );
+    // A GET that opens nothing reads, there as elsewhere.
+    let mut plain = open(CONNECT, read.clone(), later);
+    plain.websocket_key = None;
+    assert_eq!(status(&named, plain).await, 200);
+    let elsewhere = "/x-nmos/ncp2/v1.0/connect";
+    assert_eq!(
+        status(&named, open(elsewhere, write.clone(), later)).await,
+        403
+    );
+
+    let soon = open(CONNECT, write, now() + 2);
+    let seen = outcome(&named, soon, &Cors::default()).await.unwrap();
+    let access = seen.access().unwrap().clone();
+    assert!(!access.left(SystemTime::now()).unwrap().is_zero());
+    tokio::time::timeout(Duration::from_secs(5), access.ended())
+        .await
+        .expect("the token has ended");
+    assert!(now() >= access.expires);
+    // And at once when it is over.
+    access.ended().await;
 }

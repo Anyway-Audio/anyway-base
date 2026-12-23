@@ -32,7 +32,9 @@
 //! issuer, is let in for a day and not for ever.
 //!
 //! What the service must still do: a WebSocket stays open past its token's
-//! end unless the program closes it ([`Claims::expires`]); and where
+//! end unless the program closes it ([`Access::ended`] says when); one that
+//! takes commands must be named ([`Authorizer::write_to_open`]), or a token
+//! that may only read opens it; and where
 //! BCP-003-02 asks for a claim on what is **behind** a path (a query
 //! subscription's resource, an event source), only the service knows it:
 //! [`Access`] in [`crate::guard::Request::access`] answers.
@@ -66,6 +68,9 @@ use crate::hosts::HostList;
 const NOT_BEFORE: u64 = 1_767_225_600;
 /// The longest a token may still be good for ([`Authorizer::longest_token`]).
 pub const LONGEST_TOKEN: Duration = Duration::from_secs(24 * 3600);
+/// How far ahead of this device's clock a token's `iat` and `nbf` may be
+/// ([`Authorizer::leeway`]).
+pub const LEEWAY: Duration = Duration::from_secs(5);
 /// The most characters of one value in a line of the log.
 const LOGGED: usize = 128;
 
@@ -73,6 +78,24 @@ const LOGGED: usize = 128;
 /// audience. Cheap to clone.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Access(Arc<Claims>);
+
+impl Access {
+    /// Waits until the token is no longer good: for a WebSocket, which
+    /// stays open past its token's end unless the program closes it then.
+    /// It goes by the device's clock, looked at anew at least every 30 s,
+    /// so a clock that is set meanwhile counts.
+    pub async fn ended(&self) {
+        while let Some(left) = self.left(SystemTime::now()) {
+            tokio::time::sleep(left.min(Duration::from_secs(30))).await;
+        }
+    }
+
+    /// For how long the token is still good at `now`; `None` when it is not.
+    fn left(&self, now: SystemTime) -> Option<Duration> {
+        let end = UNIX_EPOCH.checked_add(Duration::from_secs(self.expires))?;
+        end.duration_since(now).ok().filter(|d| !d.is_zero())
+    }
+}
 
 impl Deref for Access {
     type Target = Claims;
@@ -216,7 +239,9 @@ pub struct Authorizer {
     log: Arc<Log>,
     open: Vec<String>,
     any_token: Vec<String>,
+    write_to_open: Vec<String>,
     longest: Duration,
+    leeway: Duration,
     clock: fn() -> SystemTime,
 }
 
@@ -227,6 +252,7 @@ impl fmt::Debug for Authorizer {
             .field("keys", &self.keys)
             .field("open", &self.open)
             .field("any_token", &self.any_token)
+            .field("write_to_open", &self.write_to_open)
             .finish_non_exhaustive()
     }
 }
@@ -259,12 +285,20 @@ impl Authorizer {
             log: Arc::new(log),
             open: Vec::new(),
             any_token: Vec::new(),
+            write_to_open: Vec::new(),
             longest: LONGEST_TOKEN,
+            leeway: LEEWAY,
             clock: SystemTime::now,
         }
     }
 
     /// Lets everybody read `path` and what is below it, with no token.
+    ///
+    /// Paths are compared byte by byte, so the program's own router must
+    /// tell upper case from lower too: after `open("/")` anybody may read
+    /// `/X-NMOS/...`, which is another path than `/x-nmos/...` here, and
+    /// must be one there.
+    ///
     /// Paths outside `/x-nmos/` that are not named here or in
     /// [`Authorizer::any_token`] are refused to everybody.
     pub fn open(mut self, path: &str) -> Authorizer {
@@ -278,6 +312,29 @@ impl Authorizer {
     /// [`crate::guard::Request::access`].
     pub fn any_token(mut self, path: &str) -> Authorizer {
         self.any_token.push(path.trim_end_matches('/').to_string());
+        self
+    }
+
+    /// Asks for the right to **write** `path`, or what is below it, where a
+    /// WebSocket is opened there: for one that takes commands (IS-12's,
+    /// at `/x-nmos/ncp`). The upgrade itself is a `GET`, which a token that
+    /// may only read allows. For paths of an API; a WebSocket at another
+    /// path is the program's to check ([`Authorizer::any_token`]).
+    pub fn write_to_open(mut self, path: &str) -> Authorizer {
+        let path = path.trim_end_matches('/').to_string();
+        self.write_to_open.push(path);
+        self
+    }
+
+    /// Takes a token whose `iat` or `nbf` is up to `leeway` ahead of this
+    /// device's clock (default [`LEEWAY`], 5 s; whole seconds count).
+    ///
+    /// **This departs from IS-10**, which has a device refuse a token whose
+    /// `iat` is later than now, however little. A small device whose clock
+    /// is a second behind would refuse every token just made. Zero is
+    /// IS-10's letter. `exp` has no grace whatever is said here.
+    pub fn leeway(mut self, leeway: Duration) -> Authorizer {
+        self.leeway = leeway;
         self
     }
 
@@ -341,7 +398,7 @@ impl Authorizer {
         if !is_plain(path) {
             return Err(Reason::Path);
         }
-        let need = self.need(request.method(), path);
+        let need = self.need(request, path);
         if matches!(need, Need::Nothing) {
             return Ok(None);
         }
@@ -362,7 +419,7 @@ impl Authorizer {
         if now < NOT_BEFORE {
             return Err(Reason::NoClock);
         }
-        if !claims.good_at(now) {
+        if !claims.good_at(now, self.leeway.as_secs()) {
             return Err(Reason::Time);
         }
         if claims.expires - now > self.longest.as_secs() {
@@ -385,8 +442,7 @@ impl Authorizer {
         Ok(Some(Access(Arc::new(claims.clone()))))
     }
 
-    fn need<'a>(&self, method: &str, path: &'a str) -> Need<'a> {
-        let permission = Permission::of(method);
+    fn need<'a>(&self, request: &Request, path: &'a str) -> Need<'a> {
         let trimmed = path.trim_end_matches('/');
         let below = |roots: &[String]| {
             roots.iter().any(|root| {
@@ -394,6 +450,11 @@ impl Authorizer {
                     .strip_prefix(root.as_str())
                     .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
             })
+        };
+        let commands = request.websocket_key().is_some() && below(&self.write_to_open);
+        let permission = match Permission::of(request.method()) {
+            Permission::Read if commands => Permission::Write,
+            of_method => of_method,
         };
         // First, so that nothing opened by mistake opens an API.
         if let Some(rest) = trimmed.strip_prefix("/x-nmos/") {

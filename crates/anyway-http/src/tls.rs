@@ -141,8 +141,12 @@ fn provider() -> Arc<CryptoProvider> {
 pub enum TlsError {
     /// The file could not be read.
     Unreadable(io::ErrorKind),
+    /// The file could not be written.
+    Unwritable(io::ErrorKind),
     /// The key's file can be read by every user of this machine.
     KeyReadableByAll,
+    /// The key's file can be changed by its group or by every user.
+    KeyWritableByOthers,
     /// No certificate in the text, or a damaged one.
     BadCertificate,
     /// No private key in the text, or one of a kind not taken (taken:
@@ -162,6 +166,10 @@ impl fmt::Display for TlsError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             TlsError::Unreadable(kind) => return write!(f, "the file cannot be read: {kind}"),
+            TlsError::Unwritable(kind) => return write!(f, "the file cannot be written: {kind}"),
+            TlsError::KeyWritableByOthers => {
+                "the private key's file can be changed by others than its owner (chmod go-w)"
+            }
             TlsError::KeyReadableByAll => {
                 "the private key's file can be read by every user of this machine (chmod o-rwx)"
             }
@@ -184,6 +192,7 @@ impl std::error::Error for TlsError {}
 #[derive(Clone)]
 pub struct Identity {
     key: Arc<CertifiedKey>,
+    group_reads: bool,
 }
 
 impl fmt::Debug for Identity {
@@ -216,11 +225,27 @@ impl Identity {
     }
 
     /// From two PEM files the operator gives. On Unix a key's file that
-    /// every user may read is refused.
+    /// every user may read, or that others than its owner may write, is
+    /// refused; one that its group may read is taken
+    /// ([`Identity::key_readable_by_group`]).
+    ///
+    /// **On Windows nothing of that is checked**: who may read the file is
+    /// for its installer to see to.
     pub fn from_files(chain: &Path, key: &Path) -> Result<Identity, TlsError> {
-        let chain = read(chain, false)?;
-        let key = read(key, true)?;
-        Identity::from_pem(&chain, &key)
+        let (chain, _) = read(chain, false)?;
+        let (key, group_reads) = read(key, true)?;
+        let identity = Identity::from_pem(&chain, &key)?;
+        Ok(Identity {
+            group_reads,
+            ..identity
+        })
+    }
+
+    /// Whether the key came from a file that its group may read, for the
+    /// program to warn of: right where a group exists for that, and else
+    /// a mistake.
+    pub fn key_readable_by_group(&self) -> bool {
+        self.group_reads
     }
 
     /// The same, sending `response` (an OCSP response, DER) to clients that
@@ -229,7 +254,10 @@ impl Identity {
     pub fn with_ocsp(self, response: Vec<u8>) -> Identity {
         let mut key = (*self.key).clone();
         key.ocsp = Some(response);
-        Identity { key: Arc::new(key) }
+        Identity {
+            key: Arc::new(key),
+            ..self
+        }
     }
 
     fn new(
@@ -245,25 +273,36 @@ impl Identity {
             .map_err(|_| TlsError::BadKey)?;
         let key = CertifiedKey::new(chain, key);
         match key.keys_match() {
-            Ok(()) => Ok(Identity { key: Arc::new(key) }),
+            Ok(()) => Ok(Identity {
+                key: Arc::new(key),
+                group_reads: false,
+            }),
             Err(rustls::Error::InconsistentKeys(_)) => Err(TlsError::KeyMismatch),
             Err(_) => Err(TlsError::BadCertificate),
         }
     }
 }
 
-fn read(path: &Path, secret: bool) -> Result<Vec<u8>, TlsError> {
+/// A file's bytes, and whether its group may read it (asked only of a
+/// `secret` one).
+fn read(path: &Path, secret: bool) -> Result<(Vec<u8>, bool), TlsError> {
     use std::io::Read;
     let unreadable = |e: io::Error| TlsError::Unreadable(e.kind());
     let file = std::fs::File::open(path).map_err(unreadable)?;
+    #[cfg_attr(not(unix), expect(unused_mut))]
+    let mut group_reads = false;
     // Asked of the open file, so that it is the one read.
     #[cfg(unix)]
     if secret {
         use std::os::unix::fs::PermissionsExt;
         let mode = file.metadata().map_err(unreadable)?.permissions().mode();
+        if mode & 0o022 != 0 {
+            return Err(TlsError::KeyWritableByOthers);
+        }
         if mode & 0o007 != 0 {
             return Err(TlsError::KeyReadableByAll);
         }
+        group_reads = mode & 0o040 != 0;
     }
     #[cfg(not(unix))]
     let _ = secret;
@@ -271,7 +310,7 @@ fn read(path: &Path, secret: bool) -> Result<Vec<u8>, TlsError> {
     file.take(MAX_PEM_BYTES)
         .read_to_end(&mut bytes)
         .map_err(unreadable)?;
-    Ok(bytes)
+    Ok((bytes, group_reads))
 }
 
 /// Whether a browser is told to use only HTTPS with this host
