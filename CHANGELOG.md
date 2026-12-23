@@ -89,6 +89,52 @@ repository and are in
   are missing) and `Dropped::gave_way` those that gave theirs;
   `Browser::held` says how much is held; `DriverStats::browses` gives both
   for each browse that runs. The driver told nothing of it before.
+- `anyway-http`: `api::Limits`, set by `Server::limits`, says what an API's
+  server may hold at once: seats, handlers, connections that wait for
+  their TLS handshake, the longest body and all bodies, the longest answer
+  and all answers being sent. `Server::memory` adds them up: 79.1 MB as
+  they are, 4.6 MB for a small device; with all of it full 72.3 and 3.4 MB
+  were measured. `Server::handlers` goes before `Limits::handlers`,
+  whichever is given first.
+- `anyway-http`, limits a program may now meet, each with a setting: all
+  bodies being received or worked on may take 8 MB (`Limits::bodies`) and
+  all answers 22 MB (`Limits::answers`), of which room is held for the
+  longest that a request may get before the service is asked: what the
+  service says (`Service::longest_answer`), or else 1,000,000 bytes for a
+  `GET`, `HEAD` or `OPTIONS` (`Limits::answer`) and 64 KiB for any other
+  (`Limits::answer_to_change`). Who finds no room for two seconds is told
+  503, and nothing was done. An answer that is longer than that is not
+  sent: the client is told 500, and for a change the true status with no
+  body. The page listener has no limit on an answer, as before.
+- `anyway-http`: **a slow body or answer can be cut** when the memory for
+  them is used up: one that moves at less than 16 KiB a second and is two
+  seconds behind that, or, after half a second, one of an address that has
+  more than a quarter of it. With nobody waiting an answer is given up when its client is
+  five seconds behind that rate; until now each had five seconds in all, so
+  a slow client now gets a long one whole. What is cut is counted
+  (`Counts::cut`) and told (`Server::lost_answers`).
+- `anyway-http`: an API's server answers a WebSocket upgrade that has a body
+  with 400. The body was the program's to hold, counted by nobody.
+- `anyway-http`: after the last answer to a change, or with bytes of the
+  client unread, an API's server waits for up to a second until its client
+  closes, so that the answer is not lost. It holds no seat from others
+  meanwhile.
+- `anyway-http`, **a program that moves to this server must**:
+  - say in `Service::longest_answer` how long an answer may be. **Its
+    lists do**, as they know their length: a list that says nothing holds
+    a megabyte, of which there are 16 for all. A registry answers a
+    `POST` with the resource it was sent, so it says the length of the
+    request's body and what it adds; without that the client gets the
+    status and no body when that is over 64 KiB;
+  - change nothing in `Service::upgrade`: its client can be told 404
+    afterwards;
+  - set `Limits::answer` where a list can be over 1,000,000 bytes, as one
+    that grows with the number of devices.
+- **Security** `anyway-http`: a client may send 8 KiB before its TLS
+  handshake is done, and is closed after that. In 0.1.0-beta.11 it could
+  have the server keep 64 KiB of a first message that never ended, about
+  4 MB in all at the usual limit on turns (estimated). Only a program that
+  turned TLS on is affected. With no setting; for both listeners.
 
 ## 0.1.0-beta.11
 

@@ -156,6 +156,14 @@ fn has_token(value: &str, token: &str) -> bool {
 /// Parses a complete head (through its blank line). `Err` is the status to
 /// refuse it with.
 pub fn parse_head(head: &[u8]) -> Result<(UncheckedRequest, usize), u16> {
+    parse_head_within(head, MAX_BODY_BYTES)
+}
+
+/// [`parse_head`], refusing a body longer than `longest`.
+pub(crate) fn parse_head_within(
+    head: &[u8],
+    longest: usize,
+) -> Result<(UncheckedRequest, usize), u16> {
     let mut headers = [httparse::EMPTY_HEADER; MAX_HEADERS];
     let mut parsed = httparse::Request::new(&mut headers);
     match parsed.parse(head) {
@@ -256,7 +264,7 @@ pub fn parse_head(head: &[u8]) -> Result<(UncheckedRequest, usize), u16> {
         r.websocket_key = Some(key.filter(|k| !k.is_empty()).ok_or(400u16)?);
     }
     let length = length.unwrap_or(0);
-    if length > MAX_BODY_BYTES {
+    if length > longest {
         return Err(413);
     }
     Ok((r, length))
@@ -286,6 +294,11 @@ impl Response {
             body: Vec::new(),
             send_body: true,
         }
+    }
+
+    /// Whether the body itself is sent.
+    pub(crate) fn sends_body(&self) -> bool {
+        self.send_body && self.status != 204
     }
 
     /// An error with its reason as plain text.
@@ -330,6 +343,15 @@ pub fn reason(status: u16) -> &'static str {
 /// The bytes of an answer. Header values are the handler's own; a CR or LF
 /// in one (there should be none) is written as a space.
 pub fn encode(r: &Response, close: bool) -> Vec<u8> {
+    let mut out = encode_head(r, close);
+    if r.sends_body() {
+        out.extend_from_slice(&r.body);
+    }
+    out
+}
+
+/// [`encode`] without the body.
+pub(crate) fn encode_head(r: &Response, close: bool) -> Vec<u8> {
     let mut out = format!("HTTP/1.1 {} {}\r\n", r.status, reason(r.status)).into_bytes();
     for (name, value) in &r.headers {
         let value: String = value
@@ -346,9 +368,6 @@ pub fn encode(r: &Response, close: bool) -> Vec<u8> {
     } else {
         b"Connection: keep-alive\r\n\r\n"
     });
-    if r.send_body && r.status != 204 {
-        out.extend_from_slice(&r.body);
-    }
     out
 }
 

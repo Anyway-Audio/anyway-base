@@ -27,12 +27,16 @@ pub mod hosts;
 #[cfg(feature = "tokio")]
 pub mod io;
 #[cfg(feature = "tokio")]
+mod limits;
+#[cfg(feature = "tokio")]
 pub mod page;
 #[cfg(feature = "tokio")]
 pub mod peers;
 #[cfg(feature = "tokio")]
 mod places;
 pub mod prefix;
+#[cfg(feature = "tokio")]
+mod queue;
 pub mod seats;
 #[cfg(feature = "self-signed")]
 pub mod self_signed;

@@ -36,6 +36,9 @@ rcgen = { version = "0.14.8", default-features = false, features = ["ring"], opt
 ring = { version = "0.17.14", default-features = false, features = ["alloc"], optional = true }
 serde_json = { version = "1.0.157", default-features = false, features = ["std"], optional = true }
 base64ct = { version = "1.8.0", default-features = false, features = ["alloc"], optional = true }
+# Bounds the system's send buffer of a long answer; tokio has it already.
+# MIT OR Apache-2.0.
+socket2 = { version = "0.6", optional = true }
 # The local subnets of the peer filter. MIT OR BSD-3-Clause.
 if-addrs = { version = "0.16", optional = true }
 
@@ -46,7 +49,7 @@ std = ["httparse/std"]
 # Modules io, peers and page: requests read from a stream under
 # deadlines, the peer filter, and a page's files with the WebSocket
 # upgrade.
-tokio = ["std", "dep:tokio", "dep:if-addrs"]
+tokio = ["std", "dep:tokio", "dep:if-addrs", "dep:socket2"]
 # HTTPS (module tls; AMWA BCP-003-01) for the listeners of api and page.
 tls = ["tokio", "dep:rustls", "dep:tokio-rustls", "tokio/sync"]
 # A certificate a device makes for itself (module self_signed).
@@ -72,3 +75,11 @@ all-features = true
 [[example]]
 name = "https"
 required-features = ["self-signed"]
+
+[[test]]
+name = "memory"
+required-features = ["self-signed"]
+
+[[test]]
+name = "pressure"
+required-features = ["tokio"]

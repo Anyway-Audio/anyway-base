@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Chase Fiore
 
 use super::*;
-use crate::api::{ApiOptions, MAX_HANDSHAKES_PER_ADDRESS, Server};
+use crate::api::{ApiOptions, Limits, Server};
 use crate::guard::Request;
 use crate::head::Response;
 use crate::page::{File, Pool, Upgraded, WebOptions};
@@ -278,7 +278,7 @@ async fn silent_clients_take_nobodys_seat() {
     options.seats.total = 1;
     let (at, task) = listen(tls, options).await;
     let mut held = Vec::new();
-    for i in 0..3 * MAX_HANDSHAKES_PER_ADDRESS {
+    for i in 0..3 * Limits::default().waiting_per_address {
         let mut c = TcpStream::connect(at).await.unwrap();
         if i % 2 == 0 {
             c.write_all(&[0x16, 3, 1, 1, 0, 1]).await.unwrap();
@@ -532,5 +532,29 @@ async fn a_self_made_certificate() {
     };
     let answer = ask(connect(at, given.client()).await.unwrap(), GET).await;
     assert!(answer.starts_with("HTTP/1.1 200 "));
+    task.abort();
+}
+
+/// A first message that never ends is not kept as it grows: the TLS library
+/// would take 64 KiB of it.
+#[tokio::test]
+async fn a_handshake_has_a_limit() {
+    let tls = Tls::new(vec![Ca::new().ecdsa(NAME)]).unwrap();
+    let (at, task) = listen(tls, ApiOptions::default()).await;
+    let started = Instant::now();
+    let mut c = TcpStream::connect(at).await.unwrap();
+    // A ClientHello of 65,000 bytes, in records of 1,000.
+    let mut first = vec![22, 3, 1, 3, 232, 1, 0, 0xfd, 0xe8];
+    first.resize(1005, 0);
+    c.write_all(&first).await.unwrap();
+    let mut more = vec![22, 3, 1, 3, 232];
+    more.resize(1005, 0);
+    let mut sent = 1;
+    while sent < 64 && c.write_all(&more).await.is_ok() {
+        sent += 1;
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert!((8..40).contains(&sent), "{sent}");
+    assert!(started.elapsed() < HANDSHAKE_TIMEOUT);
     task.abort();
 }
