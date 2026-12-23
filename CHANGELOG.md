@@ -19,7 +19,7 @@ repository and are in
   documents, a section says with `document` which one it is of. The title
   names every document with rows; the claim, as delivered and under strict,
   those with at least one requirement answered yes on evidence there; a line
-  "Not implemented" the others. Pages of facts without `document` stay as
+  "Not implemented" (every answer no) or "Not claimed" the others. Pages of facts without `document` stay as
   they were.
 - `anyway-conformance`: `Standard::Nmos.document()` is "AMWA NMOS", where it
   was a list of documents that went stale. A statement for NMOS names its

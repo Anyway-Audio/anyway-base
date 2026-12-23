@@ -831,8 +831,10 @@ fn a_family_is_claimed_document_by_document() {
     // DOC-1's one yes rests on code; under strict another is shown by a test.
     has("- **As delivered:** Example Clock implements DOC-3, with");
     has("=strict`:** Example Clock implements DOC-1 v1, DOC-3, with");
-    has("- **Not implemented, as delivered:** DOC-1 v1, DOC-2.\n");
-    has("- **Not implemented, under strict:** DOC-2.\n");
+    // Something is there of both: not claimed, not "not implemented".
+    has("- **Not claimed, as delivered:** DOC-1 v1, DOC-2.\n");
+    has("- **Not claimed, under strict:** DOC-2.\n");
+    assert!(!page.contains("**Not implemented"), "{page}");
     let index = out("README.md");
     assert!(
         index.contains(
@@ -842,26 +844,39 @@ fn a_family_is_claimed_document_by_document() {
     );
     assert!(index.contains("| implements all but DOC-2, with 2 departures"));
 
-    // Where a document has no requirement here, a recommendation tells; not
-    // where it has one.
-    for (level, claimed) in [("should", true), ("may", false)] {
-        s.edit(
-            file,
-            "id = \"8-1\"\nlevel = \"shall\"",
-            &format!("id = \"8-1\"\nlevel = \"{level}\""),
-        );
-        if claimed {
-            assert!(out("st2059-2.md").contains("Example Clock implements DOC-3, with"));
-        } else {
-            let why = s.job().files().unwrap_err();
-            assert!(why.contains("`DOC-3` has no `shall`"), "{why}");
-        }
-        s.edit(
-            file,
-            &format!("id = \"8-1\"\nlevel = \"{level}\""),
-            "id = \"8-1\"\nlevel = \"shall\"",
-        );
-    }
+    // Every answer no: not implemented.
+    let yes = "answer = \"yes\"\nevidence = [\"test:the_example_test\"]\n\n[[untied]]";
+    let no = "answer = \"no\"\nnote = \"Not built\"\n\n[[untied]]";
+    s.edit(file, yes, no);
+    let page = out("st2059-2.md");
+    let lines = "- **Not implemented, as delivered:** DOC-3.\n- **Not claimed, as delivered:** DOC-1 v1, DOC-2.\n";
+    assert!(page.contains(lines), "{page}");
+    s.edit(file, no, yes);
+
+    // Only recommendations of a document: refused, since nobody may have
+    // written its requirements down.
+    let shall = "id = \"8-1\"\nlevel = \"shall\"";
+    let should = "id = \"8-1\"\nlevel = \"should\"";
+    s.edit(file, shall, should);
+    let why = s.job().files().unwrap_err();
+    let told = "`DOC-3` has no `shall` statement, and these facts are not of one part";
+    assert!(why.contains(told), "{why}");
+    // Of one part, whose requests are listed, a recommendation tells.
+    let asks = "[\"6.12-1\", \"6.9-1\", \"6.1-1\", \"7-1\", \"8-1\"]";
+    let part = format!("part = \"a part\"\npart_asks = {asks}\nform = ");
+    s.edit(file, "form = ", &part);
+    assert!(
+        out("st2059-2.md").contains("Example Clock implements one part of DOC-3 (a part), with")
+    );
+    // But never less than that.
+    s.edit(file, should, "id = \"8-1\"\nlevel = \"may\"");
+    let why = s.job().files().unwrap_err();
+    assert!(
+        why.contains("`DOC-3` has no `shall` and no `should`"),
+        "{why}"
+    );
+    s.edit(file, &part, "form = ");
+    s.edit(file, "id = \"8-1\"\nlevel = \"may\"", shall);
 
     // Partial is not yes: with no yes at all there is no claim.
     s.edit(
@@ -912,7 +927,7 @@ fn documents_named_by_halves_are_refused() {
         (section("2", "IS-08 v1.1", shall), "are one document"),
         (
             section("2", "IS-09", &info),
-            "`IS-09` has no `shall` and no `should` statement",
+            "`IS-09` has no `shall` statement",
         ),
     ] {
         let told = problems(&[section("1", "IS-08 v1.0", shall), other]);

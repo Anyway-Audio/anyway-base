@@ -240,11 +240,13 @@ impl Claim {
 #[derive(Default)]
 struct Documents<'a> {
     /// Those of which at least one requirement that binds is answered yes
-    /// on evidence; or one recommendation, of a document that the facts
-    /// have no requirement of.
+    /// on evidence; or one recommendation, where the facts are of a part
+    /// that has no requirement of it.
     implemented: Vec<&'a str>,
     /// The others.
     not: Vec<&'a str>,
+    /// Those of the others of which every answer that binds is no.
+    none: Vec<&'a str>,
 }
 
 impl<'a> Documents<'a> {
@@ -269,8 +271,24 @@ impl<'a> Documents<'a> {
         if all.is_empty() {
             return None;
         }
-        let (implemented, not) = all.into_iter().partition(|d| met(d));
-        Some(Documents { implemented, not })
+        let (implemented, not): (Vec<&str>, Vec<&str>) = all.into_iter().partition(|d| met(d));
+        let refused = |document: &&str| {
+            let mut answers = facts
+                .sections
+                .iter()
+                .filter(|s| s.document.as_deref() == Some(*document) && facts.applies(s, mode))
+                .flat_map(|s| &s.statements)
+                .filter(|s| s.level != Level::Information)
+                .map(|s| s.answer_in(mode))
+                .peekable();
+            answers.peek().is_some() && answers.all(|a| a == super::Answer::No)
+        };
+        let none = not.iter().copied().filter(refused).collect();
+        Some(Documents {
+            implemented,
+            not,
+            none,
+        })
     }
 }
 
@@ -397,20 +415,27 @@ fn under_strict(id: Id, strict: &Result<DepartureSet, String>) -> &'static str {
 const NO_SETTING: &str = "this product does not read the setting yet";
 
 /// The lines that name the documents with rows and nothing met, in each
-/// mode there is a claim for.
+/// mode there is a claim for: not implemented where every answer is no, not
+/// claimed where something is there.
 fn not_implemented(out: &mut String, facts: &Facts, strict: bool) {
-    let not = |mode| Documents::of(facts, mode).map_or_else(Vec::new, |d| d.not);
+    let not = |mode| Documents::of(facts, mode).unwrap_or_default();
     let (delivered, under) = (not(Mode::Delivered), not(Mode::Strict));
-    let mut line = |when: &str, not: &[&str]| {
-        if !not.is_empty() {
-            let _ = writeln!(out, "- **Not implemented{when}:** {}.", not.join(", "));
+    let mut lines = |when: &str, d: &Documents| {
+        let some = d.not.iter().copied().filter(|n| !d.none.contains(n));
+        for (what, which) in [
+            ("implemented", d.none.clone()),
+            ("claimed", some.collect::<Vec<_>>()),
+        ] {
+            if !which.is_empty() {
+                let _ = writeln!(out, "- **Not {what}{when}:** {}.", which.join(", "));
+            }
         }
     };
-    if !strict || delivered == under {
-        line("", &delivered);
+    if !strict || (&delivered.not, &delivered.none) == (&under.not, &under.none) {
+        lines("", &delivered);
     } else {
-        line(", as delivered", &delivered);
-        line(", under strict", &under);
+        lines(", as delivered", &delivered);
+        lines(", under strict", &under);
     }
 }
 
