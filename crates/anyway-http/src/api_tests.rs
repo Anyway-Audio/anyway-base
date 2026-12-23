@@ -662,3 +662,55 @@ async fn a_request_that_stops_gives_way() {
     assert!(more.is_err(), "{more:?}");
     task.abort();
 }
+
+/// So many WebSockets and no more: the next is told why, plain requests go
+/// on, and one that ends makes room.
+#[tokio::test]
+async fn websockets_are_bounded() {
+    /// Keeps each WebSocket until its client goes.
+    struct Keeps;
+    impl Service for Keeps {
+        fn answer(&self, _: &Request, _: SocketAddr) -> Response {
+            Response::new(200)
+        }
+        fn upgrade(&self, _: &Request, _: SocketAddr) -> Option<Upgrade> {
+            Some(Box::new(|_, mut stream, _| {
+                Box::pin(async move {
+                    let head = b"HTTP/1.1 101 Switching Protocols\r\n\r\n";
+                    let _ = stream.write_all(head).await;
+                    let _ = stream.read_u8().await;
+                })
+            }))
+        }
+    }
+    let make = |s: Server<Keeps>| s.websockets(3, 2);
+    let (at, counters, task) = run(Keeps, make, ApiOptions::default()).await;
+    let ws = format!("GET /ws HTTP/1.1\r\nHost: 127.0.0.1\r\n{UPGRADE}\r\n");
+    let mut open = Vec::new();
+    for _ in 0..2 {
+        let mut c = TcpStream::connect(at).await.unwrap();
+        assert_eq!(next(&mut c, &ws).await.as_deref(), Some("101"));
+        open.push(c);
+    }
+    let refused = ask(at, &ws).await;
+    assert_eq!(status(&refused), "503");
+    assert!(refused.contains("\r\nRetry-After: 5\r\n"), "{refused}");
+    assert!(
+        refused.ends_with("too many WebSockets are open"),
+        "{refused}"
+    );
+    assert_eq!(status(&ask(at, LAST).await), "200");
+    let counts = counters.read();
+    assert_eq!((counts.websockets, counts.refused()), (1, 1));
+    // Another address has room for one: three in all.
+    if let Some(mut c) = from("127.0.0.2", at).await {
+        assert_eq!(next(&mut c, &ws).await.as_deref(), Some("101"));
+        let mut one_more = from("127.0.0.2", at).await.unwrap();
+        assert_eq!(next(&mut one_more, &ws).await.as_deref(), Some("503"));
+    }
+    open.clear();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let mut c = TcpStream::connect(at).await.unwrap();
+    assert_eq!(next(&mut c, &ws).await.as_deref(), Some("101"));
+    task.abort();
+}

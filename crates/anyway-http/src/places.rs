@@ -48,6 +48,18 @@ enum Doing {
     Arriving(Instant, Instant),
     /// It has one, whole.
     Busy,
+    /// It is a WebSocket.
+    Open,
+}
+
+/// How many seats WebSockets may hold.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Sockets {
+    /// In all; `None`: half of the seats. Loopback's are counted apart, so
+    /// that nobody else's keep the machine's own out.
+    pub(crate) most: Option<usize>,
+    /// Of one address.
+    pub(crate) per_address: usize,
 }
 
 /// One connection's seat.
@@ -144,6 +156,23 @@ impl Table {
             let entry = self.entries.remove(i);
             self.seats.leave(entry.ip);
         }
+    }
+
+    /// Makes a WebSocket of a connection, if there may be one more.
+    fn open(&mut self, id: u64, limits: &SeatLimits, sockets: &Sockets) -> bool {
+        let Some(i) = self.entries.iter().position(|e| e.id == id) else {
+            // Its seat has just gone to another.
+            return false;
+        };
+        let ip = self.entries[i].ip;
+        let open = || self.entries.iter().filter(|e| e.doing == Doing::Open);
+        let theirs = open().filter(|e| e.ip.is_loopback() == ip.is_loopback());
+        let may = theirs.count() < sockets.most.unwrap_or(limits.total / 2)
+            && open().filter(|e| e.ip == ip).count() < sockets.per_address;
+        if may {
+            self.entries[i].doing = Doing::Open;
+        }
+        may
     }
 
     /// The entry that gives its seat up to a newcomer from `ip`, if one
@@ -290,6 +319,12 @@ impl Seat {
     /// It has one, whole: it is not closed for another.
     pub(crate) fn busy(&self) {
         self.set(Doing::Busy);
+    }
+
+    /// It becomes a WebSocket, and keeps its seat until it ends; false when
+    /// there are as many as there may be.
+    pub(crate) fn open(&self, limits: &SeatLimits, sockets: &Sockets) -> bool {
+        self.places.table().open(self.id, limits, sockets)
     }
 
     /// Resolves when the seat was given to another.
@@ -615,12 +650,55 @@ mod tests {
             }
             assert_eq!(t.take(ip(1), 5000).is_some(), gets_in, "{addresses}");
         }
-        // Not for those that have a request, or are a WebSocket: these are
-        // the service's to bound.
-        let mut t = full(64);
-        for e in &mut t.0.entries {
-            e.doing = Doing::Busy;
+        // With all the WebSockets there may be, which are taken from nobody:
+        // 16 addresses hold these, and one seat each the rest.
+        for (others, gets_in) in [(252, false), (251, true)] {
+            let mut t = At::new();
+            t.2 = SeatLimits::default();
+            t.3.loopback = None;
+            for n in 0..256 {
+                let id = t.take(far(n / 16), 0).unwrap();
+                assert!(t.0.open(id, &t.2, &SOCKETS));
+            }
+            for n in 0..252 {
+                assert!(t.take(far(1000 + n % others), 0).is_some());
+            }
+            assert_eq!(t.take(ip(1), 5000).is_some(), gets_in, "{others}");
         }
-        assert_eq!(t.take(ip(200), 5000), None);
+    }
+
+    const SOCKETS: Sockets = Sockets {
+        most: None,
+        per_address: 16,
+    };
+
+    /// The shape: 16 addresses keep others' WebSockets out, 15 do not, and
+    /// loopback's own are not kept out by any.
+    #[tokio::test]
+    async fn shape_of_a_websocket() {
+        let mut t = At::new();
+        t.2 = SeatLimits::default();
+        t.3.loopback = None;
+        let mut open = |ip: IpAddr| {
+            let id = t.take(ip, 0).unwrap();
+            (id, t.0.open(id, &t.2, &SOCKETS))
+        };
+        for n in 0..15 {
+            assert!((0..16).all(|_| open(ip(n)).1));
+            // Its seventeenth is one too many, though others have room.
+            assert!(!open(ip(n)).1, "{n}");
+        }
+        assert!(open(ip(100)).1);
+        assert!((0..15).all(|_| open(ip(15)).1));
+        // 256: half of the seats.
+        let (id, more) = open(ip(101));
+        assert!(!more);
+        let local = IpAddr::from([127, 0, 0, 1]);
+        assert!((0..16).all(|_| open(local).1) && !open(local).1);
+        // One ends, and there is room for one.
+        let theirs = t.0.entries.iter().find(|e| e.ip == ip(100)).unwrap().id;
+        t.0.leave(theirs);
+        assert!(t.0.open(id, &t.2, &SOCKETS));
+        assert!(!t.0.open(theirs, &t.2, &SOCKETS));
     }
 }

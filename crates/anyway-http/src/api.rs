@@ -71,9 +71,15 @@
 //! the peer, never what a header says: behind a proxy on the same machine
 //! everybody is loopback.
 //!
-//! What stays possible: as many addresses as there are seats, one
-//! connection each, keep newcomers out for as long as they come back
-//! ([`crate::io::IDLE_TIMEOUT`]).
+//! **WebSockets** may hold half of the seats, [`WEBSOCKETS_PER_ADDRESS`] of
+//! one address ([`Server::websockets`]), since none is ever taken from
+//! them. One more is told 503 with the reason (which a program can read; a
+//! browser tells its page only that the WebSocket failed) and counted
+//! ([`Counts::websockets`]).
+//!
+//! What stays possible: some 270 addresses, 16 of them with WebSockets and
+//! the others with one connection each, keep newcomers out for as long as
+//! they come back ([`crate::io::IDLE_TIMEOUT`]).
 //!
 //! **Where the service runs.** [`Service::answer`] and [`Service::upgrade`]
 //! are called on the runtime's blocking threads, at most
@@ -127,7 +133,7 @@ use crate::head::{Response, encode, reason};
 use crate::hosts::HostList;
 use crate::io::{Pieces, ReadError, read_telling, write_all};
 use crate::peers::PeerFilter;
-use crate::places::{Eviction, Places, Seat};
+use crate::places::{Eviction, Places, Seat, Sockets};
 use crate::prefix::canonical;
 use crate::seats::SeatLimits;
 #[cfg(feature = "tls")]
@@ -150,6 +156,8 @@ pub const IDLE_PROTECTED: Duration = Duration::from_secs(1);
 /// The most connections of addresses that hold only a few that are closed
 /// in one second for the newcomers of one address ([`Server::evictions`]).
 pub const EVICTIONS_PER_SECOND: u32 = 4;
+/// The most WebSockets of one address ([`Server::websockets`]).
+pub const WEBSOCKETS_PER_ADDRESS: usize = 16;
 /// How many answers of the service are worked out at once
 /// ([`Server::handlers`]).
 pub const MAX_HANDLERS: usize = 16;
@@ -219,8 +227,9 @@ pub trait Service: Send + Sync + 'static {
     /// text; an API with error bodies of its own writes them here. Called
     /// on the connection's task: it must not block.
     fn refusal(&self, status: u16, why: &str) -> Response {
-        let _ = why;
-        Response::error(status)
+        let mut answer = Response::error(status);
+        answer.body = why.as_bytes().to_vec();
+        answer
     }
 }
 
@@ -252,6 +261,7 @@ struct Counting {
     peers: AtomicU64,
     seats: AtomicU64,
     requests: AtomicU64,
+    websockets: AtomicU64,
     evicted: AtomicU64,
     handshakes: AtomicU64,
 }
@@ -269,6 +279,8 @@ pub struct Counts {
     /// guard, for want of a token that allows them, or because the service
     /// hangs.
     pub requests: u64,
+    /// WebSockets refused because there were as many as there may be.
+    pub websockets: u64,
     /// Connections waiting for a request that were closed for a newcomer.
     pub evicted: u64,
     /// Connections whose TLS handshake failed or took too long, that found
@@ -282,9 +294,10 @@ pub struct Counts {
 }
 
 impl Counts {
-    /// All that was refused: peers, seats, requests and handshakes.
+    /// All that was refused: peers, seats, requests, WebSockets and
+    /// handshakes.
     pub fn refused(&self) -> u64 {
-        self.peers + self.seats + self.requests + self.handshakes
+        self.peers + self.seats + self.requests + self.websockets + self.handshakes
     }
 }
 
@@ -297,6 +310,7 @@ impl Counters {
             peers: of(&self.counting.peers),
             seats: of(&self.counting.seats),
             requests: of(&self.counting.requests),
+            websockets: of(&self.counting.websockets),
             evicted: of(&self.counting.evicted),
             handshakes: of(&self.counting.handshakes),
             slow,
@@ -455,6 +469,7 @@ struct Ctx<S> {
     authorizer: Option<crate::auth::Authorizer>,
     places: Places,
     eviction: Eviction,
+    sockets: Sockets,
     /// The service's answers being worked out.
     handlers: Handlers,
     refusing: Arc<AtomicUsize>,
@@ -474,6 +489,7 @@ impl<S> Clone for Ctx<S> {
             authorizer: self.authorizer.clone(),
             places: self.places.clone(),
             eviction: self.eviction,
+            sockets: self.sockets,
             handlers: self.handlers.clone(),
             refusing: self.refusing.clone(),
             counters: self.counters.clone(),
@@ -499,6 +515,10 @@ impl<S: Service> Server<S> {
                     after: IDLE_PROTECTED,
                     per_second: EVICTIONS_PER_SECOND,
                     loopback: None,
+                },
+                sockets: Sockets {
+                    most: None,
+                    per_address: WEBSOCKETS_PER_ADDRESS,
                 },
                 handlers: Handlers::new(MAX_HANDLERS, HANDLER_SLOW),
                 refusing: Arc::new(AtomicUsize::new(0)),
@@ -553,6 +573,22 @@ impl<S: Service> Server<S> {
     /// least one stays for the others.
     pub fn loopback_seats(mut self, own: usize) -> Server<S> {
         self.ctx.eviction.loopback = Some(own);
+        self
+    }
+
+    /// The most WebSockets: `most` in all (default half of the seats), and
+    /// `per_address` of one address (default [`WEBSOCKETS_PER_ADDRESS`]).
+    /// One more is told 503 before the service is asked. Loopback's are
+    /// counted apart, as many again, so that others' never keep the
+    /// machine's own page out.
+    ///
+    /// A WebSocket keeps its seat until it ends, whoever waits for one:
+    /// without a limit a few addresses could take them all.
+    pub fn websockets(mut self, most: usize, per_address: usize) -> Server<S> {
+        self.ctx.sockets = Sockets {
+            most: Some(most),
+            per_address,
+        };
         self
     }
 
@@ -856,14 +892,17 @@ async fn connection<S: Service>(stream: Conn, peer: SocketAddr, seat: &Seat, ctx
     let local = stream.local_addr().ok().map(|a| canonical(a.ip()));
     let mut stream = Pieces::new(stream);
     let Some((request, carry)) = requests(&mut stream, peer, local, seat, ctx).await else {
-        // A TLS connection says that it ends, so that its client can tell
-        // the end of an answer from one cut short.
-        #[cfg(feature = "tls")]
-        if stream.get_ref().is_tls() {
-            let _ = tokio::time::timeout(GOODBYE_TIMEOUT, stream.shutdown()).await;
-        }
-        return;
+        return goodbye(&mut stream).await;
     };
+    if !seat.open(&ctx.options.seats, &ctx.sockets) {
+        count(&ctx.counters.websockets);
+        let why = "too many WebSockets are open";
+        let mut answer = ctx.service.refusal(503, why);
+        let after = HANDLER_SLOW.as_secs().to_string();
+        answer.headers.push(("Retry-After", after));
+        ctx.send(&mut stream, answer, true).await;
+        return goodbye(&mut stream).await;
+    }
     let asked = ctx.ask(request, peer, move |service, request| {
         let upgrade = service.upgrade(&request, peer);
         (request, upgrade)
@@ -879,10 +918,17 @@ async fn connection<S: Service>(stream: Conn, peer: SocketAddr, seat: &Seat, ctx
         }
         Err(why) => ctx.unanswered(&mut stream, why).await,
     }
+    goodbye(&mut stream).await;
+}
+
+/// The end of a connection: a TLS one says that it ends, so that its client
+/// can tell the end of an answer from one cut short.
+async fn goodbye(stream: &mut Pieces<Conn>) {
     #[cfg(feature = "tls")]
     if stream.get_ref().is_tls() {
         let _ = tokio::time::timeout(GOODBYE_TIMEOUT, stream.shutdown()).await;
     }
+    let _ = stream;
 }
 
 /// Answers the requests of a connection until it ends (`None`), or until

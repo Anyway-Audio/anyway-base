@@ -43,6 +43,9 @@ repository and are in
   begun gives way after those that wait, when it stops or takes over two
   seconds. A few seats are loopback's alone
   (`Server::loopback_seats`).
+- `anyway-http`: at most half of an API listener's seats are WebSockets,
+  and 16 of one address (`Server::websockets`); one more is told 503. The
+  plain-text body of a refusal is now its reason, not the status's name.
 - `anyway-http`: `Server::counters` counts what a listener turned away:
   peers, connections, requests, handshakes, and connections closed for
   newcomers; and the service's slow answers.
