@@ -240,6 +240,30 @@ What a judgement is told, and was not before the fourth review:
   beside the one that died did not take over, and neither did one
   that came after a longer silence. A stream carried into a live
   window from the window before began before it.
+- Which source is the described stream. Where the description names
+  its source with `a=source-filter` (RFC 4570), that source is the
+  described stream: missing it fails (`described_absent`), and so do
+  its late start and its early end, whatever else sends to the
+  address. Only that source's own streams count as beside it or as
+  taking over from it (it began again with a new identifier). A
+  stream there from another source is compared with the description
+  all the same and warns (`sdp_source`); it does not make the
+  described stream present, and nothing says it should itself be
+  there. With no source filter the `o=` line's address names the
+  source only when a source heard at the stream's address is that
+  one, and the verdict then says "by the o= line"; an `o=` address
+  nothing was heard from (a management address, often) names nothing
+  and is never a reason to fail. With no source named, two sources at
+  a described address cannot be told apart, and an early end or late
+  start of one while the other sends warns. A receiver's own legs are
+  not asked this: its socket chose its sources.
+- A leg of a found pair is expected from the start to the end
+  whatever else sends to its address. With no description this is
+  the only rule that fails a late or dying leg: two streams found to
+  carry the same packets are a pair, and a pair is expected whole;
+  where the second leg never comes, or comes with too few packets to
+  be found a pair, nothing says there should be two, and an
+  undescribed stream alone can read good.
 - Every packet is held against the description, not the most common
   value: any packet with another payload type (`sdp_payload_type`),
   payload length (`sdp_channels`) or timestamp step
@@ -488,6 +512,11 @@ no capture and no privilege.
   of a second. Until both legs have had 64 packets in a window, that
   they are not a pair yet is not held against a description that says
   they are.
+- A caller that polls more than 1 s apart (`LATE_POLL_NS`) never gets
+  a window judged, so never a verdict of good: every window is then
+  left unjudged for the late poll, and the outcome is "not judged", or
+  a failure where packets were lost. The analyzer is to be polled a
+  few times a second.
 - Packets lost are lost whatever the caller's clock did: the numbering
   does not run on it. A window left unjudged because a poll came late
   or the caller's clock went back still fails for the packets lost in

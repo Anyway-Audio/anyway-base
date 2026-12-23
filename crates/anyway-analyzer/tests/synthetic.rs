@@ -2852,3 +2852,209 @@ fn every_good_stream_shape_reads_good() {
     let line = analyze(&capture, &[]).outcome_line();
     assert!(!line.contains("last second"), "{line}");
 }
+
+// The sixth point: which source is the described one.
+
+/// Another sender, to the same address and port as [`Rtp::default`].
+fn intruder() -> Rtp {
+    Rtp {
+        source: std::net::Ipv4Addr::new(192, 0, 2, 77).into(),
+        ssrc: 0x0bad_cafe,
+        first_sequence: 100,
+        first_timestamp: 777,
+        ..Rtp::default()
+    }
+}
+
+/// Where a description names its source (`a=source-filter`), that
+/// source is the described stream: missing, late or ended early it
+/// fails, whatever else sends to the address. The other source is a
+/// finding of its own, and does not stand in for it.
+#[test]
+fn the_source_a_description_names_is_expected_whatever_else_sends_there() {
+    let a = Rtp::default();
+    let b = intruder();
+    let sdp = a.info().to_sdp();
+    assert!(
+        sdp.contains("a=source-filter: incl IN IP4 239.69.1.1 192.0.2.10"),
+        "{sdp}"
+    );
+    let other_says = |report: &Report| {
+        let v = stream_verdict(report, b.ssrc, "sdp_source").expect("said");
+        assert_eq!(v.level, Level::Warn, "{}", v.text);
+        assert!(v.text.contains("not the described stream"), "{}", v.text);
+    };
+
+    // A dies at 2.5 s of 6 while B sends all along.
+    let mut capture = Capture::default();
+    a.run(&mut capture, START, 2500, |_| Some(0));
+    b.run(&mut capture, START + MS / 3, 6000, |_| Some(0));
+    let report = analyze(&capture, &[&sdp]);
+    let v = stream_verdict(&report, a.ssrc, "ended_early").expect("said");
+    assert_eq!(v.level, Level::Fail, "{}", v.text);
+    assert!(
+        v.text
+            .contains("the source the description names (by its source filter)"),
+        "{}",
+        v.text
+    );
+    assert_eq!(report.outcome, Outcome::Fail);
+    other_says(&report);
+
+    // A comes first at 3 s of 6.
+    let mut capture = Capture::default();
+    b.run(&mut capture, START, 6000, |_| Some(0));
+    a.run(&mut capture, START + 3 * SECOND + MS / 3, 3000, |_| Some(0));
+    let report = analyze(&capture, &[&sdp]);
+    let v = stream_verdict(&report, a.ssrc, "began_late").expect("said");
+    assert_eq!(v.level, Level::Fail, "{}", v.text);
+    assert_eq!(report.outcome, Outcome::Fail);
+
+    // A is never there: the described stream is absent, though a
+    // stream is at its address.
+    let mut capture = Capture::default();
+    b.run(&mut capture, START, 6000, |_| Some(0));
+    let report = analyze(&capture, &[&sdp]);
+    let v = capture_verdict(&report, "described_absent");
+    assert_eq!(v.level, Level::Fail, "{}", v.text);
+    assert!(
+        v.text.contains("a source the description does not name"),
+        "{}",
+        v.text
+    );
+    assert_eq!(report.outcome, Outcome::Fail);
+    other_says(&report);
+    // The other source is not itself expected: when it ends early that
+    // warns, and the absence is what fails.
+    let mut capture = Capture::default();
+    b.run(&mut capture, START, 2500, |_| Some(0));
+    goes_on_to(&mut capture, 6);
+    let report = analyze(&capture, &[&sdp]);
+    let v = stream_verdict(&report, b.ssrc, "ended_early").expect("said");
+    assert_eq!(v.level, Level::Warn, "{}", v.text);
+
+    // The named source began again with a new identifier: that is the
+    // described stream going on, as before.
+    let again = Rtp {
+        ssrc: 0x0102_0304,
+        first_sequence: 9,
+        first_timestamp: 99,
+        ..Rtp::default()
+    };
+    let mut capture = Capture::default();
+    a.run(&mut capture, START, 2500, |_| Some(0));
+    again.run(&mut capture, START + 2520 * MS, 3480, |_| Some(0));
+    let report = analyze(&capture, &[&sdp]);
+    assert!(stream_verdict(&report, a.ssrc, "ended_early").is_none());
+    assert_eq!(report.outcome, Outcome::Warn, "{report}");
+}
+
+/// With no source filter the `o=` line names the source only when a
+/// source heard at the address is that one: then the text says so. An
+/// `o=` address nothing was heard from (a management address, often)
+/// says nothing, and is never a reason to fail.
+#[test]
+fn the_o_line_names_the_source_only_when_a_source_heard_there_matches_it() {
+    let a = Rtp::default();
+    let b = intruder();
+    let mut capture = Capture::default();
+    a.run(&mut capture, START, 2500, |_| Some(0));
+    b.run(&mut capture, START + MS / 3, 6000, |_| Some(0));
+
+    // o= is A's address.
+    let mut info = a.info();
+    info.source = None;
+    let sdp = info.to_sdp();
+    assert!(!sdp.contains("source-filter"), "{sdp}");
+    let report = analyze(&capture, &[&sdp]);
+    let v = stream_verdict(&report, a.ssrc, "ended_early").expect("said");
+    assert_eq!(v.level, Level::Fail, "{}", v.text);
+    assert!(v.text.contains("(by the o= line)"), "{}", v.text);
+
+    // o= is an address nothing was heard from: no source is named, and
+    // with another source going on the early end warns.
+    info.origin = std::net::Ipv4Addr::new(192, 0, 2, 200);
+    let sdp = info.to_sdp();
+    let report = analyze(&capture, &[&sdp]);
+    let v = stream_verdict(&report, a.ssrc, "ended_early").expect("said");
+    assert_eq!(v.level, Level::Warn, "{}", v.text);
+    assert!(
+        v.text.contains("does not say which is its stream"),
+        "{}",
+        v.text
+    );
+    assert_eq!(report.outcome, Outcome::Warn, "{report}");
+    // And a stream from any source makes the described one present.
+    let mut only_b = Capture::default();
+    b.run(&mut only_b, START, 6000, |_| Some(0));
+    let report = analyze(&only_b, &[&sdp]);
+    assert!(
+        !report
+            .capture_verdicts
+            .iter()
+            .any(|v| v.check == "described_absent")
+    );
+    assert_eq!(report.outcome, Outcome::Good, "{report}");
+}
+
+/// A leg of a found pair is expected to the end, and from the start,
+/// whatever else sends to its address: another source there does not
+/// stand in for it.
+#[test]
+fn a_leg_of_a_pair_that_dies_fails_though_another_source_sends_there() {
+    let a = Rtp::default();
+    let leg = second_leg();
+    let other = Rtp {
+        source: std::net::Ipv4Addr::new(192, 0, 2, 77).into(),
+        ssrc: 0x0bad_cafe,
+        first_sequence: 100,
+        first_timestamp: 777,
+        ..second_leg()
+    };
+    // No source is named: no filter, and an o= address of no sender.
+    let unnamed = |rtp: &Rtp| {
+        let mut info = rtp.info();
+        info.source = None;
+        info.origin = std::net::Ipv4Addr::new(192, 0, 2, 200);
+        info.to_sdp()
+    };
+    for (what, check, from, count) in [
+        ("dies at 2.5 s", "ended_early", 0u32, 2500u32),
+        ("comes at 3 s", "began_late", 3000, 3000),
+    ] {
+        let mut capture = Capture::default();
+        a.run(&mut capture, START, 6000, |_| Some(0));
+        other.run(&mut capture, START + MS / 3, 6000, |_| Some(0));
+        let part = Rtp {
+            first_sequence: leg.first_sequence.wrapping_add(from as u16),
+            first_timestamp: leg.first_timestamp.wrapping_add(from * leg.frames),
+            ..second_leg()
+        };
+        part.run(
+            &mut capture,
+            START + i64::from(from) * MS + MS / 2,
+            count,
+            |_| Some(0),
+        );
+        for given in [vec![unnamed(&a), unnamed(&leg)], vec![]] {
+            let given: Vec<&str> = given.iter().map(String::as_str).collect();
+            let report = analyze(&capture, &given);
+            assert_eq!(report.redundant.len(), 1, "{what}: {report}");
+            let of_leg = report
+                .streams
+                .iter()
+                .find(|s| {
+                    s.measures.destination == leg.destination && s.measures.source == leg.source
+                })
+                .and_then(|s| s.verdicts.iter().find(|v| v.check == check))
+                .unwrap_or_else(|| panic!("{what}: {check} is not said of the leg:\n{report}"));
+            assert_eq!(of_leg.level, Level::Fail, "{what}: {}", of_leg.text);
+            assert!(
+                of_leg.text.contains("a leg of a redundant pair"),
+                "{}",
+                of_leg.text
+            );
+            assert_eq!(report.outcome, Outcome::Fail, "{what}");
+        }
+    }
+}

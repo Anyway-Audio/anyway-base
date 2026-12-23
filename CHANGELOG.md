@@ -63,7 +63,12 @@ repository and are in
   begins over 1 s after the capture did is said as one that ends early
   is (`began_late`); another source "took over" only when it began
   within 1 s after the first stopped, which warns (`source_changed`);
-  IP fragments leave the whole not judged (`frames_not_read`).
+  IP fragments leave the whole not judged (`frames_not_read`); the
+  source a description names (its source filter, or its `o=` line
+  when a source heard there matches it) is the described stream, so
+  its absence, late start or early end fails whatever else sends to
+  the address; and a leg of a found pair is expected whole whatever
+  else sends to its address.
   From its third review: a flow is a stream when its packets go
   further on in one numbering, not when each is the next, so a stream
   that loses every other packet from its first is reported with its

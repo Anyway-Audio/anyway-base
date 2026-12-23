@@ -732,7 +732,7 @@ impl Analyzer {
                     Level::Fail,
                     &[],
                     format!(
-                        "{} stream(s) a description was given for are not in the capture, or sent too few packets to be followed: {}. A stream that is asked about and absent fails: that is this tool's own rule.",
+                        "{} stream(s) a description was given for are not in the capture, sent too few packets to be followed, or came only from a source the description does not name: {}. A stream that is asked about and absent fails: that is this tool's own rule.",
                         given.len(),
                         list(&given)
                     ),
@@ -949,20 +949,59 @@ impl Analyzer {
         let follows = |ended: i64, began: i64| {
             began >= ended && began.saturating_sub(ended) <= checks::ENDED_EARLY_NS
         };
+        // The source each description names: by its source filter
+        // (RFC 4570), or, with none, by its `o=` line when a source
+        // heard at the address is that one (it is often a management
+        // address, so one that matches nothing says nothing). A
+        // receiver's own socket chose its sources: not asked there.
+        let names: Vec<Option<(IpAddr, &'static str)>> = self
+            .descriptions
+            .iter()
+            .map(|d| {
+                if !self.expected.is_empty() {
+                    return None;
+                }
+                let at = (IpAddr::V4(d.info.destination), d.info.port);
+                let origin = IpAddr::V4(d.info.origin);
+                match d.info.source {
+                    Some(source) => Some((IpAddr::V4(source), "its source filter")),
+                    None => spans
+                        .get(&at)
+                        .is_some_and(|all| all.iter().any(|(k, _, _)| k.source == origin))
+                        .then_some((origin, "the o= line")),
+                }
+            })
+            .collect();
         let most = self.options.streams_reported.min(STREAMS_REPORTED_MAX);
         for key in &self.order {
             let stream = &self.streams[key];
             capture.rtp += stream.packets;
-            let described = self.described.get(&(key.destination, key.port)).map(|i| {
-                matched[*i] = true;
-                &self.descriptions[*i]
+            let index = self.described.get(&(key.destination, key.port)).copied();
+            let source = match index.and_then(|i| names[i]) {
+                None => checks::Source::Unnamed,
+                Some((named, by)) if named == key.source => checks::Source::Named(by),
+                Some(_) => checks::Source::Other,
+            };
+            // A source the description does not name is not its stream:
+            // it is compared with the description, and does not make
+            // the described one present.
+            let described = index.map(|i| {
+                matched[i] |= source != checks::Source::Other;
+                &self.descriptions[i]
             });
+            // Beside the source a description names, only that source's
+            // other streams count (it began again): another source
+            // there does not stand in for it.
             let others = || {
                 spans
                     .get(&(key.destination, key.port))
                     .into_iter()
                     .flatten()
-                    .filter(|(whose, _, _)| whose != key)
+                    .filter(move |(whose, _, _)| {
+                        whose != key
+                            && (!matches!(source, checks::Source::Named(_))
+                                || whose.source == key.source)
+                    })
             };
             let replaced = others().any(|(_, began, _)| follows(stream.last_ns, *began));
             let took_over =
@@ -982,6 +1021,7 @@ impl Analyzer {
                     replaced,
                     took_over,
                     beside,
+                    source,
                     leg: stream.pair.is_some(),
                 },
             ));

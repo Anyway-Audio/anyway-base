@@ -54,6 +54,24 @@ fn mode(values: &[Counted]) -> Option<u32> {
 /// the stream is said to have ended early. This tool's own bound.
 pub const ENDED_EARLY_NS: i64 = 1_000_000_000;
 
+/// What the description at a stream's address says of the stream's
+/// source.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Source {
+    /// It names none (or there is no description): any source there
+    /// is taken for the described stream.
+    Unnamed,
+    /// It names this stream's source, by what is said (its source
+    /// filter, or its `o=` line where a source heard there matches
+    /// it): this is the described stream, whatever else sends there.
+    Named(&'static str),
+    /// It names another source: this stream is compared with the
+    /// description all the same (`sdp_source` says whose it is), and
+    /// it is not the described stream, which is expected whether this
+    /// one is there or not.
+    Other,
+}
+
 /// Where a stream stands in what was captured.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Place {
@@ -71,6 +89,8 @@ pub(crate) struct Place {
     /// began, and when it stopped: the description's stream, or the
     /// leg, was there all the same, and this one is one more source.
     pub(crate) beside: (bool, bool),
+    /// What the description at its address says of its source.
+    pub(crate) source: Source,
     /// It is a leg of a redundant pair.
     pub(crate) leg: bool,
 }
@@ -373,7 +393,10 @@ pub(crate) fn stream_report(
     // window before began before it.
     let before = m.first_ns.saturating_sub(place.first_ns);
     if before > ENDED_EARLY_NS && !place.took_over {
-        let should = (described.is_some() || place.leg) && !place.beside.0;
+        // A leg of a pair is expected from the start whatever else
+        // sends to its address; so is the source a description names.
+        let described_one = described.is_some() && place.source != Source::Other;
+        let should = place.leg || (described_one && !place.beside.0);
         v.push(Verdict::new(
             "began_late",
             if should { Level::Fail } else { Level::Warn },
@@ -381,11 +404,13 @@ pub(crate) fn stream_report(
             format!(
                 "The stream's first packet came {:.1} s after the capture's first frame: it was not there, or did not reach this point, until then. {} Over {:.0} s is said: that bound is this tool's own.",
                 before as f64 / 1e9,
-                match (place.beside.0, described.is_some(), place.leg) {
-                    (true, _, _) => "Another source was sending to its address then, so no stream was missing there: that warns.",
-                    (false, true, _) => "It is described, so it is expected from the start: that fails.",
-                    (false, false, true) => "It is a leg of a redundant pair, which is expected from the start: that fails.",
-                    (false, false, false) => "Nothing says it should have been there: that warns.",
+                match (place.leg, described_one, place.beside.0, place.source) {
+                    (true, _, _, _) => "It is a leg of a redundant pair, which is expected from the start: that fails.".to_string(),
+                    (false, true, true, _) => "Another source was sending to its address then, and the description does not say which is its stream, so none is said to have been missing there: that warns.".to_string(),
+                    (false, true, false, Source::Named(by)) => format!("It is the source the description names (by {by}), so it is expected from the start whatever else sends there: that fails."),
+                    (false, true, false, _) => "It is described, so it is expected from the start: that fails.".to_string(),
+                    (false, false, _, Source::Other) => "The description of its address names another source, so nothing says this one should have been there: that warns.".to_string(),
+                    (false, false, _, _) => "Nothing says it should have been there: that warns.".to_string(),
                 },
                 ENDED_EARLY_NS as f64 / 1e9
             ),
@@ -406,7 +431,8 @@ pub(crate) fn stream_report(
     // A stream that stopped while the capture went on.
     let after = place.last_ns.saturating_sub(m.last_ns);
     if after > ENDED_EARLY_NS && !place.replaced {
-        let should = (described.is_some() || place.leg) && !place.beside.1;
+        let described_one = described.is_some() && place.source != Source::Other;
+        let should = place.leg || (described_one && !place.beside.1);
         v.push(Verdict::new(
             "ended_early",
             if should { Level::Fail } else { Level::Warn },
@@ -415,11 +441,13 @@ pub(crate) fn stream_report(
                 "The stream's last packet came {:.1} s before the capture's last frame: it stopped, or stopped reaching this point, {:.1} s into the capture. {} Over {:.0} s is said: that bound is this tool's own.",
                 after as f64 / 1e9,
                 m.last_ns.saturating_sub(place.first_ns) as f64 / 1e9,
-                match (place.beside.1, described.is_some(), place.leg) {
-                    (true, _, _) => "Another source went on sending to its address, so no stream was missing there: that warns.",
-                    (false, true, _) => "It is described, so it is expected to the end: that fails.",
-                    (false, false, true) => "It is a leg of a redundant pair, which is expected to the end: that fails.",
-                    (false, false, false) => "Nothing says it should have gone on: that warns.",
+                match (place.leg, described_one, place.beside.1, place.source) {
+                    (true, _, _, _) => "It is a leg of a redundant pair, which is expected to the end: that fails.".to_string(),
+                    (false, true, true, _) => "Another source went on sending to its address, and the description does not say which is its stream, so none is said to have been missing there: that warns.".to_string(),
+                    (false, true, false, Source::Named(by)) => format!("It is the source the description names (by {by}), so it is expected to the end whatever else sends there: that fails."),
+                    (false, true, false, _) => "It is described, so it is expected to the end: that fails.".to_string(),
+                    (false, false, _, Source::Other) => "The description of its address names another source, so nothing says this one should have gone on: that warns.".to_string(),
+                    (false, false, _, _) => "Nothing says it should have gone on: that warns.".to_string(),
                 },
                 ENDED_EARLY_NS as f64 / 1e9
             ),
@@ -853,7 +881,13 @@ pub(crate) fn stream_report(
                 "sdp_source",
                 if source == m.source { Level::Pass } else { Level::Warn },
                 &["SMPTE ST 2110-10:2022 8.4", "RFC 4570 3"],
-                format!("The source filter names {source}; the packets come from {}.", m.source),
+                match source == m.source {
+                    true => format!("The source filter names {source}; the packets come from {}.", m.source),
+                    false => format!(
+                        "The source filter names {source}; the packets come from {}. This is not the described stream: it is compared with the description all the same, and the stream of {source} is expected whether this one is there or not.",
+                        m.source
+                    ),
+                },
             ));
         }
         if let (Some(ttl), true) = (

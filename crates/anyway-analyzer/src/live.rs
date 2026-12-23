@@ -1074,7 +1074,8 @@ impl LiveAnalyzer {
     /// the first poll at or after its time.
     ///
     /// When the caller does not keep to that, it is said and nothing
-    /// passes for it: a poll more than [`LATE_POLL_NS`] after the one
+    /// passes for it (a caller that always polls more than
+    /// [`LATE_POLL_NS`] apart never gets a window judged): a poll more than [`LATE_POLL_NS`] after the one
     /// before leaves the window then open not judged (when packets came
     /// in that time is not known), and so does a `now_ns` earlier than
     /// the one before (how long the window lasted is not known); in
