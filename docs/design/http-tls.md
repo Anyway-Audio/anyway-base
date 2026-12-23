@@ -191,7 +191,9 @@ server:
   where bytes are unread, the connection waits up to 1 s for its client to
   close, and reads away up to one body and 16 KiB: one that goes on sending can
   lose the answer. So can one whose seat somebody wants meanwhile: that is any
-  newcomer's at once. After a refusal of a bad request nothing is waited for.
+  newcomer's at once. After a refusal of a bad request nothing is
+  waited for: a client that is still sending then, a body that is too long say,
+  sees a reset on Windows in place of the 400 or 413.
 
 ## Size
 

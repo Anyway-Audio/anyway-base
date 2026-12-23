@@ -1358,7 +1358,11 @@ async fn the_end_waits_only_for_what_counts() {
         c.write_all(head.as_bytes()).await.unwrap();
         let mut out = Vec::new();
         let _ = c.read_to_end(&mut out).await;
-        assert!(out.starts_with(b"HTTP/1.1 "));
+        // Windows drops the answer to one that was still sending: that is
+        // the price of not waiting for who sends what is bad.
+        let still_sending = head.len() > 1000;
+        let lost = cfg!(windows) && still_sending && out.is_empty();
+        assert!(out.starts_with(b"HTTP/1.1 ") || lost, "{head:.40}");
         // Closed: soon what is sent is answered with a reset.
         let mut more = 0;
         while c.write_all(b"more").await.is_ok() {
