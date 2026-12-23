@@ -34,8 +34,9 @@ const AGAIN: Duration = Duration::from_secs(10);
 pub const RETRY_AFTER: Duration = Duration::from_secs(10);
 /// The waits after failures: from this, doubled each time, to this.
 const BACK_OFF: (Duration, Duration) = (Duration::from_secs(5), Duration::from_secs(300));
-/// How long keys are used while their issuer is away, counted from when it
-/// last gave them ([`Keys::keep_while_away`]).
+/// How long keys fetched from an issuer are used while it is away, counted
+/// from when it last gave them ([`Keys::keep_while_away`]). Not for keys the
+/// program gives itself ([`Keys::insert`]).
 pub const KEPT_WHILE_AWAY: Duration = Duration::from_secs(24 * 3600);
 /// The most issuers.
 pub const MAX_SERVERS: usize = 8;
@@ -173,9 +174,19 @@ impl std::error::Error for FetchError {}
 /// A program runs [`Keys::run`] beside its server, which fetches the keys
 /// at the start and then each hour. A token signed by a key not held makes
 /// the check fetch once more itself, at most every ten seconds. While an
-/// issuer is away its keys are kept, but not for ever
+/// issuer is away the keys it gave are kept, but not for ever
 /// ([`Keys::keep_while_away`]); an answer from it replaces them all, so a
 /// key it no longer shows is a key no longer taken.
+///
+/// Keys the program gives itself ([`Keys::insert`]) are held apart from
+/// those: no fetch replaces them, and by default they have no age. A key is
+/// taken when it is good among the ones or among the others, so the same
+/// key identifier (`kid`) in both means nothing.
+///
+/// **Ages are counted on the system's monotonic clock**, which nobody can
+/// turn back, and which on Linux and macOS stands still while the machine
+/// sleeps: on one that sleeps, 24 h are longer by that time. On a device
+/// that is always on there is no difference.
 #[derive(Clone)]
 pub struct Keys(Arc<Shared>);
 
@@ -202,17 +213,26 @@ struct Issuer {
 
 #[derive(Default)]
 struct State {
-    /// The keys, and when they came.
-    keys: Option<(Arc<KeySet>, Instant)>,
+    /// The keys the issuer gave, and when.
+    fetched: Option<(Arc<KeySet>, Instant)>,
+    /// The keys the program gave, and until when they are good, if they
+    /// have an end.
+    given: Option<(Arc<KeySet>, Option<Instant>)>,
     /// When the last fetch ended, and whether it brought keys.
     last: Option<(Instant, bool)>,
 }
 
 impl State {
-    /// The keys, unless they came `kept` ago or longer.
-    fn usable(&self, now: Instant, kept: Duration) -> Option<Arc<KeySet>> {
-        let (keys, came) = self.keys.as_ref()?;
+    /// The issuer's keys, unless they came `kept` ago or longer.
+    fn fetched(&self, now: Instant, kept: Duration) -> Option<Arc<KeySet>> {
+        let (keys, came) = self.fetched.as_ref()?;
         (now.saturating_duration_since(*came) < kept).then(|| Arc::clone(keys))
+    }
+
+    /// The program's keys, unless their end has come.
+    fn given(&self, now: Instant) -> Option<Arc<KeySet>> {
+        let (keys, end) = self.given.as_ref()?;
+        end.is_none_or(|end| now < end).then(|| Arc::clone(keys))
     }
 }
 
@@ -220,8 +240,10 @@ impl fmt::Debug for Keys {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let mut map = f.debug_map();
         for i in self.servers() {
-            let held = i.state().keys.as_ref().map(|(k, _)| k.len());
-            map.entry(&i.server.issuer, &held);
+            let state = i.state();
+            let fetched = state.fetched.as_ref().map(|(k, _)| k.len());
+            let given = state.given.as_ref().map(|(k, _)| k.len());
+            map.entry(&i.server.issuer, &(fetched, given));
         }
         map.finish()
     }
@@ -238,10 +260,20 @@ impl Issuer {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn set(&self, keys: KeySet) {
+    fn set_fetched(&self, keys: KeySet) {
         let mut state = self.state();
         let now = Instant::now();
-        state.keys = Some((Arc::new(keys), now));
+        state.fetched = Some((Arc::new(keys), now));
+        state.last = Some((now, true));
+    }
+
+    fn set_given(&self, keys: KeySet, age: Option<Duration>) {
+        let mut state = self.state();
+        let now = Instant::now();
+        // An end past what the clock can count is none.
+        let end = age.and_then(|age| now.checked_add(age));
+        state.given = Some((Arc::new(keys), end));
+        // As good as an answer: the issuer is not asked at once.
         state.last = Some((now, true));
     }
 
@@ -268,7 +300,7 @@ impl Issuer {
         match got {
             Ok(keys) => {
                 let held = keys.len();
-                self.set(keys);
+                self.set_fetched(keys);
                 Ok(held)
             }
             Err(e) => {
@@ -317,9 +349,9 @@ impl Keys {
         *held = new.collect();
     }
 
-    /// How long keys are used after their issuer last gave them (default
-    /// [`KEPT_WHILE_AWAY`], 24 h). From then on its tokens get 503 until it
-    /// answers again, which it is asked to at each token (at most every ten
+    /// How long fetched keys are used after their issuer last gave them
+    /// (default [`KEPT_WHILE_AWAY`], 24 h). From then on its tokens get 503,
+    /// but for those of a key the program gave, until it answers again, which it is asked to at each token (at most every ten
     /// seconds) and by [`Keys::run`].
     ///
     /// IS-10 says that a device SHOULD go on with the keys it holds, and
@@ -340,15 +372,34 @@ impl Keys {
         self.times().again = again;
     }
 
-    /// Gives the keys of a trusted issuer (a JWK set) that came another
-    /// way, from a file say; false when the issuer is not trusted. They age
-    /// as fetched ones do: give them again in time, or set
-    /// [`Keys::keep_while_away`].
+    /// Gives keys of a trusted issuer (a JWK set) that came another way,
+    /// from a file of the operator's say, in the place of any given before;
+    /// false when the issuer is not trusted.
+    ///
+    /// They have **no age**, whether the issuer can be reached or not, and
+    /// no answer of the issuer takes them away: a key of these that is
+    /// stolen, or that the issuer has withdrawn, is taken until the program
+    /// gives others (an empty set takes them all out). For keys with an
+    /// end, see [`Keys::insert_for`].
     pub fn insert(&self, issuer: &str, key_set: &[u8]) -> Result<bool, Malformed> {
+        self.give(issuer, key_set, None)
+    }
+
+    /// The same, for `age` from now and no longer.
+    pub fn insert_for(
+        &self,
+        issuer: &str,
+        key_set: &[u8],
+        age: Duration,
+    ) -> Result<bool, Malformed> {
+        self.give(issuer, key_set, Some(age))
+    }
+
+    fn give(&self, issuer: &str, key_set: &[u8], age: Option<Duration>) -> Result<bool, Malformed> {
         let keys = KeySet::parse(key_set)?;
         let issuer = self.issuer(issuer);
         if let Some(issuer) = &issuer {
-            issuer.set(keys);
+            issuer.set_given(keys, age);
         }
         Ok(issuer.is_some())
     }
@@ -391,8 +442,14 @@ impl Keys {
     pub(super) async fn check(&self, token: &Unverified) -> Result<(), Reason> {
         let issuer = self.issuer(&token.claimed().issuer).ok_or(Reason::Issuer)?;
         let Times { kept, again } = *self.times();
-        let usable = || issuer.state().usable(Instant::now(), kept);
-        let signed = || usable().is_some_and(|k| token.verify(&k).is_some());
+        let usable = || {
+            let (state, now) = (issuer.state(), Instant::now());
+            [state.fetched(now, kept), state.given(now)]
+        };
+        let signed = || {
+            let mut keys = usable().into_iter().flatten();
+            keys.any(|k| token.verify(&k).is_some())
+        };
         if signed() {
             return Ok(());
         }
@@ -406,12 +463,19 @@ impl Keys {
         if signed() {
             return Ok(());
         }
-        // The issuer's own answer says that the key is not its: or nobody
+        // The issuer's own answer says that the key is not its, or the
+        // program's keys do, where the issuer never answered: or nobody
         // knows.
-        let last = issuer.state().last;
-        match last {
-            Some((_, true)) if usable().is_some() => Err(Reason::Signature),
-            _ => Err(Reason::NoKeys),
+        let [fetched, given] = usable();
+        let (last, ever) = {
+            let state = issuer.state();
+            (state.last, state.fetched.is_some())
+        };
+        let answered = last.is_some_and(|(_, ok)| ok) && (fetched.is_some() || given.is_some());
+        if answered || (given.is_some() && !ever) {
+            Err(Reason::Signature)
+        } else {
+            Err(Reason::NoKeys)
         }
     }
 }
@@ -598,16 +662,46 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn keys_age() {
+    async fn fetched_keys_age_and_given_ones_only_if_asked() {
         let came = Instant::now();
-        let mut state = State::default();
-        assert!(state.usable(came, KEPT_WHILE_AWAY).is_none());
-        state.keys = Some((Arc::default(), came));
         let day = Duration::from_secs(86_400);
         assert_eq!(KEPT_WHILE_AWAY, day);
-        let after = |d| state.usable(came + d, KEPT_WHILE_AWAY).is_some();
-        assert!(after(Duration::ZERO) && after(day - Duration::from_nanos(1)));
-        assert!(!after(day) && !after(day * 9));
+        let just_before = day - Duration::from_nanos(1);
+        let issuer = Issuer {
+            server: AuthServer::new("https://auth.example").unwrap(),
+            state: Mutex::default(),
+            fetching: tokio::sync::Mutex::new(()),
+        };
+        let set = |s: State| *issuer.state() = s;
+        // Which are good so long after: the fetched, the given.
+        let good = |after: Duration| {
+            let (state, now) = (issuer.state(), came + after);
+            (
+                state.fetched(now, day).is_some(),
+                state.given(now).is_some(),
+            )
+        };
+        assert_eq!(good(Duration::ZERO), (false, false));
+        let fetched = || Some((Arc::default(), came));
+        for (end, late) in [(None, true), (Some(came + day), false)] {
+            set(State {
+                fetched: fetched(),
+                given: Some((Arc::default(), end)),
+                last: None,
+            });
+            assert_eq!(good(Duration::ZERO), (true, true));
+            assert_eq!(good(just_before), (true, true));
+            assert_eq!(good(day), (false, late));
+            assert_eq!(good(day * 1000), (false, late));
+        }
+        // One does not replace the other.
+        issuer.set_given(KeySet::default(), None);
+        assert!(issuer.state().fetched.as_ref().is_some_and(|f| f.1 == came));
+        issuer.set_fetched(KeySet::default());
+        assert!(issuer.state().given.as_ref().is_some_and(|g| g.1.is_none()));
+        // An age no clock can count is none.
+        issuer.set_given(KeySet::default(), Some(Duration::MAX));
+        assert!(issuer.state().given.as_ref().is_some_and(|g| g.1.is_none()));
     }
 
     #[test]
