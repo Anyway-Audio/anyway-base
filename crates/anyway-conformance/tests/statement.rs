@@ -576,22 +576,44 @@ fn a_claim_for_one_part_names_it_and_never_conforms() {
     s.job().write().unwrap();
     let file = s.0.join("facts/st2059-2.toml");
     let text = fs::read_to_string(&file).unwrap();
-    let marked = text.replacen("\nform = ", "\npart = \"the message rates\"\nform = ", 1);
+    // The numbers it answers, and one that it does not.
+    let ids = text.lines().filter_map(|l| l.strip_prefix("id = "));
+    let asks = ids.collect::<Vec<_>>().join(", ") + ", \"9.9-z\"";
+    let part = format!("\npart = \"the message rates\"\npart_asks = [{asks}]\nform = ");
+    let marked = text.replacen("\nform = ", &part, 1);
     assert_ne!(marked, text);
     fs::write(&file, marked).unwrap();
     s.job().write().unwrap();
     let out = |name: &str| fs::read_to_string(s.job().out.join(name)).unwrap();
-    let whole = "implements one part of SMPTE ST 2059-2:2021 (the message rates), with";
-    assert!(out("st2059-2.md").contains(whole));
-    assert!(out("README.md").contains("implements one part (the message rates), with"));
+    let page = out("st2059-2.md");
+    assert!(page.contains("implements one part of SMPTE ST 2059-2:2021 (the message rates), with"));
+    assert!(page.contains("1 of what this part asks not answered"));
+    assert!(page.contains("- **Not answered here:** 9.9-z."));
+    let short = "implements one part (the message rates; 1 of what it asks not answered), with";
+    assert!(out("README.md").contains(short));
 
     // Even where all that the form asks is answered yes.
     let (mut facts, _) = aes67(Product::Control, &whole_form(yes));
-    let all = Claim::of(&facts, Product::Control, Mode::Delivered);
-    assert!(matches!(all, Claim::Conforms { .. }), "{all:?}");
+    let claim = |facts: &Facts| Claim::of(facts, Product::Control, Mode::Delivered);
+    assert!(matches!(claim(&facts), Claim::Conforms { .. }));
     facts.part = Some("a part".into());
-    let part = Claim::of(&facts, Product::Control, Mode::Delivered);
-    assert!(matches!(part, Claim::Implements { .. }), "{part:?}");
+    facts.part_asks = facts.statements().map(|s| s.id.clone()).collect();
+    let none_left = Claim::Implements {
+        departures: 0,
+        open: 0,
+        unanswered: Some(0),
+    };
+    assert_eq!(claim(&facts), none_left);
+    // What is answered has to be among what it asks, and what is left out said.
+    let problems = |facts: &Facts| facts.problems(Product::Control).join("\n");
+    facts.scope = vec!["Covers: a part.".into()];
+    assert!(!problems(&facts).contains("part"), "{}", problems(&facts));
+    facts.part_asks.pop();
+    assert!(problems(&facts).contains("not in `part_asks`"));
+    facts.scope.clear();
+    assert!(problems(&facts).contains("needs a `scope`"));
+    facts.part = None;
+    assert!(problems(&facts).contains("without a `part`"));
 }
 
 #[test]

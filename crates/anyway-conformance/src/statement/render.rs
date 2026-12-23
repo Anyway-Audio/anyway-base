@@ -172,6 +172,9 @@ impl Claim {
                     with.push(count(open, "open requirement"));
                 }
                 match unanswered {
+                    Some(n) if part.is_some() => {
+                        with.push(format!("{n} of what this part asks not answered"));
+                    }
                     Some(0) => {}
                     Some(n) => with.push(format!(
                         "{} of the standard's form not answered",
@@ -194,10 +197,16 @@ impl Claim {
                 )
             }
             Claim::Implements {
-                departures, open, ..
+                departures,
+                open,
+                unanswered,
             } => format!(
                 "implements{}, with {} and {}",
-                part.map(|p| format!(" one part ({p})")).unwrap_or_default(),
+                part.map(|p| format!(
+                    " one part ({p}; {} of what it asks not answered)",
+                    unanswered.unwrap_or(0)
+                ))
+                .unwrap_or_default(),
                 count(departures, "departure"),
                 count(open, "open requirement")
             ),

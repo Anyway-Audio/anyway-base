@@ -122,7 +122,6 @@ fn residual_snapshot(p: Product) -> DepartureSet {
         Product::Control => ids(&[
             "st2110-10.ipv4-only",
             "mdns.conflict-hold",
-            "nmos.multicast-beside-dns",
             "aes70.exception-events",
             "aes70.no-listener",
             "aes70.client-version",
@@ -247,7 +246,7 @@ fn today_snapshot(p: Product) -> DepartureSet {
             "st2110-10.ipv4-only",
             "mdns.conflict-hold",
             "aes70.lock-managers",
-            "nmos.multicast-beside-dns",
+            "nmos.dns-registry-first",
         ]),
         Product::Route => {
             // Stream's PTP service, and Control's AES70 server.

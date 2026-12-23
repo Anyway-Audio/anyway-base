@@ -906,15 +906,18 @@ pub const DEPARTURES: &[Departure] = &[
         None,
     ),
     d(
-        "nmos.multicast-beside-dns",
+        "nmos.dns-registry-first",
         "(none)",
         Kind::D,
         CONTROL,
-        &[row(St::Nmos, IS04, "Discovery", "4-UM-d", Should)],
-        "while the registry that the DNS server names does not respond, multicast is browsed too",
-        "no multicast browse once unicast DNS has named a registry, responding or not",
-        "A record that somebody forgot does not leave a site without its registry",
-        None,
+        &[
+            row(St::Nmos, IS04, "Discovery", "4-UM-d", Should),
+            row(St::Nmos, IS04, "Discovery", "4-UM-e", Should),
+        ],
+        "registries that the DNS server names come before those found by multicast, whatever their priority; and multicast is browsed too while none that it names responds or can be used",
+        "all that were found in one order of priority, and no multicast browse once there was a unicast response, whether what it names responds or not",
+        "Anyone in the room can announce a registry of priority 0 by multicast, and nobody there may take the site's own away",
+        Some("--conformance"),
     ),
     noted(
         d(

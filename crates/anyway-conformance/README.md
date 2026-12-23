@@ -56,7 +56,9 @@ cargo run --features statement -- statement \
   gets no claim. A part that may be left out (`[[optional]]`) is said to
   be when it is.
 - Facts about one part of a standard only say so with `part`: the claim
-  then names that part, and is never "conforms to".
+  then names that part, and is never "conforms to". `part_asks` lists the
+  numbers of all that the part asks: the claim and the index say how many of
+  them are not answered, and `scope` has to say what is left out.
 - It refuses facts that contradict the registry: a yes where a departure
   is in force, a departure no statement names, a retired one, an n/a with
   no reason or where the form takes none, a level that is not the form's.

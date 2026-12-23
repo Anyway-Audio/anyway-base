@@ -12,12 +12,15 @@ repository and are in
 
 ## Unreleased
 
-- `anyway-conformance`: the departure `nmos.multicast-beside-dns`, for
-  Anyway Control: while the registry that a DNS server names does not
-  respond, multicast is browsed too, which IS-04 advises against.
+- `anyway-conformance`: the departure `nmos.dns-registry-first`, for Anyway
+  Control: registries that a DNS server names come before those found by
+  multicast, whatever their priority, and multicast is browsed too while
+  none of them responds or can be used. Strict follows IS-04.
 - `anyway-conformance` (`statement`): facts about one part of a standard
-  say so with `part`, and the claim names that part. `Facts` has the new
-  public field `part`.
+  say so with `part`, and the claim names that part, also in the index.
+  `part_asks` then lists all that the part asks, and the claim says how much
+  of it is not answered; `scope` says what is left out. `Facts` has the new
+  public fields `part` and `part_asks`.
 
 ## 0.1.0-beta.13
 
