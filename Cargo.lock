@@ -53,6 +53,7 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tokio-tungstenite",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]

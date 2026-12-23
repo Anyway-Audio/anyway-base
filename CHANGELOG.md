@@ -19,6 +19,15 @@ repository and are in
   `Facts::unanswered` gives `Option<Vec<&str>>`, borrowed from the facts,
   where it gave `&'static str`. No repository of ours builds `Facts` outside
   the crate.
+- `anyway-http` (`client`): whether an address may be called is asked once
+  more when the connection stands, before anything is sent. A connect may
+  wait for 3 s, and a computer that was carried to another network meanwhile
+  sent its request to whoever had that address there.
+- `anyway-http` (`client`): `Client::with_interfaces`, for a connection that
+  has to go out of one interface (`Through`, `Interface`: its index and an
+  address it has) whatever the routes say, and `Error::Interface` where the
+  system refuses or that interface is not there now. The crate has one `unsafe`
+  block, on Windows only, for the socket option there.
 - **Added** `anyway-http`: `goodbye` (feature `tokio`), the end of a
   connection, so that what was written last arrives. A socket closed with
   bytes of its peer unread is reset, and on Windows the peer then loses what

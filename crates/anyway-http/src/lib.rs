@@ -3,7 +3,9 @@
 
 #![doc = include_str!("../README.md")]
 #![no_std]
-#![forbid(unsafe_code)]
+#![cfg_attr(not(windows), forbid(unsafe_code))]
+// (One socket option in client::interface, which no crate here offers.)
+#![cfg_attr(windows, deny(unsafe_code))]
 #![deny(missing_docs)]
 
 extern crate alloc;
