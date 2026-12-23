@@ -248,6 +248,13 @@ pub(crate) const NO_MEMORY: &str = "there is no memory for another request's bod
 /// The pieces of [`write_within`].
 const PIECE_BYTES: usize = 8 * 1024;
 
+// What the answers written by `write_within` on this thread have sent, so
+// that a test of one that is slow sees what went, not only what ended.
+#[cfg(test)]
+thread_local! {
+    pub(crate) static SENT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// How an answer went.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Went {
@@ -300,6 +307,8 @@ pub(crate) async fn write_within<S: AsyncWrite + Unpin>(
                 Err(why) => return why,
             };
             sent += n;
+            #[cfg(test)]
+            SENT.with(|all| all.set(all.get() + n));
             memory.moved(n);
             part = &part[n..];
         }

@@ -131,6 +131,7 @@ use tokio::net::TcpStream;
 
 use crate::authority::Reach;
 use crate::conn::Conn;
+use crate::goodbye::Goodbye;
 use crate::guard::{Cors, Policy, Request, admit};
 pub use crate::handlers::SlowHandler;
 use crate::handlers::{Call, Handlers, told_path};
@@ -1447,32 +1448,15 @@ async fn goodbye<S>(stream: &mut Pieces<Conn>, last: Next, seat: &Seat, ctx: &Ct
         return;
     };
     seat.ends();
-    let mut arrives = std::pin::pin!(tokio::time::timeout(LINGER, async {
-        if stream.shutdown().await.is_err() {
-            return;
-        }
-        let mut sink = [0u8; 512];
-        // What was on its way when it was answered, and no more.
-        let mut left = ctx.limits.body.saturating_add(REFUSAL_DRAIN_BYTES);
-        let mut waits = change;
-        while left > 0 {
-            let mut read = std::pin::pin!(stream.read(&mut sink));
-            let read = std::future::poll_fn(|cx| match read.as_mut().poll(cx) {
-                // Nothing unread, and nothing to wait for.
-                Poll::Pending if !waits => Poll::Ready(Ok(0)),
-                read => read,
-            });
-            match read.await {
-                Ok(0) | Err(_) => return,
-                Ok(n) => left = left.saturating_sub(n),
-            }
-            waits = true;
-        }
-    }));
+    // What was on its way when it was answered, and no more.
+    let most = ctx.limits.body.saturating_add(REFUSAL_DRAIN_BYTES);
+    let mut goodbye = Goodbye::new(LINGER, most);
     let mut wanted = std::pin::pin!(seat.wanted());
-    std::future::poll_fn(|cx| match arrives.as_mut().poll(cx) {
+    std::future::poll_fn(|cx| match goodbye.poll(stream, cx) {
+        // Nothing unread, and nothing to wait for.
+        Poll::Pending if !change && goodbye.is_quiet() => Poll::Ready(()),
         Poll::Pending => wanted.as_mut().poll(cx),
-        Poll::Ready(_) => Poll::Ready(()),
+        Poll::Ready(()) => Poll::Ready(()),
     })
     .await;
 }

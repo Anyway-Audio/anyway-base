@@ -1058,8 +1058,14 @@ async fn an_answer_has_a_limit_to_the_byte() {
 
 /// Reads nothing of an answer that the system cannot take whole.
 async fn deaf(at: SocketAddr, bytes: usize) -> TcpStream {
+    deaf_with(at, bytes, 4096).await
+}
+
+/// As [`deaf`], with a receive buffer of about `buffer` bytes: what the
+/// system's buffers take of the answer, and so what the answer is paid for.
+async fn deaf_with(at: SocketAddr, bytes: usize, buffer: u32) -> TcpStream {
     let socket = tokio::net::TcpSocket::new_v4().unwrap();
-    socket.set_recv_buffer_size(4096).unwrap();
+    socket.set_recv_buffer_size(buffer).unwrap();
     let mut c = socket.connect(at).await.unwrap();
     c.write_all(get(&format!("/{bytes}")).as_bytes())
         .await
@@ -1088,6 +1094,20 @@ fn telling(server: Server<Sized>, lost: &Lost) -> Server<Sized> {
 /// is counted and told.
 #[tokio::test]
 async fn all_answers_have_a_limit() {
+    all_answers_have_a_limit_with(4096).await;
+}
+
+/// The same where the system's buffers take megabytes of the answer, as
+/// Windows may: what moved pays for longer, and the one that gives way
+/// gives way later. Before the test asked again until it did, this failed
+/// with 503 where 200 was expected (4 MiB and more on Linux; Base #30 on
+/// Windows).
+#[tokio::test]
+async fn all_answers_have_a_limit_where_the_buffers_take_megabytes() {
+    all_answers_have_a_limit_with(4 << 20).await;
+}
+
+async fn all_answers_have_a_limit_with(buffer: u32) {
     // Room for one read of the longest, and a little.
     let limits = answers(BIG + 2000, 0);
     let lost = Lost::default();
@@ -1098,7 +1118,7 @@ async fn all_answers_have_a_limit() {
     };
     let calls = service.calls.clone();
     let (at, counters, task) = run(service, make, ApiOptions::default()).await;
-    let gone = deaf(at, BIG).await;
+    let gone = deaf_with(at, BIG, buffer).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
     let from = std::time::Instant::now();
     let refused = ask(at, &get("/50000")).await;
@@ -1117,11 +1137,45 @@ async fn all_answers_have_a_limit() {
     assert_eq!(waits.await.unwrap().matches('y').count(), 50_000);
     assert_eq!(counters.read().cut, 0);
 
-    let mut slow = deaf(at, BIG).await;
+    let before = crate::io::SENT.with(|all| all.get());
+    let mut slow = deaf_with(at, BIG, buffer).await;
     let peer = slow.local_addr().unwrap();
-    // What the buffers took pays for four seconds, and two are given.
-    tokio::time::sleep(Duration::from_millis(4500)).await;
-    assert_eq!(status(&ask(at, &get("/50000")).await), "200");
+    // What the buffers took pays for up to four seconds, and two are given:
+    // a system may take more of it as time goes (Windows does), so how long
+    // it is cannot be told here. The one that waits is told 503 after 2 s,
+    // so it asks again until the slow one has given way. It may keep the
+    // room for as long as the system takes its bytes at the least rate
+    // (16 kB a second), and for 4 + 2 s after the last that it took, with
+    // the ask that sees it (2 s) and a margin: past either, that is a
+    // fault, and what is said is what the server sent and when it last did.
+    let begun = std::time::Instant::now();
+    let (mut seen, mut last) = (0, begun);
+    loop {
+        let answer = ask(at, &get("/50000")).await;
+        if status(&answer) == "200" {
+            break;
+        }
+        assert_eq!(status(&answer), "503", "{answer}");
+        let (now, sent) = (
+            std::time::Instant::now(),
+            crate::io::SENT.with(|all| all.get()) - before,
+        );
+        if sent > seen {
+            (seen, last) = (sent, now);
+        }
+        let (waited, idle) = (now - begun, now - last);
+        let buys = Duration::from_secs((sent / 16_384) as u64);
+        assert!(
+            idle < Duration::from_secs(12),
+            "the slow one did not give way: the server sent {sent} bytes, none \
+             in the last {idle:?}, and it has been {waited:?}"
+        );
+        assert!(
+            waited < buys + Duration::from_secs(12),
+            "the slow one did not give way: the server sent {sent} bytes, \
+             which buy {buys:?} at the least rate, and it has been {waited:?}"
+        );
+    }
     let mut got = Vec::new();
     let _ = slow.read_to_end(&mut got).await;
     assert!(got.len() < BIG, "{}", got.len());

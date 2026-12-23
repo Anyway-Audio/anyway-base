@@ -35,6 +35,7 @@
 //! # Ok(()) }
 //! ```
 
+mod interface;
 mod names;
 mod reach;
 mod request;
@@ -66,6 +67,7 @@ use crate::answer::{self, Fault};
 pub use crate::answer::{Head, MAX_ANSWER_HEAD_BYTES};
 use crate::authority::Key;
 use crate::prefix::canonical;
+pub use interface::{Interface, Through};
 pub use names::{Addresses, NameFault, Names, SystemNames};
 use reach::Reach;
 pub use request::{DEFAULT_LIMIT, DEFAULT_TIME, Request};
@@ -100,6 +102,10 @@ pub enum Error {
     NoTls,
     /// No connection could be made.
     NoConnection,
+    /// It has to go out of one interface
+    /// ([`Client::with_interfaces`]), and the system does not let this
+    /// program bind it to that one, or has it no more. Nothing was sent.
+    Interface,
     /// The server's certificate is not one that is trusted for that host,
     /// or there is no TLS there.
     Certificate,
@@ -125,6 +131,9 @@ impl fmt::Display for Error {
             Error::NotAdmitted => f.write_str("not an address that may be called from here"),
             Error::NoTls => f.write_str("nobody is trusted here for TLS"),
             Error::NoConnection => f.write_str("no connection"),
+            Error::Interface => {
+                f.write_str("the system does not let it go out of the interface it has to")
+            }
             Error::Certificate => f.write_str("its certificate is not trusted"),
             Error::Timeout => f.write_str("no answer in time"),
             Error::Closed => f.write_str("the connection ended before the answer"),
@@ -178,12 +187,15 @@ pub struct Opened {
 
 type Admits = dyn Fn(SocketAddr) -> bool + Send + Sync;
 
+type Interfaces = dyn Fn(SocketAddr) -> Through + Send + Sync;
+
 /// Sends requests. Cheap to clone; it holds no connection.
 #[derive(Clone)]
 pub struct Client {
     admits: Arc<Admits>,
     reach: Reach,
     names: Option<Arc<dyn Names>>,
+    interfaces: Option<Arc<Interfaces>>,
     #[cfg(feature = "tls")]
     tls: Option<Arc<rustls::ClientConfig>>,
 }
@@ -198,7 +210,9 @@ impl Client {
     /// One that connects to the addresses `admits` says yes to (an IPv4
     /// address seen as IPv6 is asked for as IPv4; a link-local one comes
     /// with its zone). It is asked for every address right before the
-    /// connection, also for one a name led to: a name is no way inside.
+    /// connection, also for one a name led to: a name is no way inside. And
+    /// once more when the connection stands, before anything is sent: a
+    /// connect may wait for seconds, and what was so before may not be now.
     ///
     /// It is not asked for this machine's own addresses, loopback among
     /// them, and those are refused: a filter of the local network such as
@@ -209,6 +223,7 @@ impl Client {
             admits: Arc::new(admits),
             reach: Reach::default(),
             names: None,
+            interfaces: None,
             #[cfg(feature = "tls")]
             tls: None,
         }
@@ -235,6 +250,34 @@ impl Client {
     #[must_use]
     pub fn with_names(mut self, names: Arc<dyn Names>) -> Client {
         self.names = Some(names);
+        self
+    }
+
+    /// With a word on the interface that a connection to an address goes out
+    /// of ([`Through`]), whatever the system's routes say: for what was heard
+    /// on one interface of a computer that has two in subnets of the same
+    /// numbers. It is asked after `admits`, for the same address, right
+    /// before the connection and once more when that stands: with another
+    /// answer then, nothing is sent.
+    ///
+    /// The call fails ([`Error::Interface`]), and nothing is sent, where the
+    /// system refuses, and where the interface with that index does not have
+    /// that address now ([`Interface`]). Linux from 5.7, macOS and Windows;
+    /// any other system refuses.
+    ///
+    /// - **Linux with strict reverse-path filtering** (`rp_filter` is 1, as
+    ///   some distributions have it) drops the answers that come by another
+    ///   interface than its routes prefer: such a call ends with
+    ///   [`Error::Timeout`]. With 0 or 2 it works.
+    /// - It is asked about an address. Two hosts with the same one, each on
+    ///   an interface of its own, need a client each:
+    ///   `client.clone().with_interfaces(..)`.
+    #[must_use]
+    pub fn with_interfaces(
+        mut self,
+        which: impl Fn(SocketAddr) -> Through + Send + Sync + 'static,
+    ) -> Client {
+        self.interfaces = Some(Arc::new(which));
         self
     }
 
@@ -359,14 +402,36 @@ impl Client {
         for addr in admitted {
             let until = by.min(after(CONNECT_TIMEOUT));
             let connected = timeout_at(until, async {
-                let stream = TcpStream::connect(addr)
-                    .await
-                    .map_err(|_| Error::NoConnection)?;
+                let to = plain_v4(addr);
+                let through = || match &self.interfaces {
+                    Some(which) => which(to),
+                    None => Through::Routes,
+                };
+                let by = through();
+                let stream = match by {
+                    Through::Routes => TcpStream::connect(to).await,
+                    Through::Interface(by) => {
+                        let socket = interface::socket(to, by);
+                        socket.map_err(|_| Error::Interface)?.connect(to).await
+                    }
+                    Through::Refuse => return Err(Error::Interface),
+                };
+                let stream = stream.map_err(|_| Error::NoConnection)?;
                 let ends = stream
                     .local_addr()
                     .and_then(|l| Ok((l, stream.peer_addr()?)));
                 if !ends.is_ok_and(|(from, to)| self.reach.allows_made(from, to)) {
                     return Err(Error::NotAdmitted);
+                }
+                // Asked once more, before a byte is sent: while a connect
+                // waits the system tries again, and this computer may be in
+                // another network by then, where somebody else has that
+                // address.
+                if !(self.admits)(to) {
+                    return Err(Error::NotAdmitted);
+                }
+                if through() != by || !by.is_still_there() {
+                    return Err(Error::Interface);
                 }
                 let _ = stream.set_nodelay(true);
                 #[cfg(feature = "tls")]

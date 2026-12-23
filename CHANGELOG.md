@@ -12,6 +12,81 @@ repository and are in
 
 ## Unreleased
 
+## 0.1.0-beta.14
+
+Nine crates, at one number; the eight that are published are published
+with this release, by the "Publish" run. `anyway-analyzer` stays for the
+owner to publish by hand. Only `anyway-conformance` and `anyway-http` carry a change of their own; the
+others change their number only.
+
+Moving from 0.1.0-beta.13, **Breaking** first:
+
+- `anyway-conformance`, feature `statement`: `Facts` has the new public
+  fields `part` and `part_asks` and is `#[non_exhaustive]` now, so that code
+  that builds it by a literal no longer compiles, and will not again when a
+  field comes. Build it from a file as the generator does, or read it. And
+  `Facts::unanswered` gives `Option<Vec<&str>>`, borrowed from the facts,
+  where it gave `&'static str`. The entry below says it again.
+- Nothing else breaks. `anyway-http` (`client`) has new things
+  (`Client::with_interfaces`, `Through`, `Interface`, `Error::Interface`,
+  the enum being `#[non_exhaustive]`), and asks `admits` a second time when
+  a connection stands and refuses this machine's own link-local addresses
+  unless `with_own_addresses`.
+
+What is in it: `anyway-http` `goodbye`, the end of a connection whose last
+words arrive; a client that goes out of a named interface; rows of the
+conformance registry for Anyway Control's DNS registry first (a switch) and
+for what Anyway Route does differently in NMOS channel mapping and status
+monitoring; and claims for a part of a standard.
+
+- **Breaking** `anyway-conformance`, feature `statement`, for code that
+  builds `Facts` itself: it has the new public fields `part` and `part_asks`,
+  and it is `#[non_exhaustive]` now, so that this is the last time a field
+  breaks it (code that only reads facts from files needs no change). And
+  `Facts::unanswered` gives `Option<Vec<&str>>`, borrowed from the facts,
+  where it gave `&'static str`. No repository of ours builds `Facts` outside
+  the crate.
+- `anyway-http` (`client`): whether an address may be called is asked once
+  more when the connection stands, before anything is sent. A connect may
+  wait for 3 s, and a computer that was carried to another network meanwhile
+  sent its request to whoever had that address there.
+- `anyway-http` (`client`): this machine's link-local addresses are known as
+  its own, and not called without `with_own_addresses`; but not the IPv6 one
+  of an interface that has no other address, called through another one.
+- `anyway-http` (`client`): `Client::with_interfaces`, for a connection that
+  has to go out of one interface (`Through`, `Interface`: its index and an
+  address it has) whatever the routes say, and `Error::Interface` where the
+  system refuses or that interface is not there now. The crate has one `unsafe`
+  block, on Windows only, for the socket option there.
+- `anyway-conformance`: four rows for what Anyway Route does differently in
+  NMOS channel mapping (IS-08) and status monitoring (IS-12, BCP-008), from
+  its release that has them: `nmos.map-sends-routed`,
+  `nmos.map-answered-early`, `nmos.monitor-new-start` and
+  `nmos.monitor-not-measured`; none has a switch. A shortfall,
+  `nmos.leap-seconds-built-in`: on Windows and mostly on macOS the offset
+  between TAI and UTC is built in. `nmos.labels-refused` records a choice
+  MS-05-02 leaves open. `nmos.cors-listed` names IS-08 too, and
+  `nmos.unicast-dns-sd` IS-09.
+- **Added** `anyway-http`: `goodbye` (feature `tokio`), the end of a
+  connection, so that what was written last arrives. A socket closed with
+  bytes of its peer unread is reset, and on Windows the peer then loses what
+  it had not read yet, the reason a WebSocket is closed with, say.
+  `Goodbye::new(within, bytes)` ends the sending side, then reads and drops
+  what still comes until the peer closes or a bound is reached (1 s and 1 MiB
+  by default). `Goodbyes::new(most)` lets only so many wait at once, apart
+  from the places of a server: when one more comes, one is dropped, first the
+  longest waiting that has sent nothing since. The listeners of `api` and
+  `page` use it, with the bounds they had.
+- `anyway-conformance`: the departure `nmos.dns-registry-first`, for Anyway
+  Control: registries that a DNS server names come before those found by
+  multicast, whatever their priority, and multicast is browsed too while
+  none of them responds or can be used. Strict follows IS-04.
+- `anyway-conformance` (`statement`): facts about one part of a standard
+  say so with `part`, and the claim names that part, also in the index.
+  `part_asks` then lists all that the part asks, and the claim says how much
+  of it is not answered; `scope` says what is left out. `Facts` has the new
+  public fields `part` and `part_asks`.
+
 ## 0.1.0-beta.13
 
 Nine crates, at one number; the eight that are published are published

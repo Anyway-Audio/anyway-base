@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "anyway-analyzer"
-version = "0.1.0-beta.13"
+version = "0.1.0-beta.14"
 dependencies = [
  "anyway-stream-proto",
  "pcap-file",
@@ -30,11 +30,11 @@ dependencies = [
 
 [[package]]
 name = "anyway-dns"
-version = "0.1.0-beta.13"
+version = "0.1.0-beta.14"
 
 [[package]]
 name = "anyway-http"
-version = "0.1.0-beta.13"
+version = "0.1.0-beta.14"
 dependencies = [
  "base64ct",
  "httparse",
@@ -45,22 +45,23 @@ dependencies = [
  "socket2",
  "tokio",
  "tokio-rustls",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
 name = "anyway-link-core"
-version = "0.1.0-beta.13"
+version = "0.1.0-beta.14"
 
 [[package]]
 name = "anyway-stream-proto"
-version = "0.1.0-beta.13"
+version = "0.1.0-beta.14"
 dependencies = [
  "anyway-dns",
 ]
 
 [[package]]
 name = "anyway-trust"
-version = "0.1.0-beta.13"
+version = "0.1.0-beta.14"
 dependencies = [
  "base64ct",
  "hmac",
@@ -816,6 +817,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ae137229bcbd6cdf0f7b80a31df61766145077ddf49416a728b02cb3921ff3fc"
 dependencies = [
  "windows-link 0.2.1",
+]
+
+[[package]]
+name = "windows-sys"
+version = "0.101.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "eed2df9f5f458664c87437f6758f0d93085b06433bf66b2b84c23c19f3d2012c"
+dependencies = [
+ "windows-link 0.101.0",
 ]
 
 [[package]]
