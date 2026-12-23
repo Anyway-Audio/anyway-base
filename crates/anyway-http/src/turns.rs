@@ -13,7 +13,7 @@ use std::time::Duration;
 use tokio::sync::oneshot;
 use tokio::time::Instant;
 
-use crate::prefix::{canonical, ipv6_subnet};
+use crate::prefix::{canonical, one_host};
 
 /// How long an address that was served is known.
 const KNOWN_FOR: Duration = Duration::from_secs(600);
@@ -66,11 +66,6 @@ fn share(ip: IpAddr) -> usize {
     usize::from(!ip.is_loopback())
 }
 
-/// What takes turns with others: an IPv6 /64, or an address.
-fn group(ip: IpAddr) -> IpAddr {
-    ipv6_subnet(ip).map_or(ip, |subnet| subnet.addr())
-}
-
 impl State {
     fn known(&self, ip: IpAddr, now: Instant) -> bool {
         let fresh = |t: &Instant| now.saturating_duration_since(*t) < KNOWN_FOR;
@@ -95,7 +90,7 @@ impl State {
             self.turns.retain(|_, n| *n >= from);
         }
         self.turns.insert(ip, self.given);
-        self.turns.insert(group(ip), self.given);
+        self.turns.insert(one_host(ip), self.given);
     }
 
     /// Whose turn it is among the waiting of a share: those who are known
@@ -109,7 +104,7 @@ impl State {
             // itself as many of these as it likes.
             let last = |ip: &IpAddr| self.turns.get(ip).copied().unwrap_or(0);
             let known = self.known(w.ip, now);
-            (known == strangers, last(&group(w.ip)), last(&w.ip), w.id)
+            (known == strangers, last(&one_host(w.ip)), last(&w.ip), w.id)
         };
         let waiting = self.waiting.iter().enumerate();
         let ours = waiting.filter(|(_, w)| share(w.ip) == of);

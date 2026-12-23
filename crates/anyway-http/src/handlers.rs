@@ -14,7 +14,7 @@ use std::time::Duration;
 use tokio::sync::oneshot;
 use tokio::time::{Instant, timeout_at};
 
-use crate::prefix::{canonical, ipv6_subnet};
+use crate::prefix::one_host;
 
 /// The most addresses whose last turn is remembered.
 const MAX_REMEMBERED: usize = 1024;
@@ -161,8 +161,7 @@ impl Handlers {
     /// turn (an IPv6 /64 is one); `None` as soon as every turn is held by a
     /// slow call, since then nobody knows when one ends.
     pub(crate) async fn turn(&self, ip: IpAddr, method: &str, path: &str) -> Option<Turn> {
-        let ip = canonical(ip);
-        let ip = ipv6_subnet(ip).map_or(ip, |subnet| subnet.addr());
+        let ip = one_host(ip);
         let (method, path) = (method.to_string(), path.to_string());
         let (id, mut told) = {
             let mut calls = self.calls();

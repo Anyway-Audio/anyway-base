@@ -35,25 +35,48 @@ of 2026-11-20.
 
 ## Who may take what from whom
 
-Four things are scarce. For each, who gets it from whom, and what it costs
-to keep a new honest client out for as long as one likes. Two rounds of
-review found the same kind of hole, a place that nobody could take, so
-each line has a test of its own that counts the addresses (`shape_of_*`,
+**An address is not a machine.** A machine on the LAN gives itself IPv6
+addresses at will, so an IPv6 /64 counts as **one** address everywhere
+below, for whoever is outside it. It can also take unused IPv4 addresses,
+some 250 in a /24, and nothing here sees that. So read the numbers as what
+a crowd, a fault or a small attacker runs into, not as what stops somebody
+who is on the network and means it: against him there are the peer filter
+and access tokens.
+
+Five things are scarce. For each, who gets it from whom, and how many
+addresses it takes to keep a new honest client out for as long as one
+likes: this decides where such a server can be put. Three rounds of review
+found the same kind of hole, a place that nobody could take, so each line
+has a test of its own that counts the addresses (`shape_of_*`,
 `room_among_the_handshakes`).
 
 | Scarce | Who may take it from whom | Addresses it takes to shut a new client out |
 |---|---|---|
-| **Waiting place** for a TLS handshake (256; 64 more for loopback) | A slow client's goes first. Else the address with the most gives its latest up, known or not, to one with two fewer. A known address with none gets a stranger's | 256, a place each |
+| **Waiting place** for a TLS handshake (256, half of them for one /64; 64 more for loopback) | A slow client's goes first. Else the address with the most gives its latest up, known or not, to one with two fewer. A known address with none gets a stranger's. One that has had its turn is left to end | 256, a place each |
 | **Turn** of a handshake (10 a second; as many more for loopback) | None is taken: addresses take turns, those served in the last 10 minutes first but for every fourth turn, a new client before strangers that had one | 100 that had no turn yet, for the 10 s a client is given (25 beside known ones that ask too); for longer, as many new ones each 10 s |
-| **Seat** of a connection (512, of which 4 are loopback's) | From an address with two more: first who waits, then a request that stopped, then one that comes slowly. Not from a request being answered, nor from a WebSocket | 508, a seat each; but **8** where the program lets anybody open WebSockets (64 each) |
-| **Handler place** for the service's answer (16) | None is taken: addresses take turns, an IPv6 /64 as one | **1**, where a client may ask 16 times for what takes the service over 5 s; else none can, one waits for others' quick answers |
+| **Seat** of a connection (512, half of them for one /64; 4 are loopback's) | From an address with two more: first who waits, then a request that stopped, then one that comes slowly. Not from a request being answered, nor from a WebSocket | 268: 16 with the WebSockets there may be, 252 with a seat each (508 where there are no WebSockets) |
+| **WebSocket** (half of the seats, 16 an address; as many more for loopback) | None is taken: it lasts until it ends | 16, and then only new WebSockets are kept out |
+| **Handler place** for the service's answer (16) | None is taken: addresses take turns | **1**, where a client may ask 16 times for what takes the service over 5 s; else none can, one waits for others' quick answers |
 
-An address is not a machine. A machine on the LAN can take unused IPv4
-addresses, and gives itself IPv6 ones at will. So an IPv6 /64 counts as one
-where turns are taken, and has half of the seats and of the waiting places
-at most: a machine that has two prefixes (the link-local one is one) can
-fill both halves. The peer filter and a token are what keep strangers out;
-these rules keep the rest from being shut out by a few.
+Measured: one machine with 254 addresses in each of two /64s, a silent
+connection each, every seat taken: of 40 newcomers by IPv4 none was lost,
+of 40 of a third /64 none, of 40 new addresses of the same /64 25, and
+none on loopback.
+
+Inside one /64 its addresses are weighed against each other, so there **one
+machine can shut out new clients of its own /64** (128 addresses for the
+waiting places, 256 for the seats, one for the WebSockets), and nobody
+else. That is the price of the first rule, and there are two more: when
+every seat is taken, clients of a /64 that together hold the most give
+their idle connections up first, each a client's only one though it be;
+and all controllers of a LAN that come by IPv6 have 16 WebSockets together
+until `Server::websockets` says otherwise.
+
+**Accepted (2026-12-22):** 800 handshakes a second from 1000 addresses keep
+33 to 37 of 40 new clients out at the default limit. Clients served in the
+last 10 minutes and loopback lose none, and a higher limit
+(`Tls::with_limit`) on a machine that can pay for it lets the new ones in
+too.
 
 Known means: a handshake finished and a good request answered in the last
 10 minutes. It costs one `GET` where no token is asked for, so it gives an
@@ -63,8 +86,9 @@ Between its turn and its end a handshake is given four times what the
 latest took (their median), between 250 ms and 2 s, before its place may
 go: a small device with an RSA key is slower than a desktop.
 
-What is not bounded: the processor time of answers, and the page
-listener's rules, which are its own and older.
+What is not bounded here: the processor time of answers. The page
+listener (`page::Pool`) has rules of its own, older ones, and hands its
+WebSockets to the program, whose they are to bound.
 
 **Later.** A list of address ranges the operator calls known for ever, so
 that after a restart in the middle of a flood the plant's own controllers
