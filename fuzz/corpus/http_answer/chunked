@@ -1,0 +1,10 @@
+HTTP/1.1 200 OK
+Transfer-Encoding: chunked
+
+1
+{
+1;x=y
+}
+0
+X: y
+

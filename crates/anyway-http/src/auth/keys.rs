@@ -11,12 +11,13 @@ use std::time::Duration;
 use rustls::ClientConfig;
 use rustls::pki_types::ServerName;
 use serde_json::Value;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::AsyncWriteExt;
 use tokio::net::TcpStream;
 use tokio::time::Instant;
 
 use super::Reason;
 use super::token::{KeySet, MAX_KEY_SET_BYTES, Malformed, Unverified};
+use crate::answer;
 use crate::authority::authority_or;
 use crate::tls::TlsError;
 
@@ -40,8 +41,6 @@ const BACK_OFF: (Duration, Duration) = (Duration::from_secs(5), Duration::from_s
 pub const KEPT_WHILE_AWAY: Duration = Duration::from_secs(24 * 3600);
 /// The most issuers.
 pub const MAX_SERVERS: usize = 8;
-/// The longest head of an answer.
-const MAX_HEAD: usize = 16 * 1024;
 
 /// An authorization server that is trusted: its issuer, an `https` URL as
 /// its tokens name it.
@@ -523,98 +522,17 @@ async fn get(
     let failed = |_| FetchError::Unreachable;
     stream.write_all(request.as_bytes()).await.map_err(failed)?;
     stream.flush().await.map_err(failed)?;
-    let mut answer = Vec::new();
-    let mut chunk = [0; 4096];
-    loop {
-        if let Some(body) = body(&answer, false)? {
-            return Ok(body);
-        }
-        if answer.len() > MAX_HEAD + 2 * MAX_KEY_SET_BYTES {
-            return Err(FetchError::Answer);
-        }
-        // An end that TLS did not announce is an error here, not an end.
-        match stream
-            .read(&mut chunk)
-            .await
-            .map_err(|_| FetchError::Answer)?
-        {
-            0 => return body(&answer, true)?.ok_or(FetchError::Answer),
-            n => answer.extend_from_slice(&chunk[..n]),
-        }
-    }
-}
-
-/// The body of a whole answer; `None` while more must come (`ended`: no
-/// more will).
-fn body(answer: &[u8], ended: bool) -> Result<Option<Vec<u8>>, FetchError> {
-    let mut fields = [httparse::EMPTY_HEADER; 64];
-    let mut head = httparse::Response::new(&mut fields);
-    let from = match head.parse(answer) {
-        Ok(httparse::Status::Complete(n)) => n,
-        Ok(httparse::Status::Partial) if answer.len() <= MAX_HEAD => return Ok(None),
-        _ => return Err(FetchError::Answer),
-    };
-    if head.code != Some(200) {
+    let failed = |_| FetchError::Answer;
+    let mut carry = Vec::new();
+    let head = answer::read_head(&mut stream, &mut carry, "GET", || ())
+        .await
+        .map_err(failed)?;
+    if head.status != 200 {
         return Err(FetchError::Answer);
     }
-    let field = |name: &str| {
-        let mut all = head
-            .headers
-            .iter()
-            .filter(|h| h.name.eq_ignore_ascii_case(name));
-        match (all.next(), all.next()) {
-            (None, _) => Ok(None),
-            (Some(h), None) => std::str::from_utf8(h.value)
-                .map(|v| Some(v.trim()))
-                .map_err(|_| FetchError::Answer),
-            _ => Err(FetchError::Answer),
-        }
-    };
-    let rest = &answer[from..];
-    let whole = match (field("transfer-encoding")?, field("content-length")?) {
-        (Some(coding), None) if coding.eq_ignore_ascii_case("chunked") => unchunk(rest)?,
-        (Some(_), _) => return Err(FetchError::Answer),
-        (None, Some(length)) => {
-            let length: usize = length.parse().map_err(|_| FetchError::Answer)?;
-            if length > MAX_KEY_SET_BYTES {
-                return Err(FetchError::Answer);
-            }
-            rest.get(..length).map(<[u8]>::to_vec)
-        }
-        (None, None) => ended.then(|| rest.to_vec()),
-    };
-    match whole {
-        Some(body) if body.len() > MAX_KEY_SET_BYTES => Err(FetchError::Answer),
-        whole => Ok(whole),
-    }
-}
-
-/// A chunked body (RFC 9112 section 7.1) put together, its trailers left
-/// out; `None` while more must come.
-fn unchunk(mut rest: &[u8]) -> Result<Option<Vec<u8>>, FetchError> {
-    let mut body = Vec::new();
-    loop {
-        let (from, size) = match httparse::parse_chunk_size(rest) {
-            Ok(httparse::Status::Complete(found)) => found,
-            Ok(httparse::Status::Partial) => return Ok(None),
-            Err(_) => return Err(FetchError::Answer),
-        };
-        if size == 0 {
-            return Ok(Some(body));
-        }
-        let size = usize::try_from(size).map_err(|_| FetchError::Answer)?;
-        if size > MAX_KEY_SET_BYTES - body.len() {
-            return Err(FetchError::Answer);
-        }
-        let Some(chunk) = rest.get(from..from + size + 2) else {
-            return Ok(None);
-        };
-        let Some(data) = chunk.strip_suffix(b"\r\n") else {
-            return Err(FetchError::Answer);
-        };
-        body.extend_from_slice(data);
-        rest = &rest[from + size + 2..];
-    }
+    answer::read_body(&mut stream, &mut carry, &head, MAX_KEY_SET_BYTES)
+        .await
+        .map_err(failed)
 }
 
 #[cfg(test)]
@@ -702,40 +620,6 @@ mod tests {
         // An age no clock can count is none.
         issuer.set_given(KeySet::default(), Some(Duration::MAX));
         assert!(issuer.state().given.as_ref().is_some_and(|g| g.1.is_none()));
-    }
-
-    #[test]
-    fn answers_are_put_together() {
-        let read = |text: &str, ended| body(text.as_bytes(), ended);
-        let ok = |s: &str| Ok(Some(s.as_bytes().to_vec()));
-        let head = "HTTP/1.1 200 OK\r\n";
-        let length = format!("{head}Content-Length: 2\r\n\r\n");
-        assert_eq!(read(&format!("{length}{{}}"), false), ok("{}"));
-        assert_eq!(read(&format!("{length}{{"), false), Ok(None));
-        assert_eq!(read(&format!("{length}{{"), true), Ok(None));
-        assert_eq!(read(&format!("{head}\r\n{{}}"), false), Ok(None));
-        assert_eq!(read(&format!("{head}\r\n{{}}"), true), ok("{}"));
-        let chunked = format!("{head}Transfer-Encoding: chunked\r\n\r\n");
-        assert_eq!(
-            read(&format!("{chunked}1\r\n{{\r\n1\r\n}}\r\n0\r\n\r\n"), false),
-            ok("{}")
-        );
-        assert_eq!(read(&format!("{chunked}5\r\n{{"), false), Ok(None));
-        let bad = Err(FetchError::Answer);
-        assert_eq!(read(&format!("{chunked}1\r\n{{}}\r\n"), false), bad);
-        assert_eq!(read(&format!("{chunked}ffffffffffffffff\r\n"), false), bad);
-        assert_eq!(read(&format!("{chunked}10001\r\n"), false), bad);
-        for refused in [
-            "HTTP/1.1 302 Found\r\nLocation: https://a.example\r\n\r\n",
-            "HTTP/1.1 200 OK\r\nContent-Length: 65537\r\n\r\n",
-            "HTTP/1.1 200 OK\r\nContent-Length: -1\r\n\r\n",
-            "HTTP/1.1 200 OK\r\nContent-Length: 1\r\nContent-Length: 2\r\n\r\n",
-            "HTTP/1.1 200 OK\r\nContent-Length: 1\r\nTransfer-Encoding: chunked\r\n\r\n",
-            "HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip, chunked\r\n\r\n",
-            "nonsense\r\n\r\n",
-        ] {
-            assert_eq!(read(refused, false), bad, "{refused}");
-        }
     }
 
     #[test]

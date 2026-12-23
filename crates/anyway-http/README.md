@@ -3,13 +3,14 @@
 
 # anyway-http
 
-HTTP/1.1 for a device on a LAN, serving only: what every Anyway program
-that answers HTTP needs before its own handler runs, written once. Part
+HTTP/1.1 for a device on a LAN: what every Anyway program that answers
+HTTP needs before its own handler runs, and, as a feature, a client under
+the same bounds, written once. Part
 of [Anyway Audio](https://anyway.audio).
 
-It is not a web framework and not a client. It reads a request under
+It is not a web framework. It reads a request under
 fixed bounds, decides whether the request may be served at all, and
-writes an answer. HTTPS and access tokens are features, off
+writes an answer. HTTPS, access tokens and the client are features, off
 by default. There is no HTTP/2, no chunked bodies, and no WebSocket: an upgrade that passes the checks is
 handed to the program, which brings its own.
 
@@ -133,6 +134,43 @@ One departure from IS-10: a token whose `iat` or `nbf` is up to 5 s ahead
 of the device's clock is taken, since small devices' clocks differ.
 `Authorizer::leeway` of zero is IS-10's letter.
 
+## The client (feature `client`)
+
+The module `client` sends a request and reads its answer, and opens a
+WebSocket; with `tls` on too, over HTTPS. The other side is treated as a
+listener's peer is: every read has a bound in bytes, every call one
+deadline for all of it, and an answer that can be read two ways is
+refused.
+
+- It connects only to addresses the program's filter admits
+  (`Client::new`), asked right before the connection and after any
+  look-up: a name is no way inside.
+- It never connects to this machine, whatever the filter says: a URL is
+  often somebody else's text (a registry's), and this program's own API
+  trusts a caller from here. `Client::with_loopback` and
+  `Client::with_own_addresses` open it, by name. The unspecified, group and
+  broadcast addresses stay closed.
+- An answer is read while the request is still being sent, so a refusal in
+  the middle of it (a 413) is heard.
+- **No redirect is followed**: the caller gets the 3xx.
+- Names are looked up only by who the program says (`Names`,
+  `SystemNames`). A `.local` name cannot be looked up yet and is refused
+  with that reason, unless the `Url` carries the address a browse found
+  (`Url::found_at`).
+- Under TLS only the authorities and the keys the operator named are
+  believed (`Trust`), never the system's list.
+- An access token goes over TLS only. The environment's proxies are not
+  read.
+- `Session` keeps one connection for a caller that asks one host many
+  times. It may send a `GET` once more, on a new connection, when the kept
+  one had been closed; a request that changes something always gets a new
+  connection and is never sent twice.
+
+How many calls run at once is the caller's, and so is JSON: weigh a text
+before it becomes a tree of values, which can take a hundred times its
+length. The design is in
+[`docs/design/http-client.md`](https://github.com/Anyway-Audio/anyway-base/blob/main/docs/design/http-client.md).
+
 ## The limits
 
 | What | Limit | Then |
@@ -162,6 +200,10 @@ of the device's clock is taken, since small devices' clocks differ.
 | An authorization server's keys | 16 used, 64 KiB, 5 s a fetch; 8 servers | the rest is not used |
 | Fetches a stranger's token can cause | one in 10 s for each issuer | 401 or 503 |
 | Hosts in a `HostList` | 64 | not added |
+| An answer read by the `client`: its head | 16,384 bytes, 64 fields; 4 interim (1xx) ones before it | `Error::Unreadable` |
+| Its body | 262,144 bytes, settable for each request | `Error::TooLarge`, with the head |
+| A whole call of the `client` | 5 s, settable; within it 3 s for each address connected to, 8 addresses of a name | `Error::Timeout` |
+| The end of its connection | 250 ms | closed |
 
 When all 16 page places are taken and a connection comes: a silent
 connection goes first (of the address with the most; of equals, the

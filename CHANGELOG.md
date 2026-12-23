@@ -135,6 +135,21 @@ repository and are in
   have the server keep 64 KiB of a first message that never ended, about
   4 MB in all at the usual limit on turns (estimated). Only a program that
   turned TLS on is affected. With no setting; for both listeners.
+- **Added** `anyway-http`: a client (feature `client`, off by default):
+  requests, a kept connection (`Session`) and the opening of a WebSocket,
+  each under a bound in bytes and one deadline; HTTPS with `tls` on too,
+  believing only the authorities and keys the operator names. No redirect
+  is followed, a request that changes something is never sent twice, and an
+  access token goes over TLS only. It never connects to this machine, by
+  loopback or by one of its own addresses, unless the program opens that by
+  name.
+- **Changed** `anyway-http` (`auth`): an authorization server's answers are
+  read by the client's reader. Refused now, and read before: an answer in a
+  content coding (nobody asked for one), one whose status line comes after
+  an empty line, a `Content-Length` with a sign (`+2`), and a chunked body
+  without the empty line at its end.
+- `anyway-http`: `head::without_token` also takes an `access_token` out that
+  follows a `;`, so that it does not reach a log.
 
 ## 0.1.0-beta.11
 

@@ -63,7 +63,7 @@ impl Ca {
     }
 
     /// The root, as PEM.
-    #[cfg(feature = "auth")]
+    #[cfg(any(feature = "auth", feature = "client"))]
     pub(crate) fn pem(&self) -> String {
         pem("CERTIFICATE", &self.root)
     }
@@ -100,6 +100,12 @@ fn pem(label: &str, der: &[u8]) -> String {
         .collect();
     let lines = lines.join("\n");
     format!("-----BEGIN {label}-----\n{lines}\n-----END {label}-----\n")
+}
+
+/// What accepts with the certificates of `tls`, for a test's own server.
+#[cfg(feature = "client")]
+pub(crate) fn acceptor(tls: &Tls) -> tokio_rustls::TlsAcceptor {
+    tokio_rustls::TlsAcceptor::from(Arc::clone(&tls.config.read().unwrap()))
 }
 
 pub(crate) async fn connect(

@@ -1,6 +1,6 @@
 [package]
 name = "anyway-http"
-description = "HTTP/1.1 for a device on a LAN, serving only: a request head read under bounds, the Host and Origin guard against cross-site writes and DNS rebinding, IP prefixes and per-peer limits, with no I/O and no_std by default; the tokio feature adds the readers with deadlines, a peer filter, and a page's files with ETags and the WebSocket upgrade."
+description = "HTTP/1.1 for a device on a LAN: a request head read under bounds, the Host and Origin guard against cross-site writes and DNS rebinding, IP prefixes and per-peer limits, with no I/O and no_std by default; the tokio feature adds the readers with deadlines, a peer filter, and a page's files with ETags and the WebSocket upgrade; the client feature adds a client under the same bounds."
 edition = "2024"
 license.workspace = true
 version.workspace = true
@@ -14,7 +14,7 @@ readme = "README.md"
 # How settled the API is (README.md, "Versions and stability").
 [package.metadata.anyway]
 stability = "settling"
-semver-features = ["tokio", "tls", "self-signed", "auth"]
+semver-features = ["tokio", "tls", "self-signed", "auth", "client"]
 
 [dependencies]
 # Reads the request head. MIT OR Apache-2.0. Builds with no standard
@@ -58,6 +58,11 @@ self-signed = ["tls", "dep:rcgen", "dep:ring", "dep:base64ct"]
 # the fetching of the authorization server's keys. Needs TLS: a token sent
 # in the clear is anybody's.
 auth = ["tls", "dep:ring", "dep:serde_json", "dep:base64ct"]
+
+# The client's side (module client): requests and the opening of a
+# WebSocket, under the same bounds; https and wss with `tls` on too. ring
+# for random bytes and the WebSocket handshake's hash.
+client = ["tokio", "dep:ring", "dep:base64ct"]
 
 [dev-dependencies]
 base64ct = { version = "1.8.0", default-features = false, features = ["alloc"] }
