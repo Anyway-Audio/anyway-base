@@ -138,6 +138,33 @@ async fn nobody_overtakes() {
     assert_eq!(*done.lock().unwrap(), [1000, 903, 901, 904, 902]);
 }
 
+/// One that holds a lot and wants more keeps nobody waiting who wants a
+/// little, though its turn is older: nothing was given to it since.
+#[tokio::test(start_paused = true)]
+async fn who_has_much_is_served_last() {
+    let queue = queue(1000);
+    let all: Vec<_> = (0..9).map(|_| queue.hold(ip(1))).collect();
+    for one in &all {
+        assert!(gets(one, CHANGE).await);
+    }
+    let little = async {
+        for _ in 0..20 {
+            let from = Instant::now();
+            let want = Want { bytes: 2, ..CHANGE };
+            assert!(gets(&queue.hold(ip(2)), want).await);
+            assert_eq!(from.elapsed(), Duration::ZERO);
+            pause(50).await;
+        }
+    };
+    // More than there is, whoever goes of the others.
+    let want = Want {
+        bytes: 250,
+        ..CHANGE
+    };
+    let (grown, ()) = tokio::join!(gets(&all[0], want), little);
+    assert!(!grown);
+}
+
 /// The review's: 257 KiB among many of 64 KiB that never stop.
 #[tokio::test(start_paused = true)]
 async fn a_large_one_gets_in_among_small_ones() {

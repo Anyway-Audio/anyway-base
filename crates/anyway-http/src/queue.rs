@@ -124,9 +124,20 @@ impl State {
     }
 
     /// Whose turn it is: the address that has had none for the longest, of
-    /// its requests the oldest.
+    /// its requests the oldest; those that have more than a quarter of all
+    /// after the others.
     fn in_order(&self) -> Vec<usize> {
-        let turn = |w: &Waiter| self.turns.get(&w.host).copied().unwrap_or(0);
+        let mut hosts: HashMap<IpAddr, usize> = HashMap::new();
+        for h in &self.holders {
+            *hosts.entry(h.host).or_default() += h.bytes;
+        }
+        let much = |w: &Waiter| {
+            hosts
+                .get(&w.host)
+                .is_some_and(|n| *n > self.rules.total / 4)
+        };
+        let last = |w: &Waiter| self.turns.get(&w.host).copied().unwrap_or(0);
+        let turn = |w: &Waiter| (much(w), last(w));
         let mut order: Vec<usize> = (0..self.waiting.len()).collect();
         order.sort_by_key(|&i| (turn(&self.waiting[i]), i));
         order

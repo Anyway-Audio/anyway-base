@@ -258,6 +258,44 @@ async fn who_waits_for_room_holds_nobody_up() {
     assert!(each < Duration::from_millis(250), "{each:?}");
 }
 
+/// The review's: one address with sixty uploads that come slowly takes all
+/// the memory for bodies, and others' small ones do not wait for it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn uploads_hold_no_small_body_up() {
+    let (at, _) = serve(Limits::default());
+    let mut hostile = JoinSet::new();
+    for _ in 0..60 {
+        hostile.spawn(async move {
+            loop {
+                let socket = TcpSocket::new_v4().unwrap();
+                socket.bind(SocketAddr::from(([127, 0, 0, 20], 0))).unwrap();
+                let mut c = socket.connect(at).await.unwrap();
+                let head = "PUT /5 HTTP/1.1\r\nHost: 127.0.0.1\r\n\
+                            Content-Type: application/json\r\nContent-Length: 262144\r\n\r\n";
+                let _ = c.write_all(head.as_bytes()).await;
+                // All but the end, and then slowly.
+                let _ = c.write_all(&[b'x'; 250_000]).await;
+                for _ in 0..40 {
+                    sleep(Duration::from_millis(100)).await;
+                    if c.write_all(&[b'x'; 200]).await.is_err() {
+                        break;
+                    }
+                }
+            }
+        });
+    }
+    sleep(Duration::from_secs(1)).await;
+    let mut took = Duration::ZERO;
+    for _ in 0..60 {
+        let from = Instant::now();
+        assert_eq!(once(HONEST, at, "POST", 300, 0).await, (200, true));
+        took += from.elapsed();
+        sleep(Duration::from_millis(50)).await;
+    }
+    // Each takes 20 ms in the service.
+    assert!(took / 60 < Duration::from_millis(120), "{:?}", took / 60);
+}
+
 /// Twelve addresses that take every seat, are told that their request is
 /// bad, and never close: they hold no seat for that.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

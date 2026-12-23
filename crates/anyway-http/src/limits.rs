@@ -53,7 +53,8 @@ pub(crate) fn refusals(seats: &SeatLimits) -> usize {
 /// There is one queue for the bodies and one for the calls, with one rule:
 ///
 /// - **addresses take turns** (an IPv6 /64 counts as 16), the oldest request
-///   of an address first, and nobody overtakes. Only a change does not wait
+///   of an address first, and nobody overtakes. An address that has more than
+///   a quarter of all comes after the others; and a change does not wait
 ///   behind a read that finds no room: reads get at most three quarters of
 ///   the room for answers;
 /// - **who is slow gives way** when another waits: a body that comes, or an
