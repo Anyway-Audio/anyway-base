@@ -3,7 +3,7 @@
 
 //! The spec grammar of design 1.1: parse, print, and refusals.
 
-use anyway_conformance::{Level, ParseErrorKind, Spec, Standard, id};
+use anyway_conformance::{Level, ParseErrorKind, Setting, Source, Spec, Standard, id};
 
 #[test]
 fn the_design_examples_parse() {
@@ -55,10 +55,10 @@ fn spaces_around_items_are_allowed() {
     assert_eq!(spec.to_string(), "strict,ptp.serve-hold=on");
 }
 
-/// An override may stand alone: it is over the built-in default, as if
-/// `anyway` came first, and is printed so.
+/// An override may stand alone. It has no global then: it is over what the
+/// lower sources give, the built-in default if none does.
 #[test]
-fn an_override_alone_is_over_the_default() {
+fn an_override_alone_has_no_global() {
     for alone in [
         "aes67=strict",
         "ptp=strict",
@@ -66,20 +66,36 @@ fn an_override_alone_is_over_the_default() {
         "ptp.serve-hold=off",
     ] {
         let short = Spec::parse(alone).unwrap();
-        let long = format!("anyway,{alone}");
-        assert_eq!(short, Spec::parse(&long).unwrap(), "{alone}");
-        assert_eq!(short.global(), Some(Level::Anyway), "{alone}");
+        assert_eq!(short, Spec::parse_overrides(alone).unwrap(), "{alone}");
+        assert_eq!(short.global(), None, "{alone}");
         assert_eq!(Spec::parse(&short.to_string()), Ok(short), "{alone}");
+        // Alone, it is over the default.
+        let merged = |text: &str| {
+            Setting::from_spec(Source::CommandLine, &Spec::parse(text).unwrap()).spec()
+        };
+        assert_eq!(merged(alone), merged(&format!("anyway,{alone}")), "{alone}");
     }
+    let spec = Spec::parse("aes67=strict").unwrap();
+    assert_eq!(spec.to_string(), "aes67=strict");
     assert_eq!(
-        Spec::parse("aes67=strict").unwrap().to_string(),
+        Setting::from_spec(Source::CommandLine, &spec)
+            .spec()
+            .to_string(),
         "anyway,aes67=strict"
     );
-    // An old flag's expansion still has no global.
-    assert_eq!(
-        Spec::parse_overrides("aes67=strict").unwrap().global(),
-        None
-    );
+}
+
+/// Review of fix/strict-alone, 1: over a file that says strict, one
+/// departure given alone is that departure and nothing more.
+#[test]
+fn an_override_alone_keeps_a_lower_sources_global() {
+    let one = Spec::parse("ptp.serve-hold=on").unwrap();
+    for higher in [Source::OldFlags, Source::CommandLine, Source::Runtime] {
+        let mut s = Setting::from_spec(Source::File, &Spec::parse("strict").unwrap());
+        s.apply(higher, &one).unwrap();
+        assert_eq!(s.global(), (Level::Strict, Source::File), "{higher}");
+        assert_eq!(s.spec().to_string(), "strict,ptp.serve-hold=on");
+    }
 }
 
 fn kind(text: &str) -> ParseErrorKind {

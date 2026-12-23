@@ -12,10 +12,12 @@ repository and are in
 
 ## Unreleased
 
-- `anyway-conformance`: overrides may stand alone, over the built-in
-  default: `aes67=strict` is `anyway,aes67=strict` (and is printed so).
-  It was refused, though the statements print it. A global after an
-  override has a reason of its own, `ParseErrorKind::GlobalNotFirst`.
+- `anyway-conformance`: overrides may stand alone (`aes67=strict`). They
+  have no global then, so they are over what the lower sources give, or
+  the built-in `anyway`: over a file that says `strict`,
+  `ptp.serve-hold=on` is strict with that one departure. They were
+  refused, though the statements print them. A global after an override
+  has a reason of its own, `ParseErrorKind::GlobalNotFirst`.
 - `anyway-conformance`, feature `statement`: the check fails when a
   statement or the page prints a setting that the parser or the resolver
   refuses, in the product's own notes too. `statement::printed_settings`
@@ -24,6 +26,11 @@ repository and are in
 - `anyway-conformance`: `ptp.foreign-window-floor` switches by itself; it
   no longer goes with `aes67.announce-interval` and
   `aes67.announce-timeout`, which go with `aes67.priority1`.
+- Releasing: `publish.yml` has a new input, `ref`, for a dry run before
+  the tag exists: the full id of a commit on main, checked in place of
+  the tag's code. A run that publishes refuses it.
+  `scripts/check-release-tag.sh` takes the commit as a second argument.
+
 - `anyway-conformance`, statements: a CI step in a job with one
   condition now counts as evidence, the one that keeps a job from running
   for a draft pull request or one of dependabot's:
@@ -50,6 +57,21 @@ repository and are in
   step without its workflow, so a namesake in a workflow that runs at
   other times, or never, could stand in for the one meant. The same
   name in two jobs of one workflow is as before.
+- `anyway-conformance`: 16 new rows in the departure registry, each for
+  something Anyway Stream or Anyway Route does today that no row said.
+  For PTP: `ptp.sync-required`, `ptp.records-kept`,
+  `ptp.stated-interval`, `ptp.listen-floor`, `ptp.first-delay-req`,
+  `ptp.follower-priority`, `ptp.management-read-only`, `ptp.leap-flags`
+  and `ptp.priority2-fixed`; for ST 2059-2, `st2059-2.fixed-values` and
+  `st2059-2.pdelay-interval`; for NMOS, `nmos.no-reapply`,
+  `nmos.sends-left-out`, `nmos.second-leg`, `nmos.source-port` and
+  `nmos.unicast-dns-sd`. None has a switch, so strict shows them as
+  residual and no product has to carry anything out. A statement for
+  AES67, IEEE 1588, ST 2059-2 or NMOS has to name those against its
+  standard before it can be made again. `nmos.second-leg` and
+  `nmos.no-reapply` describe faults that Anyway Route is fixing: they
+  stay, as Route's released versions have them, and Route retires them
+  when its fix is released.
 
 ## 0.1.0-beta.10
 

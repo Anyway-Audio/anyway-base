@@ -11,8 +11,10 @@
 //! level     = "anyway" | "strict"
 //! ```
 //!
-//! With no global, the overrides are over the built-in default:
-//! `aes67=strict` is `anyway,aes67=strict`, and is printed so.
+//! With no global, the overrides are over what the lower sources give
+//! ([`crate::Setting`]): over a file that says `strict`, `ptp.serve-hold=on`
+//! is strict with that one departure. Where no source gives a global it is
+//! the built-in `anyway`, so `aes67=strict` alone is `anyway,aes67=strict`.
 //!
 //! Lower case only. Spaces around an item are allowed and not printed.
 //! Within one text, a later item for the same key wins. Printing is
@@ -51,8 +53,8 @@ impl Spec {
     }
 
     /// Parses a whole spec: a global, overrides, or a global and then
-    /// overrides. Overrides alone are over `anyway`, the default, so the
-    /// spec always has a global.
+    /// overrides. Overrides alone leave the global unset, for the lower
+    /// sources to give.
     pub fn parse(text: &str) -> Result<Spec, ParseError<'_>> {
         parse(text, true)
     }
@@ -269,8 +271,8 @@ fn parse(text: &str, want_global: bool) -> Result<Spec, ParseError<'_>> {
                     global_first = true;
                     continue;
                 }
-                // Overrides alone: over the default.
-                None if item.contains('=') => spec.global = Some(Level::Anyway),
+                // Overrides alone: over what the lower sources give.
+                None if item.contains('=') => {}
                 None => {
                     return Err(ParseError {
                         kind: ParseErrorKind::NoGlobal,
