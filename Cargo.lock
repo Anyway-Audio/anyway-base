@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "anyway-analyzer"
-version = "0.1.0-beta.12"
+version = "0.1.0-beta.13"
 dependencies = [
  "anyway-stream-proto",
  "pcap-file",
@@ -14,7 +14,7 @@ dependencies = [
 
 [[package]]
 name = "anyway-clock-discipline"
-version = "0.1.0-beta.12"
+version = "0.1.0-beta.13"
 dependencies = [
  "anyway-ptp-servo",
  "libc",
@@ -22,14 +22,14 @@ dependencies = [
 
 [[package]]
 name = "anyway-conformance"
-version = "0.1.0-beta.12"
+version = "0.1.0-beta.13"
 dependencies = [
  "toml",
 ]
 
 [[package]]
 name = "anyway-dns"
-version = "0.1.0-beta.12"
+version = "0.1.0-beta.13"
 dependencies = [
  "if-addrs",
  "libc",
@@ -39,7 +39,7 @@ dependencies = [
 
 [[package]]
 name = "anyway-http"
-version = "0.1.0-beta.12"
+version = "0.1.0-beta.13"
 dependencies = [
  "base64ct",
  "futures-util",
@@ -57,22 +57,22 @@ dependencies = [
 
 [[package]]
 name = "anyway-link-core"
-version = "0.1.0-beta.12"
+version = "0.1.0-beta.13"
 
 [[package]]
 name = "anyway-ptp-servo"
-version = "0.1.0-beta.12"
+version = "0.1.0-beta.13"
 
 [[package]]
 name = "anyway-stream-proto"
-version = "0.1.0-beta.12"
+version = "0.1.0-beta.13"
 dependencies = [
  "anyway-dns",
 ]
 
 [[package]]
 name = "anyway-trust"
-version = "0.1.0-beta.12"
+version = "0.1.0-beta.13"
 dependencies = [
  "base64ct",
  "hmac",

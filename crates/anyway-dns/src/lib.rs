@@ -14,6 +14,7 @@
 //! * [`browser`] and [`responder`]: DNS-SD browsing and multicast DNS
 //!   responding, as state machines with no I/O; [`sd`], what they share.
 //! * [`lookup`]: the addresses of one host name, likewise.
+//! * [`unicast`]: DNS-SD browsing through DNS servers, likewise.
 //! * `driver` (feature `std`): all on real IPv4 UDP sockets, run by
 //!   one thread.
 //! * [`wire`], legacy: questions and the pointer, service, text and
@@ -45,6 +46,7 @@ mod name;
 pub mod responder;
 pub mod sd;
 pub mod text;
+pub mod unicast;
 pub mod wire;
 
 pub use message::{
