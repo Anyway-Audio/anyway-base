@@ -264,24 +264,22 @@ mod tests {
     }
 
     /// A link-local address of this machine, and its interface's number.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     fn own_link_local() -> Option<(NonZeroU32, std::net::Ipv6Addr)> {
-        let all = std::fs::read_to_string("/proc/net/if_inet6").unwrap_or_default();
-        all.lines().find_map(|line| {
-            let mut words = line.split_whitespace();
-            let ip = u128::from_str_radix(words.next()?, 16).ok()?;
-            let index = u32::from_str_radix(words.next()?, 16).ok()?;
-            // (Neither tentative nor a duplicate: such a one is not bound.)
-            let flags = u32::from_str_radix(words.nth(2)?, 16).ok()?;
-            let ip = std::net::Ipv6Addr::from(ip);
-            let good = ip.is_unicast_link_local() && flags & 0x48 == 0;
-            good.then_some((NonZeroU32::new(index)?, ip))
+        let all = if_addrs::get_if_addrs().unwrap();
+        all.iter().filter(|i| i.is_oper_up()).find_map(|i| {
+            let IpAddr::V6(ip) = i.ip() else { return None };
+            let index = i.index.and_then(NonZeroU32::new)?;
+            // (Not a loopback interface's, nor one that is not ready.)
+            let at = SocketAddrV6::new(ip, 0, 0, index.get());
+            let good = is_fe80(ip.into()) && index.get() != 1;
+            (good && std::net::UdpSocket::bind(at).is_ok()).then_some((index, ip))
         })
     }
 
     /// A URL that names this machine by a link-local address does not reach
     /// it, by whatever interface and from whatever address of its own.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     #[tokio::test]
     async fn this_machine_is_not_reached_by_a_link_local_address() {
         let Some((index, ip)) = own_link_local() else {
@@ -314,7 +312,7 @@ mod tests {
 
     /// A link-local address is bound with its interface's number, and only
     /// where that interface has it.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     #[tokio::test]
     async fn a_link_local_address_is_one_of_its_interface() {
         let Some((index, ip)) = own_link_local() else {
