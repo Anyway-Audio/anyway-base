@@ -64,6 +64,7 @@ static ALLOCATOR: Counting = Counting;
 /// it may end.
 struct Longest {
     bytes: usize,
+    changed: usize,
     making: AtomicUsize,
     end: AtomicBool,
 }
@@ -73,7 +74,10 @@ impl Service for Longest {
         let mut r = Response::new(200);
         // Its head is some 100 bytes.
         r.body = vec![b'x'; self.bytes - 200];
-        if request.target() == "/make" {
+        if request.method() == "POST" {
+            r.body = vec![b'x'; self.changed - 200];
+        }
+        if request.target().starts_with("/make") {
             self.making.fetch_add(1, Ordering::SeqCst);
             // Not for ever, or a test that fails would not end.
             let from = std::time::Instant::now();
@@ -136,6 +140,7 @@ fn fill(limits: Limits) -> Measured {
     let (identity, client) = identity();
     let service = Arc::new(Longest {
         bytes: limits.answer,
+        changed: limits.answer_to_change,
         making: AtomicUsize::new(0),
         end: AtomicBool::new(false),
     });
@@ -146,7 +151,7 @@ fn fill(limits: Limits) -> Measured {
         .build()
         .unwrap();
     let asked = service.clone();
-    let (tell, told) = std::sync::mpsc::channel::<(SocketAddr, Counters)>();
+    let (tell, told) = std::sync::mpsc::channel::<(SocketAddr, Counters, usize)>();
     server.spawn(async move {
         // Small buffers, so that the system does not take whole answers.
         let socket = TcpSocket::new_v4().unwrap();
@@ -158,17 +163,22 @@ fn fill(limits: Limits) -> Measured {
             .limits(limits)
             .tls(tls);
         let at = listener.local_addr().unwrap();
-        tell.send((at, server.counters())).unwrap();
+        tell.send((at, server.counters(), server.memory())).unwrap();
         server.serve(listener).await;
     });
-    let (at, counters) = told.recv().unwrap();
+    let (at, counters, limit) = told.recv().unwrap();
     // The seats, without those that only loopback gets.
     let seats = limits.seats.unwrap().total;
-    // The first 16 KiB of one are there twice.
-    let sending = limits.answers / (limits.answer + 16 * 1024);
+    // Of all answers a quarter is for changes, or one for each handler, or
+    // one of the longest.
+    let changes = limits.handlers * limits.answer_to_change;
+    let changes = changes.max(limits.answers / 4).max(limits.answer);
+    let sending = (limits.answers - changes) / limits.answer;
+    // Of these the longest that a change may have.
+    let changed = changes / limits.answer_to_change;
     let making = limits.handlers;
     let bodies = limits.bodies / limits.body;
-    assert!(sending + making + bodies < seats);
+    assert!(sending + changed + making + bodies < seats);
 
     let clients = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
@@ -222,6 +232,15 @@ fn fill(limits: Limits) -> Measured {
         tokio::time::sleep(Duration::from_millis(300)).await;
         assert!(step("an answer being sent", sending) > limits.answer);
         let rest = &mut all[sending..];
+        let post = "POST /send HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\n\
+                    Content-Length: 2\r\n\r\n{}";
+        // As many at once as there are calls.
+        for some in rest[..changed].chunks_mut(making) {
+            say(some, post.as_bytes()).await;
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert!(step("an answer to a change", changed) > limits.answer_to_change);
+        let rest = &mut rest[changed..];
         say(&mut rest[..making], &get("/make")).await;
         tokio::time::sleep(Duration::from_millis(200)).await;
         assert!(step("an answer being made", making) > limits.answer);
@@ -235,10 +254,28 @@ fn fill(limits: Limits) -> Measured {
         say(&mut rest[..bodies], body.as_bytes()).await;
         tokio::time::sleep(Duration::from_millis(200)).await;
         assert!(step("a body", bodies) > limits.body);
-        let head = format!("GET /{}", "x".repeat(8000));
-        say(&mut rest[bodies..], head.as_bytes()).await;
-        tokio::time::sleep(Duration::from_millis(200)).await;
-        step("a head", rest.len() - bodies);
+        // The most a seat can take: a request that waits for its turn, with
+        // as much behind it as fills its TLS record, and a next record of
+        // which the last byte is missing.
+        let head = format!(
+            "GET /make?{} HTTP/1.1\r\nHost: localhost\r\n\r\n",
+            "x".repeat(8100)
+        );
+        let mut first = head.into_bytes();
+        first.resize(16_384, b'x');
+        for c in &mut rest[bodies..] {
+            let (tcp, tls) = c.get_mut();
+            for record in [&first[..], &[b'x'; 16_384]] {
+                std::io::Write::write_all(&mut tls.writer(), record).unwrap();
+            }
+            let mut sealed = Vec::new();
+            while tls.wants_write() {
+                tls.write_tls(&mut sealed).unwrap();
+            }
+            tcp.write_all(&sealed[..sealed.len() - 1]).await.unwrap();
+        }
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        step("a request that waits", rest.len() - bodies);
         // Those that wait for their handshake to end.
         let mut waiting = Vec::new();
         for n in 0..limits.waiting_loopback {
@@ -259,10 +296,7 @@ fn fill(limits: Limits) -> Measured {
     server.shutdown_timeout(Duration::from_secs(5));
     LIVE.store(0, Ordering::SeqCst);
     MOST.store(0, Ordering::SeqCst);
-    Measured {
-        most,
-        limit: limits.memory(),
-    }
+    Measured { most, limit }
 }
 
 #[cfg(target_os = "linux")]
@@ -292,7 +326,11 @@ fn all_that_is_full_at_once_is_within_the_limits() {
         ..SeatLimits::default()
     });
     small.handlers = 4;
-    (small.body, small.bodies) = (65_536, 7 * 65_536);
+    // As much as a registry answers: shorter ones the system takes whole, and
+    // they are held no more. The sum is the same.
+    ordinary.answer_to_change = 256 * 1024 + 1024;
+    small.answer_to_change = 200_000;
+    (small.body, small.bodies) = (65_536, 5 * 65_536);
     (small.answer, small.answers) = (256_000, 1_100_000);
     (small.waiting, small.waiting_loopback) = (16, 4);
     for (name, mut limits) in [("ordinary", ordinary), ("small", small)] {
@@ -302,7 +340,8 @@ fn all_that_is_full_at_once_is_within_the_limits() {
         let Measured { most, limit } = fill(limits);
         println!("{name}: {most} of {limit} bytes");
         assert!(most <= limit, "{name}: {most} of {limit}");
-        // It was filled.
+        // It was filled. (Of the few seats of the small one most have a body
+        // or an answer, and are not at their worst besides.)
         assert!(most > limit / 10 * 7, "{name}: {most} of {limit}");
     }
 }

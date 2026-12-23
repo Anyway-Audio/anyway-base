@@ -14,6 +14,10 @@ use std::task::{Context, Poll};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::TcpStream;
 
+/// The system's send buffer for a long answer ([`Conn::sends_long`]). Linux
+/// takes twice as much.
+const LONG_SEND_BUFFER: usize = 64 * 1024;
+
 /// An accepted connection. Reads and writes are the request's and the
 /// answer's own bytes, whatever is below.
 #[derive(Debug)]
@@ -77,6 +81,16 @@ impl Conn {
     /// The client's address.
     pub fn peer_addr(&self) -> io::Result<SocketAddr> {
         self.tcp().peer_addr()
+    }
+
+    /// For an answer in many pieces: each goes at once, and the system keeps
+    /// no more of it than a slow client takes in a few seconds, so that it
+    /// is seen here whether the client takes any.
+    pub(crate) fn sends_long(&self) {
+        let tcp = self.tcp();
+        // Where the system does not do it, the answer goes all the same.
+        let _ = tcp.set_nodelay(true);
+        let _ = socket2::SockRef::from(tcp).set_send_buffer_size(LONG_SEND_BUFFER);
     }
 
     /// See [`TcpStream::set_nodelay`].

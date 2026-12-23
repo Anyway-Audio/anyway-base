@@ -15,18 +15,32 @@ repository and are in
 - `anyway-http`: `api::Limits`, set by `Server::limits`, says what an API's
   server may hold at once: seats, handlers, connections that wait for
   their TLS handshake, the longest body and all bodies, the longest answer
-  and all answers being sent. `Limits::memory` adds them up: 57.9 MB as
-  they are, 3.8 MB for a small device; measured with all of it full.
+  and all answers being sent. `Server::memory` adds them up: 79.1 MB as
+  they are, 4.6 MB for a small device; with all of it full 72.0 and 3.5 MB
+  were measured. `Server::handlers` goes before `Limits::handlers`,
+  whichever is given first.
 - `anyway-http`, limits a program may now meet, each with a setting: an
   answer of an API's service over 1,000,000 bytes is not sent, its client
-  is told 500 (`Limits::answer`, `Server::long_answers`); all bodies being
-  received or worked on may take 8 MB and all answers being sent 6 MB, a
-  quarter of either for one address, and past that a request is told 503
-  (`Limits::bodies`, `Limits::answers`). For anything but a `GET`, `HEAD`
-  or `OPTIONS` that is said before the service is asked, so nothing was
-  done; the answer to one may be 64 KiB long, and a longer one is told
-  500 though the change was made (`Limits::answer_to_change`). The page listener has no limit on
-  an answer, as before.
+  is told 500 (`Limits::answer`); all bodies being received or worked on
+  may take 8 MB and all answers being sent 6 MB (`Limits::bodies`,
+  `Limits::answers`), and who finds no room for a second is told 503. For
+  anything but a `GET`, `HEAD` or `OPTIONS` that is said before the service
+  is asked, so nothing was done. The answer to one of these may be 64 KiB
+  long (`Limits::answer_to_change`), or as long as the service says
+  (`Service::longest_answer`); of a longer one the client gets the status
+  and no body. The page listener has no limit on an answer, as before.
+- `anyway-http`: **a slow body or answer can be cut** when the memory for
+  them is used up: one that moves at less than 16 KiB a second and is two
+  seconds behind that, or, after half a second, one of an address that has
+  more than a quarter of it. Else an answer is given up when its client is
+  five seconds behind that rate; until now each had five seconds in all, so
+  a slow client now gets a long one whole. What is cut is counted
+  (`Counts::cut`) and told (`Server::lost_answers`).
+- `anyway-http`: an API's server answers a WebSocket upgrade that has a body
+  with 400. The body was the program's to hold, counted by nobody.
+- `anyway-http`: after the last answer of a connection an API's server reads
+  on for up to a second until its client closes, so that the answer is not
+  lost when the client was still sending.
 - **Security** `anyway-http`: a client may send 8 KiB before its TLS
   handshake is done, and is closed after that. In 0.1.0-beta.11 it could
   have the server keep 64 KiB of a first message that never ended, about

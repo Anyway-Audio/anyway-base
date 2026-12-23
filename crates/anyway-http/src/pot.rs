@@ -16,108 +16,150 @@ use tokio::time::{Instant, timeout_at};
 
 use crate::prefix::one_host;
 
-/// How long nothing may move before a holder gives way to another.
+/// The least rate at which a body must come, or an answer be taken, in bytes
+/// a second: the page listener's.
+const LEAST_RATE: u64 = 16 * 1024;
+/// How far behind that rate one may be before it gives way to another.
+const BEHIND: Duration = Duration::from_secs(2);
+/// How long the client of a change may take nothing of its answer, once the
+/// beginning is sent, before that gives way.
 const STOPPED: Duration = Duration::from_secs(1);
-/// How long it may take in all before it does, after those that stopped.
-const SLOW: Duration = Duration::from_secs(2);
-/// How long to wait for one that gives way to be gone.
-const GONE_WITHIN: Duration = Duration::from_secs(1);
+/// How long who has no more than a share waits for others to end, before
+/// those give way that have more than theirs.
+const PATIENCE: Duration = Duration::from_millis(500);
+/// How often who waits looks again: what was quick may be slow by now.
+const LOOK: Duration = Duration::from_millis(50);
+
+/// When a holder gives way.
+#[derive(Clone, Copy, Debug)]
+enum Way {
+    /// Not at all: nothing moves, it is being worked on.
+    Never,
+    /// When it is behind the least rate: `paid` is until when it is not.
+    Paced { paid: Instant },
+    /// As that, and when nothing has moved for [`STOPPED`].
+    Told { paid: Instant, last: Instant },
+}
 
 struct Holder {
     id: u64,
     host: IpAddr,
     bytes: usize,
-    /// Since when it moves, and when it last did; `None` when it is done
-    /// with that, and gives way to nobody.
-    moves: Option<(Instant, Instant)>,
+    way: Way,
+    /// When it began: of those that have more than their share the latest
+    /// goes first.
+    begun: Instant,
     /// It was told to go: its bytes count until it has.
     leaving: bool,
     leave: Arc<Notify>,
 }
 
+impl Holder {
+    /// How far behind it is, if that is far enough to give way.
+    fn slow(&self, now: Instant) -> Option<Duration> {
+        let since = |at: Instant| now.saturating_duration_since(at);
+        match self.way {
+            Way::Never => None,
+            Way::Paced { paid } => Some(since(paid)).filter(|b| *b >= BEHIND),
+            Way::Told { paid, last } => {
+                let long = since(last) >= STOPPED || since(paid) >= BEHIND;
+                long.then(|| since(last).max(since(paid)))
+            }
+        }
+    }
+}
+
+/// One that waits for room.
+struct Waiter {
+    id: u64,
+    host: IpAddr,
+    more: usize,
+}
+
 struct State {
     total: usize,
-    /// What one host may have of it.
+    /// What one host may have of it when others want some.
     share: usize,
+    /// How long what came at once may pay for.
+    credit: Duration,
     holders: Vec<Holder>,
+    waiting: Vec<Waiter>,
     next: u64,
 }
 
-/// What became of a wish for more.
-#[derive(Debug, PartialEq, Eq)]
-enum Grown {
-    Yes,
-    /// Others have been told to go: ask again when one has.
-    Wait,
-    No,
-}
-
 impl State {
-    fn grow(&mut self, id: u64, to: usize, now: Instant) -> Grown {
-        let Some(me) = self.holders.iter_mut().find(|h| h.id == id) else {
-            return Grown::No;
-        };
-        if me.bytes == 0 && me.moves.is_some() {
-            // It begins now: before, there was nothing to be slow with.
-            me.moves = Some((now, now));
-        }
-        let (host, more) = (me.host, to.saturating_sub(me.bytes));
-        let mut wait = false;
-        // First its host's share, then what all have.
-        for (limit, only) in [(self.share, true), (self.total, false)] {
-            let of = |h: &&Holder| !only || h.host == host;
-            let held: usize = self.holders.iter().filter(of).map(|h| h.bytes).sum();
-            let going = self.holders.iter().filter(of).filter(|h| h.leaving);
-            let going: usize = going.map(|h| h.bytes).sum();
-            if held + more <= limit {
-                continue;
-            }
-            wait = true;
-            if held - going + more > limit && !self.one_gives_way(id, only.then_some(host), now) {
-                return Grown::No;
-            }
-        }
-        if wait {
-            return Grown::Wait;
-        }
-        if let Some(me) = self.holders.iter_mut().find(|h| h.id == id) {
-            me.bytes += more;
-        }
-        Grown::Yes
+    fn of(&self, host: IpAddr) -> usize {
+        let of = self.holders.iter().filter(|h| h.host == host);
+        of.map(|h| h.bytes).sum()
     }
 
-    /// Tells the slowest to go, of `host` only if there is one: one that
-    /// has stopped before one that is slow, of the host that has the most.
-    /// A slow one only of a host that has no less than who asks.
-    fn one_gives_way(&mut self, not: u64, host: Option<IpAddr>, now: Instant) -> bool {
-        let mut hosts: HashMap<IpAddr, usize> = HashMap::new();
-        for h in &self.holders {
-            *hosts.entry(h.host).or_default() += h.bytes;
-        }
-        let asks = self.holders.iter().find(|h| h.id == not);
-        let mine = asks.map_or(0, |h| hosts.get(&h.host).copied().unwrap_or(0));
-        let long = |since: Instant, time| now.saturating_duration_since(since) >= time;
-        let slowest = self
-            .holders
-            .iter_mut()
-            .filter(|h| h.id != not && !h.leaving && h.bytes > 0)
-            .filter(|h| host.is_none_or(|host| h.host == host))
-            .filter_map(|h| {
-                let (begun, last) = h.moves?;
-                let stopped = long(last, STOPPED);
-                let from = if stopped { last } else { begun };
-                let all = hosts.get(&h.host).copied().unwrap_or(0);
-                let order = (stopped, all, std::cmp::Reverse((from, h.id)));
-                (stopped || long(begun, SLOW) && all >= mine).then_some((order, h))
-            })
-            .max_by_key(|(order, _)| *order);
-        let Some((_, slowest)) = slowest else {
+    fn holder(&mut self, id: u64) -> Option<&mut Holder> {
+        self.holders.iter_mut().find(|h| h.id == id)
+    }
+
+    /// Whether `id` has `to` bytes now. If not, one that has to may have
+    /// been told to go: to be asked again.
+    fn grow(&mut self, id: u64, to: usize, since: Instant, now: Instant) -> bool {
+        let Some(me) = self.holder(id) else {
             return false;
         };
-        slowest.leaving = true;
-        // Kept if it is not listening for it just now.
-        slowest.leave.notify_one();
-        true
+        let (host, more) = (me.host, to.saturating_sub(me.bytes));
+        let over = self.of(host) + more > self.share;
+        // Who has more than a share leaves what there is to who has not.
+        let others = |w: &Waiter| w.host != host && self.of(w.host) + w.more <= self.share;
+        if over && self.waiting.iter().any(others) {
+            return false;
+        }
+        let held: usize = self.holders.iter().map(|h| h.bytes).sum();
+        if held + more <= self.total {
+            let Some(me) = self.holder(id) else {
+                return false;
+            };
+            if me.bytes == 0 {
+                me.begun = now;
+            }
+            me.bytes += more;
+            if let Way::Paced { paid } = &mut me.way {
+                // Until now it had nothing to be slow with, or no room.
+                *paid = now.max(*paid);
+            }
+            return true;
+        }
+        let going = self.holders.iter().filter(|h| h.leaving);
+        let going: usize = going.map(|h| h.bytes).sum();
+        if held - going + more > self.total {
+            let patient = !over && now.saturating_duration_since(since) >= PATIENCE;
+            self.one_gives_way(id, patient, now);
+        }
+        false
+    }
+
+    /// Tells one to go: one that is slow, of the host that has the most; if
+    /// there is none and `also_quick`, the latest of the host that has the
+    /// most, where that is more than its share.
+    fn one_gives_way(&mut self, not: u64, also_quick: bool, now: Instant) {
+        let mut hosts: HashMap<IpAddr, usize> = HashMap::new();
+        for h in self.holders.iter().filter(|h| !h.leaving) {
+            *hosts.entry(h.host).or_default() += h.bytes;
+        }
+        let of = |h: &Holder| hosts.get(&h.host).copied().unwrap_or(0);
+        let share = self.share;
+        let may = |h: &&mut Holder| h.id != not && !h.leaving && h.bytes > 0;
+        let goes = self
+            .holders
+            .iter_mut()
+            .filter(may)
+            .filter_map(|h| {
+                let slow = h.slow(now);
+                let quick = also_quick && of(h) > share && !matches!(h.way, Way::Never);
+                (slow.is_some() || quick).then(|| ((slow.is_some(), of(h), slow, h.begun, h.id), h))
+            })
+            .max_by_key(|(order, _)| *order);
+        if let Some((_, goes)) = goes {
+            goes.leaving = true;
+            // Kept if it is not listening for it just now.
+            goes.leave.notify_one();
+        }
     }
 }
 
@@ -125,20 +167,21 @@ impl State {
 #[derive(Clone)]
 pub(crate) struct Pot {
     state: Arc<Mutex<State>>,
-    /// Told when a holder has gone.
+    /// Told when there may be room.
     freed: Arc<Notify>,
 }
 
 impl Pot {
-    /// `total` bytes, of which one may take `one`: both at least that much.
-    /// A host may have a quarter, and what one may take at least.
-    pub(crate) fn new(total: usize, one: usize) -> Pot {
-        let total = total.max(one);
+    /// `total` bytes, of which a host may have `share` when others want
+    /// some. What is moved at once pays for at most `credit` of not moving.
+    pub(crate) fn new(total: usize, share: usize, credit: Duration) -> Pot {
         Pot {
             state: Arc::new(Mutex::new(State {
                 total,
-                share: (total / 4).max(one),
+                share,
+                credit,
                 holders: Vec::new(),
+                waiting: Vec::new(),
                 next: 0,
             })),
             freed: Arc::new(Notify::new()),
@@ -159,7 +202,8 @@ impl Pot {
             id,
             host: one_host(ip),
             bytes: 0,
-            moves: Some((now, now)),
+            way: Way::Paced { paid: now },
+            begun: now,
             leaving: false,
             leave: leave.clone(),
         });
@@ -185,64 +229,117 @@ pub(crate) struct Hold {
     leave: Arc<Notify>,
 }
 
+/// One that waits, until it does no longer.
+struct Waits<'a>(&'a Hold);
+
+impl Drop for Waits<'_> {
+    fn drop(&mut self) {
+        self.0.pot.state().waiting.retain(|w| w.id != self.0.id);
+        // Who left the room to it need not any more.
+        self.0.pot.freed.notify_waiters();
+    }
+}
+
 impl Hold {
-    /// Holds `to` bytes from now, if there are as many: waits, for a moment
-    /// only, for one that gives way. False: there are not.
-    pub(crate) async fn grow(&self, to: usize) -> bool {
-        let until = Instant::now() + GONE_WITHIN;
+    /// Holds `to` bytes from now, waiting for them for as long as `within`.
+    /// False: there were not so many.
+    pub(crate) async fn grow(&self, to: usize, within: Duration) -> bool {
+        let since = Instant::now();
+        let mut waits = None;
         loop {
             let mut freed = std::pin::pin!(self.pot.freed.notified());
             // From now, so that none is missed between the look and the
             // wait.
             freed.as_mut().enable();
-            let grown = self.pot.state().grow(self.id, to, Instant::now());
-            match grown {
-                Grown::Yes => return true,
-                Grown::No => return false,
-                Grown::Wait => {}
+            let now = Instant::now();
+            {
+                let mut state = self.pot.state();
+                if state.grow(self.id, to, since, now) {
+                    break;
+                }
+                if to > state.total || now >= since + within {
+                    return false;
+                }
+                if waits.is_none()
+                    && let Some(me) = state.holder(self.id)
+                {
+                    let (id, host) = (me.id, me.host);
+                    let more = to.saturating_sub(me.bytes);
+                    state.waiting.push(Waiter { id, host, more });
+                    waits = Some(Waits(self));
+                }
             }
-            if timeout_at(until, freed).await.is_err() {
-                return false;
+            let _ = timeout_at((now + LOOK).min(since + within), freed).await;
+        }
+        true
+    }
+
+    /// So many bytes moved.
+    pub(crate) fn moved(&self, bytes: usize) {
+        let now = Instant::now();
+        let mut state = self.pot.state();
+        let most = now + state.credit;
+        let pays = Duration::from_micros(bytes as u64 * 1_000_000 / LEAST_RATE);
+        let Some(h) = state.holder(self.id) else {
+            return;
+        };
+        match &mut h.way {
+            Way::Never => {}
+            Way::Paced { paid } => *paid = (*paid + pays).min(most),
+            Way::Told { paid, last } => {
+                *paid = (*paid + pays).min(most);
+                *last = now;
             }
         }
     }
 
-    /// Something moved.
-    pub(crate) fn moved(&self) {
+    /// Until when what has moved pays for: from then on it is behind.
+    pub(crate) fn paid(&self) -> Instant {
         let now = Instant::now();
-        let mut state = self.pot.state();
-        if let Some(h) = state.holders.iter_mut().find(|h| h.id == self.id)
-            && let Some((_, last)) = &mut h.moves
-        {
-            *last = now;
+        match self.pot.state().holder(self.id).map(|h| h.way) {
+            Some(Way::Paced { paid } | Way::Told { paid, .. }) => paid,
+            _ => now,
         }
     }
 
     /// Holds only `to` bytes from now, and gives the rest back.
     pub(crate) fn shrink(&self, to: usize) {
         let mut state = self.pot.state();
-        if let Some(me) = state.holders.iter_mut().find(|h| h.id == self.id) {
+        if let Some(me) = state.holder(self.id) {
             me.bytes = me.bytes.min(to);
         }
         drop(state);
         self.pot.freed.notify_waiters();
     }
 
-    /// Nothing moves any more: it gives way to nobody until it is dropped.
-    /// False: it was told to go before; who waits for that looks for
-    /// another.
-    pub(crate) fn settle(&self) -> bool {
+    fn set(&self, way: Way) {
         let mut state = self.pot.state();
-        let me = state.holders.iter_mut().find(|h| h.id == self.id);
-        let told = me.is_some_and(|h| {
-            h.moves = None;
-            std::mem::take(&mut h.leaving)
-        });
+        let Some(me) = state.holder(self.id) else {
+            return;
+        };
+        me.way = way;
+        let told = matches!(way, Way::Never) && std::mem::take(&mut me.leaving);
         drop(state);
         if told {
+            // Who waits for that looks for another.
             self.pot.freed.notify_waiters();
         }
-        !told
+    }
+
+    /// Nothing moves any more: it gives way to nobody until it is dropped,
+    /// also when it was told to go before.
+    pub(crate) fn settle(&self) {
+        self.set(Way::Never);
+    }
+
+    /// The beginning of the answer to a change is sent: from now it gives
+    /// way when its client takes nothing more.
+    pub(crate) fn told(&self) {
+        let now = Instant::now();
+        self.set(Way::Told {
+            paid: now,
+            last: now,
+        });
     }
 
     /// Resolves when it has to go.
@@ -261,6 +358,10 @@ impl Drop for Hold {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::limits::Limits;
+
+    const SECOND: Duration = Duration::from_secs(1);
+    const CREDIT: Duration = Duration::from_secs(4);
 
     fn ip(n: u8) -> IpAddr {
         IpAddr::from([192, 0, 2, n])
@@ -270,161 +371,205 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(ms)).await;
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn a_host_has_a_quarter_and_all_together_the_whole() {
-        let pot = Pot::new(800, 100);
-        let one = pot.hold(ip(1));
-        assert!(one.grow(100).await && one.grow(100).await);
-        assert_eq!(pot.held(), 100);
-        let two = pot.hold(ip(1));
-        assert!(two.grow(100).await);
-        // Its quarter, to the byte.
-        let more = pot.hold(ip(1));
-        assert!(!more.grow(1).await);
-        drop(two);
-        assert!(more.grow(100).await && !more.grow(101).await);
-        // Four hosts have it all.
-        let others: Vec<_> = (2..=4)
-            .flat_map(|n| [pot.hold(ip(n)), pot.hold(ip(n))])
-            .collect();
-        for other in &others {
-            assert!(other.grow(100).await);
-        }
-        let last = pot.hold(ip(5));
-        assert_eq!(pot.held(), 800);
-        assert!(!last.grow(1).await);
-        drop((one, more, others, last));
-        assert_eq!(pot.held(), 0);
-        assert!(pot.state().holders.is_empty());
-        // One may always have what one may take.
-        let small = Pot::new(10, 100);
-        assert!(small.hold(ip(1)).grow(100).await);
+    fn pot(total: usize) -> Pot {
+        Pot::new(total, total / 4, CREDIT)
     }
 
-    /// A holder in a task, which goes when it is told to: whether it was.
-    fn held(
-        pot: &Pot,
-        ip: IpAddr,
-        bytes: usize,
-        every: Option<u64>,
-    ) -> tokio::task::JoinHandle<()> {
+    /// A holder in a task, which goes when it is told to. Every 100 ms so
+    /// many bytes of its move.
+    fn held(pot: &Pot, ip: IpAddr, bytes: usize, moves: usize) -> tokio::task::JoinHandle<()> {
         let hold = pot.hold(ip);
         tokio::spawn(async move {
-            assert!(hold.grow(bytes).await);
+            assert!(hold.grow(bytes, Duration::ZERO).await);
             let mut wanted = std::pin::pin!(hold.wanted());
             loop {
-                let next = Instant::now() + Duration::from_millis(every.unwrap_or(1 << 40));
+                let next = Instant::now() + Duration::from_millis(100);
                 if timeout_at(next, wanted.as_mut()).await.is_ok() {
                     return;
                 }
-                hold.moved();
+                if moves > 0 {
+                    hold.moved(moves);
+                }
             }
         })
     }
 
+    /// Bytes in 100 ms, a little over and a little under the least rate.
+    const ENOUGH: usize = 1_700;
+    const TOO_FEW: usize = 1_200;
+
+    /// Alone, a host may have all of it.
     #[tokio::test(start_paused = true)]
-    async fn the_slowest_gives_way() {
-        let pot = Pot::new(400, 100);
-        // One that moves, though slowly, and three that have stopped.
-        let slow = held(&pot, ip(1), 100, Some(300));
-        pause(1).await;
-        let stopped: Vec<_> = (2..=4).map(|n| held(&pot, ip(n), 100, None)).collect();
-        pause(900).await;
-        // Nobody has been slow for long enough.
-        let hold = |n| pot.hold(ip(n));
-        assert!(!hold(9).grow(100).await);
-        pause(200).await;
-        let (a, b, c, d) = (hold(5), hold(6), hold(7), hold(8));
-        for one in [&a, &b, &c] {
-            assert!(one.grow(100).await);
+    async fn a_share_counts_only_when_others_want_some() {
+        let pot = pot(800);
+        let all: Vec<_> = (0..8).map(|_| pot.hold(ip(1))).collect();
+        for one in &all {
+            assert!(one.grow(100, SECOND).await);
         }
-        // Never more than there is, while they went.
-        assert_eq!(pot.held(), 400);
-        assert!(stopped.iter().all(|s| s.is_finished()) && !slow.is_finished());
-        // Those that go on do last, after two seconds.
-        assert!(!d.grow(100).await);
-        pause(1000).await;
-        for one in [&a, &b, &c] {
-            one.moved();
-        }
-        assert!(d.grow(100).await && slow.is_finished());
-        // One that is done gives way to nobody.
-        assert!([&a, &b, &c, &d].iter().all(|h| h.settle()));
-        pause(60_000).await;
-        assert!(!hold(9).grow(1).await);
+        assert_eq!(pot.held(), 800);
+        // Its own next one waits its time.
+        let from = Instant::now();
+        let more = pot.hold(ip(1));
+        assert!(!more.grow(100, SECOND).await);
+        assert_eq!(from.elapsed(), SECOND);
+        // One gives its bytes back: it has them then.
+        let (got, ()) = tokio::join!(more.grow(100, SECOND), async {
+            pause(300).await;
+            all[0].shrink(0);
+        });
+        assert!(got && pot.held() == 800);
+        // More than there is at all: at once.
+        let from = Instant::now();
+        assert!(!pot.hold(ip(2)).grow(801, SECOND).await);
+        assert_eq!(from.elapsed(), Duration::ZERO);
+        drop((all, more));
+        assert_eq!(pot.held(), 0);
+        let state = pot.state();
+        assert!(state.holders.is_empty() && state.waiting.is_empty());
     }
 
-    /// The shape, at the usual limits: four hosts can take it all, three
-    /// cannot. Those that stop let others in after a second, those that are
-    /// slow after two, and those that never are keep others out.
+    /// What frees goes to who has less than a share; and one that has more
+    /// gives way, though quick, once the other has waited a while.
+    #[tokio::test(start_paused = true)]
+    async fn who_has_more_than_a_share_goes_first() {
+        let pot = pot(800);
+        let much: Vec<_> = (0..6).map(|_| held(&pot, ip(1), 100, ENOUGH)).collect();
+        let fair: Vec<_> = (0..2).map(|_| held(&pot, ip(2), 100, ENOUGH)).collect();
+        pause(1).await;
+        let from = Instant::now();
+        let new = pot.hold(ip(3));
+        assert!(new.grow(100, SECOND).await);
+        assert!(from.elapsed() >= PATIENCE && from.elapsed() < SECOND);
+        // The latest of the one that has the most, and no other.
+        let gone: Vec<_> = much.iter().map(|m| m.is_finished()).collect();
+        assert_eq!(gone, [false, false, false, false, false, true]);
+        assert!(!fair.iter().any(|f| f.is_finished()));
+
+        // Room for one, and two wait: the host with much came first.
+        let (one, other) = (pot.hold(ip(1)), pot.hold(ip(4)));
+        let first = async {
+            let got = one.grow(100, SECOND).await;
+            (got, Instant::now())
+        };
+        let second = async {
+            pause(50).await;
+            let got = other.grow(100, SECOND).await;
+            (got, Instant::now())
+        };
+        let frees = async {
+            pause(200).await;
+            new.shrink(0);
+        };
+        let ((_, a), (got, b), ()) = tokio::join!(first, second, frees);
+        assert!(got && b < a);
+    }
+
+    /// Four hosts that have no more than their share, and are not slow, keep
+    /// what they have.
+    #[tokio::test(start_paused = true)]
+    async fn who_is_quick_and_fair_stays() {
+        let pot = pot(800);
+        let all: Vec<_> = (0..8)
+            .map(|n| held(&pot, ip(1 + n % 4), 100, ENOUGH))
+            .collect();
+        pause(30_000).await;
+        assert!(!pot.hold(ip(9)).grow(100, SECOND).await);
+        assert!(!all.iter().any(|a| a.is_finished()));
+    }
+
+    /// Slow is what is behind the least rate, not what takes long.
+    #[tokio::test(start_paused = true)]
+    async fn the_slow_give_way() {
+        let pot = pot(400);
+        let slow = held(&pot, ip(1), 100, TOO_FEW);
+        let rest: Vec<_> = (2..=4).map(|n| held(&pot, ip(n), 100, ENOUGH)).collect();
+        pause(3000).await;
+        assert!(!pot.hold(ip(9)).grow(100, SECOND).await);
+        assert!(!slow.is_finished());
+        // A quarter short of the rate for 8 s is 2 s behind.
+        pause(5000).await;
+        assert!(pot.hold(ip(9)).grow(100, SECOND).await);
+        assert!(slow.is_finished() && !rest.iter().any(|r| r.is_finished()));
+    }
+
+    /// What came at once pays for a while of nothing, and not for long.
+    #[tokio::test(start_paused = true)]
+    async fn what_was_quick_may_rest() {
+        let pot = pot(100);
+        let hold = pot.hold(ip(1));
+        // Idle before: that is not the answer's.
+        pause(10_000).await;
+        assert!(hold.grow(100, SECOND).await);
+        hold.moved(10_000_000);
+        assert_eq!(hold.paid(), Instant::now() + CREDIT);
+        let goes = tokio::spawn(async move { hold.wanted().await });
+        pause(4500).await;
+        assert!(!pot.hold(ip(2)).grow(100, SECOND).await);
+        pause(1000).await;
+        assert!(pot.hold(ip(2)).grow(100, SECOND).await && goes.is_finished());
+    }
+
+    /// What is worked on gives way to nobody, and the answer to a change
+    /// once its beginning is sent and its client takes nothing for a second.
+    #[tokio::test(start_paused = true)]
+    async fn a_change_gives_way_when_it_was_told() {
+        let pot = pot(100);
+        let hold = pot.hold(ip(1));
+        assert!(hold.grow(100, SECOND).await);
+        hold.settle();
+        pause(60_000).await;
+        assert!(!pot.hold(ip(2)).grow(100, SECOND).await);
+        hold.told();
+        pause(900).await;
+        assert!(!pot.hold(ip(2)).grow(100, Duration::ZERO).await);
+        hold.moved(1);
+        pause(900).await;
+        assert!(!pot.hold(ip(2)).grow(100, Duration::ZERO).await);
+        let goes = tokio::spawn(async move { hold.wanted().await });
+        assert!(pot.hold(ip(2)).grow(100, SECOND).await && goes.is_finished());
+    }
+
+    /// One that was told to go and is whole by then: another goes.
+    #[tokio::test(start_paused = true)]
+    async fn who_is_whole_in_time_stays() {
+        let pot = pot(200);
+        let whole = pot.hold(ip(1));
+        assert!(whole.grow(100, SECOND).await);
+        pause(1).await;
+        let other = held(&pot, ip(2), 100, 0);
+        pause(2500).await;
+        let new = pot.hold(ip(3));
+        let (got, ()) = tokio::join!(new.grow(100, SECOND), async {
+            pause(100).await;
+            whole.settle();
+        });
+        assert!(got && other.is_finished());
+        assert_eq!(pot.held(), 200);
+    }
+
+    /// The shape, at the usual limits: four hosts that take their share and
+    /// keep to the least rate keep others out; three cannot, nor four that
+    /// do not, nor one alone.
     #[tokio::test(start_paused = true)]
     async fn shape_of_the_bytes() {
-        let limits = crate::limits::Limits::default();
-        for (total, one) in [
-            (limits.bodies, limits.body),
-            (limits.answers, limits.one_answer()),
-        ] {
-            let part = total / 4 / 10;
-            for (hosts, every, waits) in [
-                (3, None, 0),
-                (4, None, 1000),
-                (4, Some(900), 2000),
-                (4, Some(100), 2000),
+        let limits = Limits::default();
+        for pot in [Limits::bodies_pot, Limits::reads_pot] {
+            for (hosts, moves, gets_in) in [
+                (1, ENOUGH, true),
+                (3, ENOUGH, true),
+                (4, ENOUGH, false),
+                (4, TOO_FEW, true),
+                (4, 0, true),
             ] {
-                let pot = Pot::new(total, one);
-                for n in 0..hosts * 10 {
-                    held(&pot, ip(1 + n % hosts), part, every);
-                }
-                pause(1).await;
-                let gets_in = async || pot.hold(ip(9)).grow(part).await;
-                if waits > 0 {
-                    pause(waits - 100).await;
-                    assert!(!gets_in().await, "{hosts} {every:?}");
-                    pause(200).await;
-                }
-                assert!(gets_in().await, "{hosts} {every:?}");
-            }
-            // Never slow: each is whole in time, and the next one begins.
-            let pot = Pot::new(total, one);
-            for n in 0..40 {
-                let pot = pot.clone();
-                tokio::spawn(async move {
-                    loop {
-                        let hold = pot.hold(ip(1 + n % 4));
-                        if hold.grow(part).await {
-                            pause(500 + 10 * u64::from(n)).await;
-                        }
-                        drop(hold);
-                    }
-                });
-            }
-            pause(1).await;
-            for _ in 0..20 {
-                assert!(!pot.hold(ip(9)).grow(part).await);
-                pause(507).await;
-            }
-        }
-    }
-
-    /// An honest site of 50 clients in one IPv6 /64, each with six
-    /// connections at once: bodies of 16 KiB each, answers of 12 kB, or one
-    /// of either that is as large as 64 KiB for each client.
-    #[tokio::test(start_paused = true)]
-    async fn an_honest_site_has_its_bytes() {
-        let limits = crate::limits::Limits::default();
-        let client = |n: u16| IpAddr::from([0x2001, 0xdb8, 0, 1, 0x5054, 0xff, 0xfe00, n]);
-        for (total, one, each) in [
-            (limits.bodies, limits.body, 16 << 10),
-            (limits.answers, limits.one_answer(), 12_000),
-        ] {
-            for (connections, bytes) in [(6, each), (1, 64 << 10)] {
-                let pot = Pot::new(total, one);
-                let mut all = Vec::new();
-                for n in 0..50 * connections {
-                    let hold = pot.hold(client(100 + n % 50));
-                    assert!(hold.grow(bytes).await, "{n} of {bytes}");
-                    all.push(hold);
-                }
+                let pot = pot(&limits);
+                let part = pot.state().share / 10;
+                let all: Vec<_> = (0..40)
+                    .map(|n| held(&pot, ip(1 + n % hosts), part, moves))
+                    .collect();
+                pause(9000).await;
+                assert!(!all.iter().any(|a| a.is_finished()));
+                let got = pot.hold(ip(9)).grow(part, SECOND).await;
+                assert_eq!(got, gets_in, "{hosts} {moves}");
             }
         }
     }
@@ -433,93 +578,48 @@ mod tests {
     /// have it all: only its slowness lets others in.
     #[tokio::test(start_paused = true)]
     async fn shape_of_the_bytes_from_one_subnet() {
-        let pot = Pot::new(1600, 100);
         let six = |n: u16| IpAddr::from([0x2001, 0xdb8, 0, 1, 0, 0, 0, n]);
-        for n in 0..16 {
-            held(&pot, six(n), 100, None);
+        for (moves, gets_in) in [(ENOUGH, false), (0, true)] {
+            let pot = pot(1600);
+            for n in 0..16 {
+                held(&pot, six(n), 100, moves);
+            }
+            pause(3000).await;
+            assert_eq!(pot.hold(ip(9)).grow(100, SECOND).await, gets_in);
         }
-        pause(1).await;
-        assert!(!pot.hold(ip(9)).grow(1).await);
-        pause(1000).await;
-        assert!(pot.hold(ip(9)).grow(100).await);
     }
 
-    /// Room taken before it is known how much is needed: the rest is there
-    /// for others at once, also for one that waits.
+    /// An honest site of 50 clients in one IPv6 /64, each with six
+    /// connections at once: bodies of 16 KiB each, answers of 12 kB, or one
+    /// of either that is as large as 64 KiB for each client.
     #[tokio::test(start_paused = true)]
-    async fn the_rest_is_given_back() {
-        let pot = Pot::new(200, 100);
-        let (one, two) = (pot.hold(ip(1)), pot.hold(ip(2)));
-        assert!(one.grow(100).await && one.settle());
-        assert!(two.grow(100).await && two.settle());
-        assert!(!pot.hold(ip(3)).grow(1).await);
-        one.shrink(30);
-        assert_eq!(pot.held(), 130);
-        assert!(pot.hold(ip(3)).grow(70).await);
-        // Never more than was held.
-        one.shrink(100);
-        assert_eq!(pot.held(), 130);
-    }
-
-    /// The time a connection was idle is not its body's.
-    #[tokio::test(start_paused = true)]
-    async fn an_idle_connection_is_not_slow() {
-        let pot = Pot::new(200, 100);
-        let kept = pot.hold(ip(1));
-        pause(10_000).await;
-        assert!(kept.grow(100).await && pot.hold(ip(2)).grow(100).await);
-        let other = pot.hold(ip(2));
-        assert!(other.grow(100).await);
-        assert!(!pot.hold(ip(3)).grow(100).await);
-        assert!(kept.settle() && other.settle());
-    }
-
-    /// A slow body of a host that has little is not taken by one that has
-    /// more; one that has stopped is.
-    #[tokio::test(start_paused = true)]
-    async fn who_has_more_takes_nothing_slow() {
-        let pot = Pot::new(800, 100);
-        let little = held(&pot, ip(1), 50, Some(500));
-        let done: Vec<_> = (2..=5)
-            .flat_map(|n| [pot.hold(ip(n)), pot.hold(ip(n))])
-            .collect();
-        for hold in &done[..7] {
-            assert!(hold.grow(100).await && hold.settle());
+    async fn an_honest_site_has_its_bytes() {
+        let limits = Limits::default();
+        let client = |n: u16| IpAddr::from([0x2001, 0xdb8, 0, 1, 0x5054, 0xff, 0xfe00, n]);
+        for (new, each) in [
+            (limits.bodies_pot(), 16 << 10),
+            (limits.reads_pot(), 12_000),
+        ] {
+            for (connections, bytes) in [(6, each), (1, 64 << 10)] {
+                let mut all = Vec::new();
+                for n in 0..50 * connections {
+                    let hold = new.hold(client(100 + n % 50));
+                    assert!(hold.grow(bytes, Duration::ZERO).await, "{n} of {bytes}");
+                    all.push(hold);
+                }
+            }
         }
-        assert!(done[7].grow(50).await && done[7].settle());
-        pause(3000).await;
-        assert!(!done[7].grow(100).await && !little.is_finished());
-        assert!(pot.hold(ip(6)).grow(50).await && little.is_finished());
-    }
-
-    /// One that was told to go and is whole by then: another goes.
-    #[tokio::test(start_paused = true)]
-    async fn who_is_whole_in_time_stays() {
-        let pot = Pot::new(200, 100);
-        let whole = pot.hold(ip(1));
-        assert!(whole.grow(100).await);
-        pause(1).await;
-        let other = held(&pot, ip(2), 100, None);
-        pause(1500).await;
-        let (new, settled) = (pot.hold(ip(3)), async {
-            pause(100).await;
-            whole.settle()
-        });
-        let (got, stays) = tokio::join!(new.grow(100), settled);
-        assert!(got && !stays && other.is_finished());
-        assert_eq!(pot.held(), 200);
     }
 
     /// One told to go that does not: the newcomer is refused, not kept.
     #[tokio::test(start_paused = true)]
     async fn who_waits_does_not_wait_for_ever() {
-        let pot = Pot::new(100, 100);
+        let pot = pot(100);
         let stuck = pot.hold(ip(1));
-        assert!(stuck.grow(100).await);
-        pause(1500).await;
+        assert!(stuck.grow(100, SECOND).await);
+        pause(2500).await;
         let start = Instant::now();
-        assert!(!pot.hold(ip(2)).grow(100).await);
-        assert_eq!(start.elapsed(), GONE_WITHIN);
-        assert!(!stuck.settle());
+        assert!(!pot.hold(ip(2)).grow(100, SECOND).await);
+        assert_eq!(start.elapsed(), SECOND);
     }
 }

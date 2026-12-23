@@ -133,12 +133,12 @@ use crate::authority::Reach;
 use crate::conn::Conn;
 use crate::guard::{Cors, Policy, Request, admit};
 pub use crate::handlers::SlowHandler;
-use crate::handlers::{Handlers, Turn};
+use crate::handlers::{Handlers, Turn, told_path};
 use crate::head::{Response, encode, encode_head, reason};
 use crate::hosts::HostList;
-use crate::io::{NO_MEMORY, Pieces, Stop, read_within, write_all, write_within};
+use crate::io::{NO_MEMORY, Pieces, ROOM_WITHIN, Stop, Went, read_within, write_all, write_within};
 pub use crate::limits::Limits;
-use crate::limits::{FIRST_PIECE_BYTES, FREE_ANSWER_BYTES};
+use crate::limits::{FREE_ANSWER_BYTES, ONE_PIECE_BYTES, refusals};
 use crate::peers::PeerFilter;
 pub use crate::places::SocketLimit;
 use crate::places::{Eviction, Places, Seat, Sockets};
@@ -152,7 +152,8 @@ use crate::tls::{HANDSHAKE_TIMEOUT, TURN_TIMEOUT, Tls, first_message};
 /// 503.
 pub const REFUSAL_TIMEOUT: Duration = Duration::from_millis(250);
 /// The most refusals for want of a seat being written at once; past it a
-/// connection is closed unanswered.
+/// connection is closed unanswered. With few seats a quarter of them, and
+/// at least 4.
 pub const MAX_REFUSALS: usize = 32;
 /// The most of a refused connection's request that is read and dropped
 /// so that its 503 arrives.
@@ -190,6 +191,16 @@ const HELLO_PROTECTED: Duration = Duration::from_millis(250);
 /// How long the end of a TLS connection may take to write.
 #[cfg(feature = "tls")]
 const GOODBYE_TIMEOUT: Duration = Duration::from_millis(250);
+/// How long the last answer of a connection is given to arrive: what its
+/// client still sends is read and dropped until it closes, as unread bytes
+/// would make the system reset the connection, and the answer be lost.
+const LINGER: Duration = Duration::from_secs(1);
+/// How long a change waits for room for its answer: longer than it takes
+/// until one whose client takes nothing gives way.
+const CHANGE_ROOM_WITHIN: Duration = Duration::from_secs(2);
+/// What is held for the head of an answer of which the service said the
+/// body.
+const CHANGE_HEAD_BYTES: usize = 1024;
 
 /// What a listener lets in. The defaults: loopback and the local
 /// subnets, the default seats, no page (`Cors::Listed` of nothing), no
@@ -217,13 +228,27 @@ pub type Upgrade = Box<
 /// What answers the requests of a listener.
 pub trait Service: Send + Sync + 'static {
     /// The answer to a request that passed every check. May block (see
-    /// the module).
+    /// the module). It must change nothing for a `GET`, `HEAD` or `OPTIONS`:
+    /// the client of one can be told 503 afterwards ([`Limits::answers`]).
     fn answer(&self, request: &Request, peer: SocketAddr) -> Response;
+
+    /// The longest body the answer to this request may have, in bytes, where
+    /// that is not [`Limits::answer_to_change`]. Asked before
+    /// [`Service::answer`] for anything but a `GET`, `HEAD` or `OPTIONS`, so
+    /// that nothing is changed whose answer finds no room (503) or is too
+    /// long to be sent at all (413). An API that answers with what it was
+    /// sent says the length of [`Request::body`] and what it adds. Called on
+    /// the connection's task: it must not block.
+    fn longest_answer(&self, request: &Request) -> Option<usize> {
+        let _ = request;
+        None
+    }
 
     /// A WebSocket upgrade that passed every check (the `Origin` rule of
     /// an upgrade included): what carries the connection on, or `None`
     /// when there is no WebSocket at that path (answered 404). The
-    /// default has none.
+    /// default has none. It must change nothing: only what it returns runs
+    /// for a client that is told of it.
     fn upgrade(&self, request: &Request, peer: SocketAddr) -> Option<Upgrade> {
         let _ = (request, peer);
         None
@@ -271,6 +296,7 @@ struct Counting {
     bodies: AtomicU64,
     answers: AtomicU64,
     long_answers: AtomicU64,
+    cut: AtomicU64,
     websockets: AtomicU64,
     evicted: AtomicU64,
     handshakes: AtomicU64,
@@ -296,9 +322,13 @@ pub struct Counts {
     /// ([`Limits::answers`]). Of these the service was asked only for a
     /// `GET`, `HEAD` or `OPTIONS`.
     pub answers: u64,
-    /// Answers longer than [`Limits::answer`]: their clients were told 500.
-    /// A fault of the service or of the limit, not a client's.
+    /// Answers longer than [`Limits::answer`], or than the service said for
+    /// a change: a client was told 500, or for a change the status without
+    /// the body. A fault of the service or of the limit, not a client's.
     pub long_answers: u64,
+    /// Answers cut before their end, as the client took too little for too
+    /// long or others wanted the memory ([`Limits::answers`]).
+    pub cut: u64,
     /// WebSockets refused because there were as many as there may be.
     pub websockets: u64,
     /// Connections waiting for a request that were closed for a newcomer.
@@ -333,6 +363,7 @@ impl Counters {
             bodies: of(&self.counting.bodies),
             answers: of(&self.counting.answers),
             long_answers: of(&self.counting.long_answers),
+            cut: of(&self.counting.cut),
             websockets: of(&self.counting.websockets),
             evicted: of(&self.counting.evicted),
             handshakes: of(&self.counting.handshakes),
@@ -494,6 +525,8 @@ pub async fn serve<S: Service>(listener: TcpListener, options: ApiOptions, servi
 /// plain HTTP at all beside its HTTPS).
 pub struct Server<S> {
     ctx: Ctx<S>,
+    /// As [`Server::handlers`] was told.
+    handlers: Option<usize>,
     #[cfg(feature = "tls")]
     tls: Option<Tls>,
 }
@@ -515,13 +548,15 @@ struct Ctx<S> {
     eviction: Eviction,
     sockets: Sockets,
     refusals: Told<WebSocketRefused>,
-    long_answers: Told<LongAnswer>,
+    lost: [Told<LostAnswer>; 3],
     /// The service's answers being worked out.
     handlers: Handlers,
     /// What the bodies of requests take.
     bodies: Pot,
-    /// What the service's answers take while they are sent.
-    answers: Pot,
+    /// What the service's answers to reads take while they are sent.
+    reads: Pot,
+    /// And those to changes, from before the service is asked.
+    changes: Pot,
     refusing: Arc<AtomicUsize>,
     counters: Arc<Counting>,
 }
@@ -542,10 +577,11 @@ impl<S> Clone for Ctx<S> {
             eviction: self.eviction,
             sockets: self.sockets,
             refusals: self.refusals.clone(),
-            long_answers: self.long_answers.clone(),
+            lost: self.lost.clone(),
             handlers: self.handlers.clone(),
             bodies: self.bodies.clone(),
-            answers: self.answers.clone(),
+            reads: self.reads.clone(),
+            changes: self.changes.clone(),
             refusing: self.refusing.clone(),
             counters: self.counters.clone(),
         }
@@ -578,37 +614,61 @@ impl<S: Service> Server<S> {
                     per_address: WEBSOCKETS_PER_ADDRESS,
                 },
                 refusals: Told::default(),
-                long_answers: Told::default(),
+                lost: Default::default(),
                 handlers: Handlers::new(limits.handlers, HANDLER_SLOW),
-                bodies: Pot::new(limits.bodies, limits.body),
-                answers: Pot::new(limits.answers, limits.one_answer()),
+                bodies: limits.bodies_pot(),
+                reads: limits.reads_pot(),
+                changes: limits.changes_pot(),
                 refusing: Arc::new(AtomicUsize::new(0)),
                 counters: Arc::default(),
             },
+            handlers: None,
             #[cfg(feature = "tls")]
             tls: None,
         }
     }
 
-    /// What the server may hold at once. [`Limits::memory`] says what that
+    /// What the server may hold at once. [`Server::memory`] says what that
     /// comes to.
     pub fn limits(mut self, limits: Limits) -> Server<S> {
         if let Some(seats) = limits.seats {
             Arc::make_mut(&mut self.ctx.options).seats = seats;
         }
         self.ctx.limits = limits;
-        self.ctx.bodies = Pot::new(limits.bodies, limits.body);
-        self.ctx.answers = Pot::new(limits.answers, limits.one_answer());
-        self.handlers(limits.handlers)
+        self.limited()
     }
 
-    /// How many answers of the service are worked out at once, at least 1
-    /// ([`Limits::handlers`], which this sets). Each has a thread of the
-    /// runtime's blocking pool, with its stack, while it runs.
+    /// How many answers of the service are worked out at once, at least 1.
+    /// It goes before [`Limits::handlers`], whichever is given first. Each
+    /// has a thread of the runtime's blocking pool, with its stack, while it
+    /// runs.
     pub fn handlers(mut self, most: usize) -> Server<S> {
-        self.ctx.limits.handlers = most;
-        self.ctx.handlers.set_most(most);
+        self.handlers = Some(most);
+        self.limited()
+    }
+
+    fn limited(mut self) -> Server<S> {
+        let ctx = &mut self.ctx;
+        if let Some(most) = self.handlers {
+            ctx.limits.handlers = most;
+        }
+        ctx.handlers.set_most(ctx.limits.handlers);
+        ctx.bodies = ctx.limits.bodies_pot();
+        ctx.reads = ctx.limits.reads_pot();
+        ctx.changes = ctx.limits.changes_pot();
         self
+    }
+
+    /// The most memory this server holds, in bytes, as it is set up now,
+    /// with TLS; without it, less. Worked out from what a connection was
+    /// measured to take on a 64-bit machine. **Not in it**: the stacks of
+    /// the threads the service runs on, the system's socket buffers, what a
+    /// WebSocket's program holds, answers of [`Service::refusal`] that are
+    /// longer than a line, and what the service holds beside the answers it
+    /// gives: a buffer that grows while an answer is written into it takes
+    /// up to three times the answer for a moment.
+    pub fn memory(&self) -> usize {
+        self.ctx.limits.memory(&self.ctx.options.seats)
     }
 
     /// Calls the service's answers slow once they have run for `after`
@@ -680,13 +740,18 @@ impl<S: Service> Server<S> {
         self
     }
 
-    /// Has `report` told of answers longer than [`Limits::answer`], for the
-    /// program's log, as [`Server::websocket_refusals`] is of WebSockets.
-    pub fn long_answers(
+    /// Has `report` told of answers that were not sent whole, for the
+    /// program's log, as [`Server::websocket_refusals`] is of WebSockets,
+    /// each kind of loss by itself. A program should give one: the client
+    /// sees a connection that ends, and nobody why.
+    pub fn lost_answers(
         mut self,
-        report: impl Fn(&LongAnswer) + Send + Sync + 'static,
+        report: impl Fn(&LostAnswer) + Send + Sync + 'static,
     ) -> Server<S> {
-        self.ctx.long_answers.report = Some(Arc::new(report));
+        let report: Arc<Report<LostAnswer>> = Arc::new(report);
+        for told in &mut self.ctx.lost {
+            told.report = Some(report.clone());
+        }
         self
     }
 
@@ -886,7 +951,7 @@ impl Place {
         count(&ctx.counters.seats);
         let before = ctx.refusing.fetch_add(1, Ordering::Relaxed);
         let refusing = Refusing(ctx.refusing.clone());
-        (before < MAX_REFUSALS).then_some(Place::Refusal(refusing))
+        (before < refusals(&ctx.options.seats)).then_some(Place::Refusal(refusing))
     }
 
     async fn serve<S: Service>(self, stream: Conn, peer: SocketAddr, ctx: &Ctx<S>) {
@@ -939,18 +1004,17 @@ impl<S: Service> Ctx<S> {
     }
 
     /// Says that there is no memory for an answer; the connection ends.
-    async fn no_room(&self, stream: &mut Pieces<Conn>) -> bool {
+    async fn no_room(&self, stream: &mut Pieces<Conn>) -> Next {
         count(&self.counters.answers);
         let why = "there is no memory to send another answer now";
         let mut answer = self.service.refusal(503, why);
         answer.headers.push(("Retry-After", "1".into()));
         self.send(stream, answer, true).await;
-        false
+        Next::Said
     }
 
     /// Asks the service for its answer and sends it, within
-    /// [`Limits::answer`] and [`Limits::answers`]; false: the connection
-    /// ends.
+    /// [`Limits::answer`] and [`Limits::answers`].
     async fn answer(
         &self,
         stream: &mut Pieces<Conn>,
@@ -958,28 +1022,58 @@ impl<S: Service> Ctx<S> {
         peer: SocketAddr,
         body: Hold,
         close: bool,
-    ) -> bool {
-        let path = request.target().split('?').next().unwrap_or("").to_string();
-        let Some(turn) = self.turn(&request, peer).await else {
-            self.unanswered(stream, Unanswered::Hangs).await;
-            return false;
+    ) -> Next {
+        let (method, path) = (request.method().to_string(), told_path(request.target()));
+        let changes = !matches!(request.method(), "GET" | "HEAD" | "OPTIONS");
+        let lost = |bytes, loss| {
+            let kind = match loss {
+                Loss::TooLong { .. } => &self.lost[0],
+                Loss::TooSlow { .. } => &self.lost[1],
+                Loss::GaveWay { .. } => &self.lost[2],
+            };
+            kind.tell(|since| LostAnswer {
+                peer,
+                method: method.clone(),
+                path: path.clone(),
+                bytes,
+                loss,
+                since,
+            });
         };
-        let memory = self.answers.hold(peer.ip());
+        let mut longest = self.limits.answer;
+        let memory = match changes {
+            false => self.reads.hold(peer.ip()),
+            true => self.changes.hold(peer.ip()),
+        };
         // What may change something is not begun without room for its
         // answer: told 503 after it, a client would do it twice.
-        let changes = !matches!(request.method(), "GET" | "HEAD" | "OPTIONS");
-        let longest = match changes {
-            true => self.limits.answer_to_change.min(self.limits.answer),
-            false => self.limits.answer,
-        };
         if changes {
-            if !memory.grow(longest.saturating_add(FIRST_PIECE_BYTES)).await {
-                drop(turn);
+            let said = self.service.longest_answer(&request);
+            longest = said.map_or(self.limits.change_answer(), |body| {
+                body.saturating_add(CHANGE_HEAD_BYTES)
+            });
+            if longest > self.limits.answer {
+                drop((request, body));
+                count(&self.counters.long_answers);
+                let most = self.limits.answer;
+                lost(longest, Loss::TooLong { most });
+                let why = "the answer to this could be too long to send: nothing was done";
+                let answer = self.service.refusal(413, why);
+                self.refuse(stream, answer).await;
+                return Next::Said;
+            }
+            if !memory.grow(longest, CHANGE_ROOM_WITHIN).await {
+                drop((request, body));
                 return self.no_room(stream).await;
             }
             // From now it gives way to nobody, or the answer is lost.
             memory.settle();
         }
+        let Some(turn) = self.turn(&request, peer).await else {
+            drop((request, body, memory));
+            self.unanswered(stream, Unanswered::Hangs).await;
+            return Next::Said;
+        };
         let ctx = self.clone();
         let asked = self.call(turn, request, move |service, request| {
             let mut answer = service.answer(&request, peer);
@@ -988,52 +1082,62 @@ impl<S: Service> Ctx<S> {
             drop(body);
             ctx.dress(&mut answer);
             let good = answer.status < 400;
-            let bytes = encode_head(&answer, close).len() + answer.body.len();
-            match bytes > longest {
-                true => Err(bytes),
-                false => Ok((Written::new(answer, close), good)),
+            let bytes = length(&answer, close);
+            if bytes > longest && changes {
+                status_only(&mut answer, longest);
             }
+            let written = (bytes <= longest || changes).then(|| Written::new(answer, close));
+            (written, bytes, good)
         });
-        let (made, turn) = match asked.await {
+        let ((written, bytes, good), turn) = match asked.await {
             Ok(asked) => asked,
             Err(why) => {
+                drop(memory);
                 self.unanswered(stream, why).await;
-                return false;
+                return Next::Said;
             }
         };
-        let (written, good) = match made {
-            Ok(made) => made,
-            Err(bytes) => {
-                drop(turn);
-                count(&self.counters.long_answers);
-                self.long_answers.tell(|since| LongAnswer {
-                    path,
-                    bytes,
-                    limit: longest,
-                    since,
-                });
-                let answer = self.service.refusal(500, "the answer is too long to send");
-                self.send(stream, answer, true).await;
-                return false;
-            }
+        if bytes > longest {
+            count(&self.counters.long_answers);
+            lost(bytes, Loss::TooLong { most: longest });
+        }
+        let Some(written) = written else {
+            drop(turn);
+            let answer = self.service.refusal(500, "the answer is too long to send");
+            self.send(stream, answer, true).await;
+            return Next::Said;
         };
         if good {
             self.served(peer);
         }
         if changes {
             memory.shrink(written.bytes());
-        } else if written.bytes() > FREE_ANSWER_BYTES && !memory.grow(written.bytes()).await {
+        } else if written.bytes() > FREE_ANSWER_BYTES
+            && !memory.grow(written.bytes(), ROOM_WITHIN).await
+        {
             drop(written);
             drop(turn);
             return self.no_room(stream).await;
         }
         // Until here it was one of the answers being made.
         drop(turn);
-        let parts = [&written.first[..], &written.rest[written.from..]];
-        let sent = write_within(stream, parts, &memory).await;
+        if !written.rest.is_empty() {
+            stream.get_ref().sends_long();
+        }
+        let parts = [&written.first[..], &written.rest[..]];
+        let went = write_within(stream, parts, &memory, changes).await;
         // The bytes before what is held for them.
         drop(written);
-        sent && !close
+        let loss = match went {
+            Went::Whole if close => return Next::Said,
+            Went::Whole => return Next::More,
+            Went::Gone => return Next::Closed,
+            Went::TooSlow(sent) => Loss::TooSlow { sent },
+            Went::GaveWay(sent) => Loss::GaveWay { sent },
+        };
+        count(&self.counters.cut);
+        lost(bytes, loss);
+        Next::Closed
     }
 
     /// A good request of `peer`'s was answered: under TLS its address goes
@@ -1067,8 +1171,8 @@ impl<S: Service> Ctx<S> {
 
     /// A turn of the service for this request; none: it hangs.
     async fn turn(&self, request: &Request, peer: SocketAddr) -> Option<Turn> {
-        let path = request.target().split('?').next().unwrap_or("");
-        self.handlers.turn(peer.ip(), request.method(), path).await
+        let path = told_path(request.target());
+        self.handlers.turn(peer.ip(), request.method(), &path).await
     }
 
     /// Calls the service in its turn.
@@ -1139,35 +1243,73 @@ impl std::fmt::Display for WebSocketRefused {
     }
 }
 
-/// An answer of the service that was too long to be sent
-/// ([`Server::long_answers`]). Its `Display` is one line.
+/// An answer of the service that was not sent whole
+/// ([`Server::lost_answers`]). Its `Display` is one line.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
-pub struct LongAnswer {
-    /// The path of its request, without the query.
+pub struct LostAnswer {
+    /// Whose request it answers.
+    pub peer: SocketAddr,
+    /// The method of that request.
+    pub method: String,
+    /// Its path, without the query: the first 256 bytes, if it is longer.
     pub path: String,
-    /// How long it was, in bytes.
+    /// How long the answer is, in bytes.
     pub bytes: usize,
-    /// How long it may be.
-    pub limit: usize,
-    /// How many there were since the last time this was told, this one
-    /// counted.
+    /// What became of it.
+    pub loss: Loss,
+    /// How many were lost in the same way since the last time this was told,
+    /// this one counted.
     pub since: u64,
 }
 
-impl std::fmt::Display for LongAnswer {
+/// How an answer was lost.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Loss {
+    /// It is longer than it may be.
+    TooLong {
+        /// How long it may be: [`Limits::answer`], or for a change what the
+        /// service said.
+        most: usize,
+    },
+    /// Its client took it at less than 16 KiB a second.
+    TooSlow {
+        /// How much of it was sent.
+        sent: usize,
+    },
+    /// Others wanted the memory it took ([`Limits::answers`]).
+    GaveWay {
+        /// How much of it was sent.
+        sent: usize,
+    },
+}
+
+impl std::fmt::Display for LostAnswer {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let LongAnswer {
+        let LostAnswer {
+            peer,
+            method,
             path,
             bytes,
-            limit,
+            loss,
             since,
         } = self;
-        write!(
-            f,
-            "answer not sent: {bytes} bytes for {}, more than {limit}; {since} since last said",
-            path.escape_debug()
-        )
+        let (method, path) = (method.escape_debug(), path.escape_debug());
+        write!(f, "answer to {method} {path} of {peer} ")?;
+        match loss {
+            Loss::TooLong { most } => write!(f, "not sent: {bytes} bytes, more than {most}"),
+            Loss::TooSlow { sent } => {
+                write!(f, "cut after {sent} of {bytes} bytes: read too slowly")
+            }
+            Loss::GaveWay { sent } => {
+                write!(
+                    f,
+                    "cut after {sent} of {bytes} bytes: others wanted the memory"
+                )
+            }
+        }?;
+        write!(f, "; {since} since last said")
     }
 }
 
@@ -1222,13 +1364,11 @@ impl<T> Told<T> {
     }
 }
 
-/// An answer as it is sent: its head, with the body's beginning, and the
-/// rest of the body in the service's own buffer.
+/// An answer as it is sent, none of it held twice: a short one in one piece,
+/// a long one its head and the service's own buffer.
 struct Written {
     first: Vec<u8>,
     rest: Vec<u8>,
-    /// How much of `rest` went into `first`.
-    from: usize,
 }
 
 impl Written {
@@ -1237,28 +1377,51 @@ impl Written {
         if !answer.sends_body() {
             answer.body = Vec::new();
         }
-        let room = FIRST_PIECE_BYTES.saturating_sub(first.len());
-        let from = room.min(answer.body.len());
-        first.reserve_exact(from);
-        first.extend_from_slice(&answer.body[..from]);
         let mut rest = answer.body;
-        if from == rest.len() {
+        if first.len() + rest.len() <= ONE_PIECE_BYTES {
+            first.reserve_exact(rest.len());
+            first.append(&mut rest);
             rest = Vec::new();
         }
         // What it was made in may be twice what it needs.
         first.shrink_to_fit();
         rest.shrink_to_fit();
-        Written {
-            from: from.min(rest.len()),
-            first,
-            rest,
-        }
+        Written { first, rest }
     }
 
     /// What it takes.
     fn bytes(&self) -> usize {
         self.first.capacity() + self.rest.capacity()
     }
+}
+
+/// How long an answer is, sent whole.
+fn length(answer: &Response, close: bool) -> usize {
+    encode_head(answer, close).len() + answer.body.len()
+}
+
+/// What is left of the answer to a change that is longer than `most`: it was
+/// made, so its status is told, and what fits of the rest.
+fn status_only(answer: &mut Response, most: usize) {
+    let of_body = |name: &str| name.to_ascii_lowercase().starts_with("content-");
+    answer.body = Vec::new();
+    answer.headers.retain(|(name, _)| !of_body(name));
+    if length(answer, true) > most {
+        answer.headers.clear();
+    }
+}
+
+/// How a connection goes on.
+enum Next {
+    /// With its next request.
+    More,
+    /// It ends, and the last answer was sent.
+    Said,
+    /// It ends, and nothing more is due.
+    Closed,
+    /// It passed every check and asks for a WebSocket: its request, and what
+    /// was read past that.
+    Upgrade(Box<(Request, Vec<u8>)>),
 }
 
 /// Why the service gave no answer.
@@ -1271,8 +1434,9 @@ enum Unanswered {
 async fn connection<S: Service>(stream: Conn, peer: SocketAddr, seat: &Seat, ctx: &Ctx<S>) {
     let local = stream.local_addr().ok().map(|a| canonical(a.ip()));
     let mut stream = Pieces::new(stream);
-    let Some((request, carry)) = requests(&mut stream, peer, local, seat, ctx).await else {
-        return goodbye(&mut stream).await;
+    let (request, carry) = match requests(&mut stream, peer, local, seat, ctx).await {
+        Next::Upgrade(it) => *it,
+        next => return goodbye(&mut stream, matches!(next, Next::Said), ctx).await,
     };
     if let Err(limit) = seat.open(&ctx.options.seats, &ctx.sockets) {
         count(&ctx.counters.websockets);
@@ -1282,7 +1446,7 @@ async fn connection<S: Service>(stream: Conn, peer: SocketAddr, seat: &Seat, ctx
         let after = HANDLER_SLOW.as_secs().to_string();
         answer.headers.push(("Retry-After", after));
         ctx.send(&mut stream, answer, true).await;
-        return goodbye(&mut stream).await;
+        return goodbye(&mut stream, true, ctx).await;
     }
     let asked = ctx.ask(request, peer, move |service, request| {
         let upgrade = service.upgrade(&request, peer);
@@ -1299,28 +1463,43 @@ async fn connection<S: Service>(stream: Conn, peer: SocketAddr, seat: &Seat, ctx
         }
         Err(why) => ctx.unanswered(&mut stream, why).await,
     }
-    goodbye(&mut stream).await;
+    goodbye(&mut stream, true, ctx).await;
 }
 
-/// The end of a connection: a TLS one says that it ends, so that its client
-/// can tell the end of an answer from one cut short.
-async fn goodbye(stream: &mut Pieces<Conn>) {
-    #[cfg(feature = "tls")]
-    if stream.get_ref().is_tls() {
-        let _ = tokio::time::timeout(GOODBYE_TIMEOUT, stream.shutdown()).await;
+/// The end of a connection. A TLS one says that it ends, so that its client
+/// can tell the end of an answer from one cut short. After an answer it
+/// waits a moment for the client to close, too ([`LINGER`]).
+async fn goodbye<S>(stream: &mut Pieces<Conn>, said: bool, ctx: &Ctx<S>) {
+    if !said && !stream.get_ref().is_tls() {
+        return;
     }
-    let _ = stream;
+    let ended = tokio::time::timeout(GOODBYE_TIMEOUT, stream.shutdown()).await;
+    if !said || !matches!(ended, Ok(Ok(()))) {
+        return;
+    }
+    let arrives = async {
+        let mut sink = [0u8; 512];
+        // What was on its way when it was refused, and no more.
+        let mut left = ctx.limits.body.saturating_add(REFUSAL_DRAIN_BYTES);
+        while left > 0 {
+            match stream.read(&mut sink).await {
+                Ok(0) | Err(_) => return,
+                Ok(n) => left = left.saturating_sub(n),
+            }
+        }
+    };
+    let _ = tokio::time::timeout(LINGER, arrives).await;
 }
 
-/// Answers the requests of a connection until it ends (`None`), or until
-/// one that passed every check asks for a WebSocket.
+/// Answers the requests of a connection until it ends, or until one asks for
+/// a WebSocket.
 async fn requests<S: Service>(
     stream: &mut Pieces<Conn>,
     peer: SocketAddr,
     local: Option<std::net::IpAddr>,
     seat: &Seat,
     ctx: &Ctx<S>,
-) -> Option<(Request, Vec<u8>)> {
+) -> Next {
     let mut carry = Vec::new();
     loop {
         // Waiting for a request: the seat may go to another, and then the
@@ -1360,7 +1539,7 @@ async fn requests<S: Service>(
         memory.settle();
         let unchecked = match read {
             Ok(r) => r,
-            Err(Stop::Closed) => return None,
+            Err(Stop::Closed) => return Next::Closed,
             Err(Stop::Refused(status, why)) => {
                 // Given back before the answer, which may take a while.
                 drop(memory);
@@ -1370,7 +1549,7 @@ async fn requests<S: Service>(
                     answer.headers.push(("Retry-After", "1".into()));
                 }
                 ctx.refuse(stream, answer).await;
-                return None;
+                return Next::Said;
             }
         };
         let close = unchecked.close;
@@ -1385,7 +1564,7 @@ async fn requests<S: Service>(
             Err(refused) => {
                 let answer = ctx.service.refusal(refused.code, refused.reason);
                 ctx.refuse(stream, answer).await;
-                return None;
+                return Next::Said;
             }
         };
         #[cfg(feature = "auth")]
@@ -1397,15 +1576,23 @@ async fn requests<S: Service>(
                     let mut answer = ctx.service.refusal(denied.status, denied.reason);
                     answer.headers.extend(denied.headers);
                     ctx.refuse(stream, answer).await;
-                    return None;
+                    return Next::Said;
                 }
             },
         };
         if request.websocket_key().is_some() {
-            return Some((request, carry));
+            // Its bytes would be the program's from here, counted by nobody.
+            if !request.body().is_empty() {
+                drop(memory);
+                let answer = ctx.service.refusal(400, "a WebSocket upgrade has no body");
+                ctx.refuse(stream, answer).await;
+                return Next::Said;
+            }
+            return Next::Upgrade(Box::new((request, carry)));
         }
-        if !ctx.answer(stream, request, peer, memory, close).await {
-            return None;
+        match ctx.answer(stream, request, peer, memory, close).await {
+            Next::More => {}
+            next => return next,
         }
     }
 }

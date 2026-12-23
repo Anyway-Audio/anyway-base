@@ -25,11 +25,25 @@ const MAX_REMEMBERED: usize = 1024;
 pub struct SlowHandler {
     /// The method of its request.
     pub method: String,
-    /// The path of its request, without the query.
+    /// The path of its request, without the query: its first 256 bytes, if
+    /// it is longer.
     pub path: String,
     /// For how long it has run.
     pub running: Duration,
 }
+
+/// The path of a target as it is told to a program: without the query, and
+/// not longer than [`TOLD_PATH_BYTES`], as one is kept for every request
+/// that waits.
+pub(crate) fn told_path(target: &str) -> String {
+    let path = target.split('?').next().unwrap_or("");
+    let end = (0..=TOLD_PATH_BYTES.min(path.len())).rev();
+    let end = end.into_iter().find(|&i| path.is_char_boundary(i));
+    path[..end.unwrap_or(0)].to_string()
+}
+
+/// The longest path that is told.
+const TOLD_PATH_BYTES: usize = 256;
 
 type Report = dyn Fn(&[SlowHandler]) + Send + Sync;
 

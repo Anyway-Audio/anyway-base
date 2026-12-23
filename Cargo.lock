@@ -49,6 +49,7 @@ dependencies = [
  "ring",
  "rustls",
  "serde_json",
+ "socket2",
  "tokio",
  "tokio-rustls",
  "tokio-tungstenite",

@@ -821,8 +821,28 @@ fn room_among_few_handshakes() {
 /// The limits in one: seats, handlers, and what they come to.
 #[tokio::test]
 async fn limits_are_set_at_once() {
-    let ordinary = Limits::default().memory();
-    assert!((56_000_000..60_000_000).contains(&ordinary), "{ordinary}");
+    let server =
+        |limits| Server::new(ApiOptions::default(), Arc::new(Counting::default())).limits(limits);
+    let ordinary = server(Limits::default()).memory();
+    assert!((70_000_000..80_000_000).contains(&ordinary), "{ordinary}");
+    // The seats that the options say count, and those of the limits first.
+    let mut options = ApiOptions::default();
+    options.seats.total = 1024;
+    let more = Server::new(options.clone(), Arc::new(Counting::default()));
+    assert!(more.memory() > ordinary + 512 * 70_000, "{}", more.memory());
+    let mut limits = Limits {
+        seats: Some(SeatLimits::default()),
+        ..Limits::default()
+    };
+    assert_eq!(more.limits(limits).memory(), ordinary);
+    // `handlers` goes first, in whichever order.
+    limits.handlers = 4;
+    let (one, other) = (server(limits).handlers(2), {
+        let first = Server::new(ApiOptions::default(), Arc::new(Counting::default()));
+        first.handlers(2).limits(limits)
+    });
+    assert_eq!(one.memory(), other.memory());
+    assert_eq!(server(limits).memory() - one.memory(), 2_000_000);
     let limits = Limits {
         seats: Some(SeatLimits {
             per_address: 1,
@@ -988,7 +1008,7 @@ async fn an_answer_has_a_limit_to_the_byte() {
     let tell = told.clone();
     let make = |s: Server<Sized>| {
         s.limits(limits)
-            .long_answers(move |a: &LongAnswer| tell.lock().unwrap().push(a.clone()))
+            .lost_answers(move |a: &LostAnswer| tell.lock().unwrap().push(a.clone()))
     };
     let (at, counters, task) = run(Sized::default(), make, ApiOptions::default()).await;
     let head = ask(at, &get("/20000")).await.len() - 20_000;
@@ -1004,13 +1024,14 @@ async fn an_answer_has_a_limit_to_the_byte() {
     }
     let counts = counters.read();
     assert_eq!((counts.long_answers, counts.refused()), (2, 0));
-    let wanted = LongAnswer {
-        path: format!("/{}", most + 1),
-        bytes: 100_001,
-        limit: 100_000,
-        since: 1,
+    let told = std::mem::take(&mut *told.lock().unwrap());
+    let [told] = &told[..] else {
+        std::panic!("{told:?}");
     };
-    assert_eq!(*told.lock().unwrap(), [wanted]);
+    assert_eq!((told.bytes, told.since), (100_001, 1));
+    assert_eq!(told.loss, Loss::TooLong { most: 100_000 });
+    let said = format!("answer to GET /{} of {} not sent", most + 1, told.peer);
+    assert!(told.to_string().starts_with(&said), "{told}");
     // The answers to a HEAD, and those around the first piece's size.
     let of = get("/50000").replace("GET", "HEAD");
     let head = ask(at, &of).await;
@@ -1034,107 +1055,261 @@ async fn deaf(at: SocketAddr, bytes: usize) -> TcpStream {
     c
 }
 
-/// So many bytes for all answers: one more is told why; a client that does
-/// not read gives way after a second; one that goes gives them back.
+/// More than a system's buffers take of one connection.
+const BIG: usize = 20_000_000;
+
+/// Has it told of lost answers.
+type Lost = Arc<Mutex<Vec<LostAnswer>>>;
+
+fn telling(server: Server<Sized>, lost: &Lost) -> Server<Sized> {
+    let lost = lost.clone();
+    server.lost_answers(move |a: &LostAnswer| lost.lock().unwrap().push(a.clone()))
+}
+
+/// So many bytes for all answers: one more waits a second and is told why;
+/// one that goes gives them back; one that does not read gives way, and that
+/// is counted and told.
 #[tokio::test]
 async fn all_answers_have_a_limit() {
-    // More than a system's buffers take of one connection.
-    const BIG: usize = 20_000_000;
     let limits = answers(BIG + 1000, BIG + 1000);
-    let (at, counters, task) = run(
-        Sized::default(),
-        |s| s.limits(limits),
-        ApiOptions::default(),
-    )
-    .await;
+    let lost = Lost::default();
+    let make = |s: Server<Sized>| telling(s.limits(limits), &lost);
+    let (at, counters, task) = run(Sized::default(), make, ApiOptions::default()).await;
     let gone = deaf(at, BIG).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
+    let from = std::time::Instant::now();
     let refused = ask(at, &get("/50000")).await;
     assert_eq!(status(&refused), "503");
+    assert!(from.elapsed() >= Duration::from_millis(900));
     assert!(refused.contains("\r\nRetry-After: 1\r\n"), "{refused}");
     assert_eq!((counters.read().answers, counters.read().refused()), (1, 1));
     // A small one needs none of it.
     assert_eq!(status(&ask(at, &get("/100")).await), "200");
-    drop(gone);
+    // One that waits has it as soon as it is there.
+    let waits = tokio::spawn(async move { ask(at, &get("/50000")).await });
     tokio::time::sleep(Duration::from_millis(300)).await;
-    assert_eq!(ask(at, &get("/50000")).await.matches('y').count(), 50_000);
+    drop(gone);
+    assert_eq!(waits.await.unwrap().matches('y').count(), 50_000);
+    assert_eq!(counters.read().cut, 0);
 
     let mut slow = deaf(at, BIG).await;
-    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let peer = slow.local_addr().unwrap();
+    // What the buffers took pays for four seconds, and two are given.
+    tokio::time::sleep(Duration::from_millis(5500)).await;
     assert_eq!(status(&ask(at, &get("/50000")).await), "200");
     let mut got = Vec::new();
     let _ = slow.read_to_end(&mut got).await;
     assert!(got.len() < BIG, "{}", got.len());
+    assert_eq!(counters.read().cut, 1);
+    let lost = lost.lock().unwrap();
+    assert_eq!((lost.len(), lost[0].peer), (1, peer));
+    let Loss::GaveWay { sent } = lost[0].loss else {
+        std::panic!("{lost:?}");
+    };
+    assert!(sent > 0 && sent < BIG, "{sent}");
     task.abort();
 }
 
+/// With room for all, one that reads nothing is given up all the same, and
+/// said; one that reads slowly, but over the least rate, has it whole.
+#[tokio::test]
+async fn an_answer_is_cut_only_when_it_is_too_slow() {
+    let limits = answers(BIG + 1000, 5 * BIG);
+    let lost = Lost::default();
+    let make = |s: Server<Sized>| telling(s.limits(limits), &lost);
+    let (at, counters, task) = run(Sized::default(), make, ApiOptions::default()).await;
+    let mut slow = deaf(at, BIG).await;
+    // Some 40 kB a second for 12 seconds.
+    let honest = tokio::spawn(async move {
+        let mut c = deaf(at, 480_000).await;
+        let mut got = 0;
+        let mut buf = [0; 2000];
+        loop {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            match c.read(&mut buf).await.unwrap() {
+                0 => return got,
+                n => got += n,
+            }
+        }
+    });
+    tokio::time::sleep(Duration::from_millis(9800)).await;
+    let mut got = Vec::new();
+    let _ = slow.read_to_end(&mut got).await;
+    assert!(got.len() < BIG, "{}", got.len());
+    assert!(honest.await.unwrap() > 480_000);
+    assert_eq!(counters.read().cut, 1);
+    let lost = lost.lock().unwrap();
+    assert!(
+        matches!(
+            lost[..],
+            [LostAnswer {
+                loss: Loss::TooSlow { .. },
+                ..
+            }]
+        ),
+        "{lost:?}"
+    );
+    task.abort();
+}
+
+/// A service that says how long its answers to changes may be: as long as
+/// the path says, and that it makes one so much longer after `+`.
+struct Says(AtomicUsize);
+
+impl Service for Says {
+    fn answer(&self, request: &Request, _: SocketAddr) -> Response {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        let parts = request.target()[1..].split('+');
+        let mut r = Response::new(201);
+        r.headers.push(("Location", "/made".into()));
+        r.headers.push(("Content-Type", "text/plain".into()));
+        r.body = vec![b'y'; parts.map(|n| n.parse::<usize>().unwrap()).sum()];
+        r
+    }
+
+    fn longest_answer(&self, request: &Request) -> Option<usize> {
+        request.target()[1..].split('+').next()?.parse().ok()
+    }
+}
+
 /// What changes something is done only if its answer can be sent: with no
-/// room it is 503, and the service was not asked. A read was worked out.
+/// room it is 503, and with an answer that can be too long 413, and the
+/// service was not asked. A change that was made is told, whatever its
+/// answer.
 #[tokio::test]
 async fn nothing_is_changed_without_room_for_the_answer() {
-    const BIG: usize = 20_000_000;
+    // 100 kB for changes: one answer of the longest.
     let limits = Limits {
+        handlers: 2,
         answer_to_change: 30_000,
-        ..answers(BIG + 1000, BIG + 1000)
+        ..answers(100_000, 200_000)
+    };
+    let service = Says(AtomicUsize::new(0));
+    let (at, counters, task) = run(service, |s| s.limits(limits), ApiOptions::default()).await;
+    let of = |method: &str, target: &str| post(target, 0, 0).replacen("POST", method, 1);
+    let made = ask(at, &of("POST", "/90000")).await;
+    let body = made.split_once("\r\n\r\n").unwrap().1;
+    assert_eq!((status(&made), body.len()), ("201", 90_000));
+
+    let long = ask(at, &of("POST", "/99000")).await;
+    assert_eq!(status(&long), "413", "{long}");
+    assert!(long.contains("nothing was done"));
+    assert_eq!(counters.read().long_answers, 1);
+
+    // Longer than it said: the client is told that it was made, and where.
+    let longer = ask(at, &of("PUT", "/20000+5000")).await;
+    assert_eq!(status(&longer), "201", "{longer}");
+    assert!(longer.contains("\r\nLocation: /made\r\n"), "{longer}");
+    assert!(longer.contains("\r\nContent-Length: 0\r\n") && !longer.contains("Content-Type"));
+    assert_eq!(counters.read().long_answers, 2);
+    task.abort();
+}
+
+/// Changes have room of their own: reads that take all of theirs keep none
+/// out. With none left for them, none is made.
+#[tokio::test]
+async fn reads_do_not_keep_changes_out() {
+    let limits = Limits {
+        handlers: 1,
+        answer_to_change: BIG + 1000,
+        ..answers(BIG + 1000, 2 * BIG + 2000)
     };
     let done = Arc::new(AtomicUsize::new(0));
     let service = Sized(done.clone());
     let (at, counters, task) = run(service, |s| s.limits(limits), ApiOptions::default()).await;
-    let of =
-        |method: &str, bytes: usize| post(&format!("/{bytes}"), 0, 0).replacen("POST", method, 1);
-    let gone = deaf(at, BIG).await;
+    let _deaf = deaf(at, BIG).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
-    assert_eq!(done.load(Ordering::SeqCst), 1);
-    // However short its answer would be, which nobody knows before.
     for method in ["POST", "PUT", "PATCH", "DELETE", "X-ODD"] {
-        let refused = ask(at, &of(method, 0)).await;
-        assert_eq!(status(&refused), "503", "{method}");
-        assert!(refused.contains("\r\nRetry-After: 1\r\n"), "{refused}");
+        let ok = ask(at, &post("/2000", 0, 0).replacen("POST", method, 1)).await;
+        assert_eq!(status(&ok), "200", "{method}");
     }
-    assert_eq!(done.load(Ordering::SeqCst), 1);
-    assert_eq!(counters.read().answers, 5);
-    for method in ["GET", "HEAD", "OPTIONS"] {
-        assert_eq!(status(&ask(at, &of(method, 0)).await), "200", "{method}");
-    }
-    assert_eq!(done.load(Ordering::SeqCst), 4);
-    drop(gone);
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    assert_eq!(
-        ask(at, &of("POST", 25_000)).await.matches('y').count(),
-        25_000
-    );
-    // Longer than the service may answer to a change: a fault of its own.
-    assert_eq!(status(&ask(at, &of("POST", 30_000)).await), "500");
-    assert_eq!(status(&ask(at, &of("GET", 30_000)).await), "200");
-    assert_eq!(counters.read().long_answers, 1);
-    task.abort();
-}
+    assert_eq!(done.load(Ordering::SeqCst), 6);
+    assert_eq!(status(&ask(at, &get("/50000")).await), "503");
+    assert_eq!(done.load(Ordering::SeqCst), 7);
 
-/// The answer to a change is not cut for another's, though its client does
-/// not read: that it was done is worth more.
-#[tokio::test]
-async fn the_answer_to_a_change_gives_way_to_nobody() {
-    const BIG: usize = 20_000_000;
-    let limits = Limits {
-        answer_to_change: BIG + 1000,
-        ..answers(BIG + 1000, BIG + 1000)
-    };
-    let (at, _, task) = run(
-        Sized::default(),
-        |s| s.limits(limits),
-        ApiOptions::default(),
-    )
-    .await;
+    // The answer to a change that nobody reads, and the next change: it
+    // waits until that one has stopped for a second, and is made.
     let socket = tokio::net::TcpSocket::new_v4().unwrap();
     socket.set_recv_buffer_size(4096).unwrap();
     let mut slow = socket.connect(at).await.unwrap();
     slow.write_all(post(&format!("/{BIG}"), 0, 0).as_bytes())
         .await
         .unwrap();
-    tokio::time::sleep(Duration::from_millis(2500)).await;
-    assert_eq!(status(&ask(at, &get("/50000")).await), "503");
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let next = ask(at, &post("/2000", 0, 0)).await;
+    assert_eq!(status(&next), "200");
     let mut got = Vec::new();
-    slow.read_to_end(&mut got).await.unwrap();
-    assert!(got.len() > BIG, "{}", got.len());
+    let _ = slow.read_to_end(&mut got).await;
+    // It was told that its change was made.
+    assert!(got.starts_with(b"HTTP/1.1 200 ") && got.len() < BIG);
+    assert_eq!(counters.read().cut, 1);
+    task.abort();
+}
+
+/// An upgrade carries no body: its bytes would be the program's from there,
+/// counted by nobody.
+#[tokio::test]
+async fn an_upgrade_has_no_body() {
+    let (at, service, task) = listen(ApiOptions::default()).await;
+    let body = "x".repeat(262_144);
+    let head = format!(
+        "GET /ws HTTP/1.1\r\nHost: 127.0.0.1\r\n{UPGRADE}Content-Length: 262144\r\n\r\n{body}"
+    );
+    assert_eq!(status(&ask(at, &head).await), "400");
+    assert_eq!(service.upgraded.load(Ordering::Relaxed), 0);
+    task.abort();
+}
+
+/// An answer arrives though its client sent more than was read, and goes on
+/// sending: closed at once, the system would reset the connection, and
+/// (Windows at once, others while it is on its way) drop the answer.
+#[tokio::test]
+async fn the_last_answer_arrives() {
+    let limits = bodies(20_000, 20_000);
+    let make = |s: Server<Counting>| s.limits(limits);
+    let (at, _, task) = run(Counting::default(), make, ApiOptions::default()).await;
+    for head in [
+        post("/x", 1_000_000, 30_000),
+        get("/x") + &"z".repeat(30_000),
+    ] {
+        for _ in 0..5 {
+            let mut c = TcpStream::connect(at).await.unwrap();
+            c.write_all(head.as_bytes()).await.unwrap();
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            let mut out = Vec::new();
+            c.read_to_end(&mut out).await.expect("no reset");
+            assert!(out.starts_with(b"HTTP/1.1 "));
+            // A reset would have it fail from the second on.
+            for _ in 0..3 {
+                c.write_all(b"more").await.expect("no reset");
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }
+    }
+    task.abort();
+}
+
+/// A change whose client goes while it waits for its turn is made all the
+/// same (docs/design/http-tls.md says so): that a client has ended its side
+/// does not say that it no longer reads.
+#[tokio::test]
+async fn a_change_is_made_though_its_client_went() {
+    let service = Arc::new(Waits::new());
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let at = listener.local_addr().unwrap();
+    let server = Server::new(ApiOptions::default(), service.clone()).handlers(1);
+    let task = tokio::spawn(server.serve(listener));
+    let waiting = tokio::spawn(async move { ask(at, &get("/wait")).await });
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let mut gone = TcpStream::connect(at).await.unwrap();
+    gone.write_all(post("/go", 0, 0).as_bytes()).await.unwrap();
+    drop(gone);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    // The one place is `/wait`'s until somebody says so.
+    service.tell.lock().unwrap().send(()).unwrap();
+    assert_eq!(status(&waiting.await.unwrap()), "200");
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    // `/go` was called: what it says is there for the next.
+    assert_eq!(status(&ask(at, &get("/wait")).await), "200");
     task.abort();
 }

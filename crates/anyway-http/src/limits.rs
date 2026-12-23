@@ -6,50 +6,78 @@
 //!
 //! **The bodies of requests share so many bytes** ([`Limits::bodies`]). A
 //! body is charged for what its buffer takes as it arrives, not for the
-//! length it announces. One host may have a quarter of them (an IPv6 /64
-//! counts as 16 hosts), and one body at least. When there are no more, a
-//! body that comes slowly gives way: first one of which nothing came for a
-//! second, then one that has taken over two, of the host that has the most
-//! (and no less than the newcomer's).
-//! Its request is told 503. When none is slow, the newcomer is. One that is
-//! whole gives way to nobody: its answer is being worked out.
+//! length it announces. **Answers being sent share so many**
+//! ([`Limits::answers`]), of which a part is for the answers to requests
+//! that change something, so that nobody's reading keeps a change out.
 //!
-//! **Answers being sent share so many** ([`Limits::answers`]) by the same
-//! rule: a client that reads slowly gives way, and its answer is cut. One
-//! that finds no room is not sent, and its client told 503.
+//! In each of the three, who finds no room waits a second for some (two, for
+//! a change) and is then told 503. While there is room one host may have all
+//! of it. When there is not:
+//!
+//! - what a client takes or sends at less than 16 KiB a second gives way,
+//!   once it is two seconds behind that; what went quickly before pays for up
+//!   to four more seconds of an answer;
+//! - what frees goes first to a host that has no more than a quarter, and
+//!   when such a one has waited half a second, the latest answer or body of
+//!   the host that has the most gives way, if that has more than a quarter;
+//! - four hosts that have a quarter each and are not slow keep others out.
+//!
+//! An IPv6 /64 counts as 16 hosts. A body that gives way is told 503; an
+//! answer is cut, which is counted ([`crate::api::Counts::cut`]) and told
+//! ([`crate::api::Server::lost_answers`]). A body that is whole gives way to
+//! nobody. With room for all, an answer is cut only when its client is five
+//! seconds behind the same rate.
 //!
 //! **A 503 never hides a change.** Before the service is asked for anything
 //! but a `GET`, `HEAD` or `OPTIONS`, room is taken for the longest answer it
-//! may give ([`Limits::answer_to_change`]); when there is none, the client
-//! is told 503 and the service is not asked, so to ask again does nothing
-//! twice. That answer then gives way to nobody. The answer to a read is
-//! worked out first, and one of up to 1 KiB is always sent.
+//! says it may give ([`crate::api::Service::longest_answer`]); when there is
+//! none, the client is told 503 and the service is not asked, so to ask
+//! again does nothing twice. The answer gives way to nobody until its
+//! status and first piece are sent. The answer to a read is worked out
+//! first, and one of up to 1 KiB is always sent.
 
-use crate::api::{LOOPBACK_HANDSHAKES, MAX_HANDLERS, MAX_HANDSHAKES, MAX_HANDSHAKES_PER_ADDRESS};
+use std::time::Duration;
+
+use crate::api::{
+    LOOPBACK_HANDSHAKES, MAX_HANDLERS, MAX_HANDSHAKES, MAX_HANDSHAKES_PER_ADDRESS, MAX_REFUSALS,
+};
 use crate::head::MAX_BODY_BYTES;
+use crate::pot::Pot;
 use crate::seats::SeatLimits;
 
-/// What one connection with a seat takes, in bytes, at most: under TLS,
-/// with a head half read. Its request's body and its answer are apart.
-/// Measured on x86-64 (31.1 kB), and a little over.
-const SEAT_BYTES: usize = 32 * 1024;
+/// What one connection with a seat takes, in bytes, at most, its request's
+/// body and its answer apart. Measured on x86-64 under TLS: 18.8 kB when it
+/// waits, 72.4 kB with a request of 8 kB that waits for its turn, more in
+/// the same TLS record, and all but the end of a next one. The TLS library
+/// keeps a record until it is whole (up to 32 KiB of buffer) and then opens
+/// all of it (16 KiB): nothing here can have it keep less.
+const SEAT_BYTES: usize = 73_000;
 /// What one connection takes that waits for its TLS handshake, or does it:
-/// its first message half read, as long as it may be (measured: 32.2 kB).
+/// its first message half read, as long as it may be (measured: 28.2 kB).
 /// One that has not had its turn takes less, so with the usual limit on
 /// turns all of them never come to this.
-const WAITING_BYTES: usize = 34 * 1024;
+const WAITING_BYTES: usize = 29_000;
+/// What a server takes beside its connections: keys, tables, counts.
+const SERVER_BYTES: usize = 100_000;
 
-/// The most of an answer that is put together with its head, so that they go
-/// in one write.
-pub(crate) const FIRST_PIECE_BYTES: usize = 16 * 1024;
+/// An answer that is no longer is put in one piece with its head.
+pub(crate) const ONE_PIECE_BYTES: usize = 16 * 1024;
+/// How long what the system's buffers took at once pays for an answer.
+const CREDIT: Duration = Duration::from_secs(4);
 /// An answer that takes no more is sent whatever others take: to refuse it
 /// would take as much.
 pub(crate) const FREE_ANSWER_BYTES: usize = 1024;
 
+/// How many connections at once are told that there is no seat for them: fewer
+/// where there are few seats.
+pub(crate) fn refusals(seats: &SeatLimits) -> usize {
+    (seats.total / 4).clamp(4, MAX_REFUSALS)
+}
+
 /// What an API's server may hold at once ([`crate::api::Server::limits`]).
-/// The defaults are for a machine with some 50 MB to spare for it, and a
-/// site of hundreds of devices; [`Limits::memory`] says what a set of them
-/// comes to.
+/// The defaults are for a machine with some 80 MB to spare for it, and a
+/// site of hundreds of devices; [`crate::api::Server::memory`] says what a
+/// set of them comes to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Limits {
@@ -57,7 +85,8 @@ pub struct Limits {
     /// [`crate::api::ApiOptions::seats`] says.
     pub seats: Option<SeatLimits>,
     /// How many answers of the service are worked out at once, at least 1
-    /// ([`crate::api::Server::handlers`] sets the same).
+    /// ([`crate::api::Server::handlers`], where it is given, goes before
+    /// this).
     pub handlers: usize,
     /// The connections whose TLS handshake is not done, those that wait for
     /// their turn among them.
@@ -76,18 +105,20 @@ pub struct Limits {
     pub bodies: usize,
     /// The longest answer of the service, its head and body, in bytes. A
     /// longer one is not sent: the client is told 500, and the program by
-    /// [`crate::api::Server::long_answers`].
+    /// [`crate::api::Server::lost_answers`].
     pub answer: usize,
-    /// The longest answer to a request that may change something: any but a
-    /// `GET`, `HEAD` or `OPTIONS` (default 64 KiB; never more than
-    /// [`Limits::answer`]). So much of [`Limits::answers`] is taken before
-    /// the service is asked, and what the answer does not need is given
-    /// back. A longer one is told as a longer answer is: the client gets
-    /// 500, **though the change was made**, so set it to the longest that
-    /// the service gives.
+    /// The longest answer, head and body, to a request that may change
+    /// something: any but a `GET`, `HEAD` or `OPTIONS` (default 64 KiB; never
+    /// more than [`Limits::answer`]). So much is held before the service is
+    /// asked, and what the answer does not need given back. A service that
+    /// knows better for a request says so
+    /// ([`crate::api::Service::longest_answer`]). Of a longer one the client
+    /// gets the status and no body, as the change was made.
     pub answer_to_change: usize,
-    /// What the answers being sent may take together (at least one
-    /// [`Limits::answer`]).
+    /// What the answers being sent may take together. A quarter, and at
+    /// least one [`Limits::answer`] and one [`Limits::answer_to_change`] for
+    /// each handler, is for the answers to changes; the rest, and at least
+    /// one [`Limits::answer`], for those to reads.
     pub answers: usize,
 }
 
@@ -109,26 +140,49 @@ impl Default for Limits {
 }
 
 impl Limits {
-    /// What one answer being sent may take: its first piece is a copy.
-    pub(crate) fn one_answer(&self) -> usize {
-        self.answer.saturating_add(FIRST_PIECE_BYTES)
+    /// The longest answer to a change that says nothing of its own.
+    pub(crate) fn change_answer(&self) -> usize {
+        self.answer_to_change.min(self.answer)
     }
 
-    /// The most memory these limits let the server hold, in bytes, with
-    /// TLS; without it, somewhat less. Worked out from what a connection
-    /// was measured to take on a 64-bit machine. **Not in it**: the stacks
-    /// of the threads the service runs on, the system's socket buffers,
-    /// what a WebSocket's program queues, and what the service holds beside
-    /// the answers it gives: a buffer that grows while an answer is written
-    /// into it takes up to three times the answer for a moment.
-    pub fn memory(&self) -> usize {
-        let seats = self.seats.unwrap_or_default().total;
-        let waiting = self.waiting.saturating_add(self.waiting_loopback);
+    /// What the answers to changes may take: never less than the service's
+    /// calls that run need.
+    fn changes(&self) -> usize {
+        let calls = self.handlers.max(1).saturating_mul(self.change_answer());
+        (self.answers / 4).max(calls).max(self.answer)
+    }
+
+    fn reads(&self) -> usize {
+        self.answers.saturating_sub(self.changes()).max(self.answer)
+    }
+
+    pub(crate) fn bodies_pot(&self) -> Pot {
+        let total = self.bodies.max(self.body);
+        Pot::new(total, (total / 4).max(self.body), Duration::ZERO)
+    }
+
+    pub(crate) fn reads_pot(&self) -> Pot {
+        let total = self.reads();
+        Pot::new(total, (total / 4).max(self.answer), CREDIT)
+    }
+
+    pub(crate) fn changes_pot(&self) -> Pot {
+        let total = self.changes();
+        Pot::new(total, (total / 4).max(self.change_answer()), CREDIT)
+    }
+
+    /// [`crate::api::Server::memory`], with these seats.
+    pub(crate) fn memory(&self, seats: &SeatLimits) -> usize {
         let sums = [
-            (seats, SEAT_BYTES),
-            (waiting, WAITING_BYTES),
+            (1, SERVER_BYTES),
+            (seats.total.saturating_add(refusals(seats)), SEAT_BYTES),
+            (
+                self.waiting.saturating_add(self.waiting_loopback),
+                WAITING_BYTES,
+            ),
             (1, self.bodies.max(self.body)),
-            (1, self.answers.max(self.one_answer())),
+            (1, self.reads()),
+            (1, self.changes()),
             (self.handlers.max(1), self.answer),
         ];
         sums.iter().fold(0, |all, (n, each)| {

@@ -195,7 +195,8 @@ pub(crate) async fn read_within<S: AsyncRead + AsyncWrite + Unpin>(
             carry.shrink_to_fit();
         }
         while body.len() < length {
-            let mut buf = [0u8; 8192];
+            // Small: every connection's task has room for it all the time.
+            let mut buf = [0u8; 2048];
             let want = (length - body.len()).min(buf.len());
             match stream.read(&mut buf[..want]).await {
                 Ok(0) | Err(_) => return Err(Stop::Closed),
@@ -204,7 +205,7 @@ pub(crate) async fn read_within<S: AsyncRead + AsyncWrite + Unpin>(
                     body.extend_from_slice(&buf[..n]);
                     came();
                     if let Some(memory) = memory {
-                        memory.moved();
+                        memory.moved(n);
                     }
                 }
             }
@@ -233,7 +234,7 @@ async fn make_room(
     }
     let room = length.min(needed.max(2 * body.capacity()).max(FIRST_BODY_BYTES));
     if let Some(memory) = memory
-        && !memory.grow(room).await
+        && !memory.grow(room, ROOM_WITHIN).await
     {
         return Err(Stop::Refused(503, NO_MEMORY));
     }
@@ -254,6 +255,8 @@ fn refused(status: u16) -> Stop {
     Stop::Refused(status, reason(status))
 }
 
+/// How long a request waits for memory that others have.
+pub(crate) const ROOM_WITHIN: Duration = Duration::from_secs(1);
 /// The first buffer of a body.
 const FIRST_BODY_BYTES: usize = 8 * 1024;
 /// Why a body is refused that there is no memory for.
@@ -262,16 +265,31 @@ pub(crate) const NO_MEMORY: &str = "there is no memory for another request's bod
 /// The pieces of [`write_within`].
 const PIECE_BYTES: usize = 8 * 1024;
 
-/// Writes `parts` within [`WRITE_TIMEOUT`], telling `memory` of each piece
-/// that went; false if it could not, or had to give way.
+/// How an answer went.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Went {
+    Whole,
+    /// The client closed.
+    Gone,
+    /// So many bytes went, and then it gave way to others.
+    GaveWay(usize),
+    /// So many bytes went, and then too few for too long.
+    TooSlow(usize),
+}
+
+/// Writes `parts`, telling `memory` of each piece that went, for as long as
+/// the client takes them at the least rate or is not [`WRITE_TIMEOUT`]
+/// behind it. With `change`, `memory` gives way from the first piece on.
 pub(crate) async fn write_within<S: AsyncWrite + Unpin>(
     stream: &mut S,
     parts: [&[u8]; 2],
     memory: &Hold,
-) -> bool {
-    let write = async {
-        for mut part in parts {
-            while !part.is_empty() {
+    change: bool,
+) -> Went {
+    let mut sent = 0;
+    for mut part in parts {
+        while !part.is_empty() {
+            let write = async {
                 let n = stream.write(&part[..part.len().min(PIECE_BYTES)]).await?;
                 if n == 0 {
                     return Err(std::io::ErrorKind::WriteZero.into());
@@ -279,21 +297,35 @@ pub(crate) async fn write_within<S: AsyncWrite + Unpin>(
                 // TLS holds a sealed copy of what the system did not take:
                 // of one piece, not of all.
                 stream.flush().await?;
-                memory.moved();
-                part = &part[n..];
+                Ok::<usize, std::io::Error>(n)
+            };
+            let by = memory.paid() + WRITE_TIMEOUT;
+            let mut write = std::pin::pin!(tokio::time::timeout_at(by, write));
+            let mut gives_way = std::pin::pin!(memory.wanted());
+            let wrote = std::future::poll_fn(|cx| {
+                if let Poll::Ready(wrote) = write.as_mut().poll(cx) {
+                    return Poll::Ready(match wrote {
+                        Ok(Ok(n)) => Ok(n),
+                        Ok(Err(_)) => Err(Went::Gone),
+                        Err(_) => Err(Went::TooSlow(sent)),
+                    });
+                }
+                let gone = gives_way.as_mut().poll(cx);
+                gone.map(|()| Err(Went::GaveWay(sent)))
+            });
+            let n = match wrote.await {
+                Ok(n) => n,
+                Err(why) => return why,
+            };
+            if change && sent == 0 {
+                memory.told();
             }
+            sent += n;
+            memory.moved(n);
+            part = &part[n..];
         }
-        Ok::<(), std::io::Error>(())
-    };
-    let mut write = std::pin::pin!(timeout(WRITE_TIMEOUT, write));
-    let mut gives_way = std::pin::pin!(memory.wanted());
-    std::future::poll_fn(|cx| {
-        if let Poll::Ready(done) = write.as_mut().poll(cx) {
-            return Poll::Ready(matches!(done, Ok(Ok(()))));
-        }
-        gives_way.as_mut().poll(cx).map(|()| false)
-    })
-    .await
+    }
+    Went::Whole
 }
 
 /// Writes bytes within [`WRITE_TIMEOUT`]; false if it could not.
