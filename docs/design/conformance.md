@@ -307,7 +307,7 @@ are built.
 | `stream.card-profile` | Stream `card` | (the strict profile is not offered) | `card` refuses `--aes67-defaults` and ST 2059-2 |
 | `ptp.leap-flags` | Stream, Route | 1588-2019 9.4 (shall) | On its own time a clock says leap59 and leap61 FALSE; a leap second the system's time service knows of is not read. Stream from 0.1.0-beta.10 announces that of a master it has lost while it carries its time on |
 | `ptp.priority2-fixed` | Stream, Route | 1588-2019 7.6.2.4 (shall) | priority2 is 128 when serving, and cannot be set |
-| `st2059-2.fixed-values` | Stream | ST 2059-2:2021 6.5.2 (shall) | logAnnounceInterval and logSyncInterval cannot be set under the profile (announceReceiptTimeout neither, before Stream 0.1.0-beta.10) |
+| `st2059-2.fixed-values` | Stream | ST 2059-2:2021 6.5.2 (shall) | logAnnounceInterval, logSyncInterval, priority1 and priority2 cannot be set under the profile (announceReceiptTimeout neither, before Stream 0.1.0-beta.10) |
 | `st2059-2.pdelay-interval` | Stream | ST 2059-2:2021 6.5.2 (shall) | With peer delay, a Pdelay_Req every second unless set, and no faster |
 | `nmos.second-leg` | Route | IS-05 RTP Transport (shall), statement 5-RTP-f | A Receiver's second leg is shown, and accepted when set, and nothing is received on it. **Retired for Route from 0.1.0-beta.4**: the second leg is received |
 | `nmos.source-port` | Route | IS-05 RTP Transport (shall), statement 5-RTP-a | A Sender's source_port is accepted and shown, and the system picks the port |
