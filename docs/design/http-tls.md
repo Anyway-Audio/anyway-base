@@ -33,24 +33,42 @@ of 2026-11-20.
 | Path form | A path not in its normal form is refused (400), not normalised | The path checked is then the path the service sees. A client that encodes what needs no encoding is refused |
 | Clock | `iat` and `nbf` may be 5 s ahead, settable; `exp` has no grace; a clock before 2026 is no clock (503) | **A departure from IS-10**, which has a token refused whose `iat` is later than now. A device a second behind its authorization server would refuse every token just made. `Authorizer::leeway` of zero is IS-10's letter, for a strict setting |
 
-## A slow or flooding client
+## Who may take what from whom
 
-An API connection holds a handshake place, not a seat, until its
-handshake is done: 256 places, 64 for an address. The page listener has
-its own rules, and an unfinished handshake there is a connection without
-a head.
+Four things are scarce. For each, who gets it from whom, and what it costs
+to keep a new honest client out for as long as one likes. Two rounds of
+review found the same kind of hole, a place that nobody could take, so
+each line has a test of its own that counts the addresses (`shape_of_*`,
+`room_among_the_handshakes`).
 
-One `Tls` begins 10 handshakes a second, 20 after a quiet time, for all
-its listeners. The turn is taken when the first message is there and
-before anything is computed, once for a connection, whether or not it is
-asked to begin again. Past it a connection waits. Known addresses go
-first, but for every fourth turn; then the address that has waited longest
-since its last turn. Loopback has a budget of its own.
+| Scarce | Who may take it from whom | Addresses it takes to shut a new client out |
+|---|---|---|
+| **Waiting place** for a TLS handshake (256; 64 more for loopback) | A slow client's goes first. Else the address with the most gives its latest up, known or not, to one with two fewer. A known address with none gets a stranger's | 256, a place each |
+| **Turn** of a handshake (10 a second; as many more for loopback) | None is taken: addresses take turns, those served in the last 10 minutes first but for every fourth turn, a new client before strangers that had one | 100 that had no turn yet, for the 10 s a client is given (25 beside known ones that ask too); for longer, as many new ones each 10 s |
+| **Seat** of a connection (512, of which 4 are loopback's) | From an address with two more: first who waits, then a request that stopped, then one that comes slowly. Not from a request being answered, nor from a WebSocket | 508, a seat each; but **8** where the program lets anybody open WebSockets (64 each) |
+| **Handler place** for the service's answer (16) | None is taken: addresses take turns, an IPv6 /64 as one | **1**, where a client may ask 16 times for what takes the service over 5 s; else none can, one waits for others' quick answers |
 
-What it does not stop: with 10 turns a second, new clients are kept out
-when some hundreds of LAN addresses ask without end (0 of 40 lost at 50
-addresses, 39 of 40 at 1000; the README has the table). Clients served in
-the last 10 minutes are not.
+An address is not a machine. A machine on the LAN can take unused IPv4
+addresses, and gives itself IPv6 ones at will. So an IPv6 /64 counts as one
+where turns are taken, and has half of the seats and of the waiting places
+at most: a machine that has two prefixes (the link-local one is one) can
+fill both halves. The peer filter and a token are what keep strangers out;
+these rules keep the rest from being shut out by a few.
+
+Known means: a handshake finished and a good request answered in the last
+10 minutes. It costs one `GET` where no token is asked for, so it gives an
+earlier turn and never a place that cannot be taken.
+
+Between its turn and its end a handshake is given four times what the
+latest took (their median), between 250 ms and 2 s, before its place may
+go: a small device with an RSA key is slower than a desktop.
+
+What is not bounded: the processor time of answers, and the page
+listener's rules, which are its own and older.
+
+**Later.** A list of address ranges the operator calls known for ever, so
+that after a restart in the middle of a flood the plant's own controllers
+still go first.
 
 ## Size
 

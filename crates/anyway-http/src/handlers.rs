@@ -384,4 +384,36 @@ mod tests {
         }
         assert!(h.calls().turns.len() <= MAX_REMEMBERED);
     }
+
+    /// The shape (`docs/design/http-tls.md`): one address that asks for
+    /// much makes a new client wait for one quick answer; one that may ask
+    /// for what never ends takes every place, and that is said at once.
+    #[tokio::test(start_paused = true)]
+    async fn shape_of_a_handler_place() {
+        let h = Handlers::new(16, Duration::from_secs(5));
+        let mut busy = Vec::new();
+        for _ in 0..500 {
+            let h = h.clone();
+            busy.push(tokio::spawn(async move {
+                let _turn = h.turn(ip(1), "GET", "/quick").await;
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }));
+            tokio::task::yield_now().await;
+        }
+        let start = Instant::now();
+        assert!(h.turn(ip(2), "GET", "/").await.is_some());
+        assert!(start.elapsed() <= Duration::from_millis(110));
+        for one in busy {
+            one.await.unwrap();
+        }
+
+        let mut held = Vec::new();
+        for _ in 0..16 {
+            held.push(h.turn(ip(1), "GET", "/never").await.unwrap());
+        }
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        let start = Instant::now();
+        assert!(h.turn(ip(2), "GET", "/").await.is_none());
+        assert_eq!(start.elapsed(), Duration::ZERO);
+    }
 }

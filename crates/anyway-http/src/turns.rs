@@ -13,7 +13,7 @@ use std::time::Duration;
 use tokio::sync::oneshot;
 use tokio::time::Instant;
 
-use crate::prefix::canonical;
+use crate::prefix::{canonical, ipv6_subnet};
 
 /// How long an address that was served is known.
 const KNOWN_FOR: Duration = Duration::from_secs(600);
@@ -23,6 +23,11 @@ const MAX_REMEMBERED: usize = 2048;
 /// Of so many turns one goes to a stranger first, so that those who are
 /// known do not keep everybody else out.
 const STRANGERS_TURN: u64 = 4;
+
+/// How many handshakes' times are kept, and the bounds of the patience
+/// worked out from them.
+const TIMES_KEPT: usize = 15;
+const PATIENCE: (Duration, Duration) = (Duration::from_millis(250), Duration::from_secs(2));
 
 /// So many a second, and so many at once after a quiet time.
 struct Budget {
@@ -50,12 +55,20 @@ struct State {
     /// The number of the last turn each address had.
     turns: HashMap<IpAddr, u64>,
     given: u64,
+    /// How long the latest handshakes took from their turn on, oldest
+    /// first.
+    took: Vec<Duration>,
     /// A task gives the turns out while somebody waits.
     driven: bool,
 }
 
 fn share(ip: IpAddr) -> usize {
     usize::from(!ip.is_loopback())
+}
+
+/// What takes turns with others: an IPv6 /64, or an address.
+fn group(ip: IpAddr) -> IpAddr {
+    ipv6_subnet(ip).map_or(ip, |subnet| subnet.addr())
 }
 
 impl State {
@@ -82,6 +95,7 @@ impl State {
             self.turns.retain(|_, n| *n >= from);
         }
         self.turns.insert(ip, self.given);
+        self.turns.insert(group(ip), self.given);
     }
 
     /// Whose turn it is among the waiting of a share: those who are known
@@ -90,8 +104,12 @@ impl State {
     fn whose(&self, of: usize, now: Instant) -> Option<usize> {
         let strangers = self.given % STRANGERS_TURN == STRANGERS_TURN - 1;
         let order = |w: &Waiter| {
-            let last = self.turns.get(&w.ip).copied().unwrap_or(0);
-            (self.known(w.ip, now) == strangers, last, w.id)
+            // An IPv6 /64 as a whole takes turns with every other address,
+            // and in it its addresses with each other: a host can give
+            // itself as many of these as it likes.
+            let last = |ip: &IpAddr| self.turns.get(ip).copied().unwrap_or(0);
+            let known = self.known(w.ip, now);
+            (known == strangers, last(&group(w.ip)), last(&w.ip), w.id)
         };
         let waiting = self.waiting.iter().enumerate();
         let ours = waiting.filter(|(_, w)| share(w.ip) == of);
@@ -143,6 +161,7 @@ impl Turns {
             known: HashMap::new(),
             turns: HashMap::new(),
             given: 0,
+            took: Vec::new(),
             driven: false,
         })))
     }
@@ -162,6 +181,26 @@ impl Turns {
             }
         }
         state.known.insert(ip, now);
+    }
+
+    /// A handshake was done, so long after its turn.
+    pub(crate) fn took(&self, time: Duration) {
+        let mut state = self.state();
+        if state.took.len() >= TIMES_KEPT {
+            state.took.remove(0);
+        }
+        state.took.push(time);
+    }
+
+    /// How long the rest of a handshake may take before the client is
+    /// slow: four times what the latest took (the median, the device's own
+    /// work in it), within bounds; the most there is while none is known.
+    pub(crate) fn patience(&self) -> Duration {
+        let mut took = self.state().took.clone();
+        took.sort_unstable();
+        let median = took.get(took.len() / 2);
+        let (least, most) = PATIENCE;
+        median.map_or(most, |m| m.saturating_mul(4).clamp(least, most))
     }
 
     /// Whether `ip` was served lately, or is this machine.
@@ -333,6 +372,36 @@ mod tests {
         assert_eq!((at(local), at("::1".parse().unwrap())), (0, 0));
     }
 
+    /// A host with IPv6 addresses without end takes turns as one.
+    #[tokio::test(start_paused = true)]
+    async fn an_ipv6_subnet_is_one_among_the_others() {
+        let turns = Turns::new(10, 1);
+        let six = |net: u16, n: u16| IpAddr::from([0x2001, 0xdb8, 0, net, 0, 0, 0, n]);
+        let mut asks: Vec<_> = (0..100).map(|n| six(1, n)).collect();
+        asks.extend([ip(1), six(2, 1)]);
+        let log = who(&all_ask(&turns, asks).await);
+        assert_eq!(log[..3], [six(1, 0), ip(1), six(2, 1)]);
+    }
+
+    #[tokio::test]
+    async fn a_client_is_given_what_handshakes_take_here() {
+        let turns = Turns::new(10, 1);
+        let ms = Duration::from_millis;
+        assert_eq!(turns.patience(), ms(2000));
+        for (took, want) in [(2, 250), (100, 400), (3000, 2000), (1, 250)] {
+            for _ in 0..TIMES_KEPT {
+                turns.took(ms(took));
+            }
+            assert_eq!(turns.patience(), ms(want), "{took}");
+        }
+        // A few that are slow change nothing.
+        for _ in 0..TIMES_KEPT / 2 {
+            turns.took(ms(5000));
+        }
+        assert_eq!(turns.patience(), ms(250));
+        assert_eq!(turns.state().took.len(), TIMES_KEPT);
+    }
+
     #[tokio::test(start_paused = true)]
     async fn who_leaves_costs_nothing_and_what_is_kept_is_bounded() {
         let turns = Turns::new(10, 1);
@@ -356,11 +425,43 @@ mod tests {
             turns.served(ip);
             let mut state = turns.state();
             state.spend(ip);
-            assert!(state.known.len() <= MAX_KNOWN && state.turns.len() <= MAX_REMEMBERED);
+            assert!(state.known.len() <= MAX_KNOWN && state.turns.len() <= MAX_REMEMBERED + 1);
         }
         // Nobody waits: nobody drives.
         tokio::time::sleep(Duration::from_secs(1)).await;
         assert!(!turns.state().driven);
         assert_eq!(Arc::strong_count(&turns.0), 1);
+    }
+
+    /// The shape (`docs/design/http-tls.md`): a new client's turn comes
+    /// before that of every stranger that has had one, so to keep it out
+    /// takes as many addresses that had none as there are turns in the time
+    /// it waits.
+    #[tokio::test(start_paused = true)]
+    async fn shape_of_a_turn() {
+        let turns = Turns::new(10, 1);
+        let far = |n: u32| IpAddr::from([198, 18, (n >> 8) as u8, n as u8]);
+        // A thousand that had their turn, and ask again.
+        for n in 0..1000 {
+            turns.state().spend(far(n));
+        }
+        let asks: Vec<_> = (0..1000).map(far).chain([ip(1)]).collect();
+        let (log, start) = (Log::default(), Instant::now());
+        for of in asks {
+            let (turns, log) = (turns.clone(), log.clone());
+            tokio::spawn(async move {
+                turns.turn(of).await;
+                log.lock().unwrap().push((of, start.elapsed().as_millis()));
+            });
+        }
+        // 1000 turns were spent: it takes as long until there is one.
+        tokio::time::sleep(Duration::from_secs(101)).await;
+        assert_eq!(log.lock().unwrap()[0].0, ip(1));
+
+        // A hundred that had none, before it: 10 s, as long as it is given.
+        let turns = Turns::new(10, 1);
+        let log = all_ask(&turns, (0..100).map(far).chain([ip(1)])).await;
+        let at = log.iter().find(|(of, _)| *of == ip(1)).unwrap().1;
+        assert!((10_000..10_300).contains(&at), "{at}");
     }
 }

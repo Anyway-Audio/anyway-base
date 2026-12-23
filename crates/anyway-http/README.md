@@ -155,7 +155,7 @@ of the device's clock is taken, since small devices' clocks differ.
 | Seats only loopback gets (`api`) | 4, at most one in eight | the others are told 503 |
 | Answers of a service worked out at once (`api`) | 16, on the runtime's blocking threads, with no limit on their time | the next waits, addresses in turn; 503 at once while all 16 have run for 5 s |
 | TLS handshakes begun (`tls`) | 10 a second and 20 at once for each `Tls`, settable; loopback has as many of its own | they wait: addresses in turn, those served in the last 10 minutes first |
-| Connections before the end of their handshake (`api`) | 256, 64 an address; 5 s for the first message, 10 s for the turn, 5 s for the handshake | one whose client is slow is closed for a newcomer, or the newcomer is; none holds a seat |
+| Connections before the end of their handshake (`api`) | 256, 64 an address, 64 more for loopback; 5 s for the first message, 10 s for the turn, 5 s for the handshake | one whose client is slow, or of the address with the most, is closed for a newcomer, or the newcomer is; none holds a seat |
 | TLS handshake of a page listener | within the 5 s of its head | counts as a connection with no head |
 | Access token | what the request head holds (8 KiB) | 431 |
 | An authorization server's keys | 16 used, 64 KiB, 5 s a fetch; 8 servers | the rest is not used |
@@ -199,20 +199,23 @@ from a new address, that say nothing):
 | the same, and strangers | 0 of 40 | 0 of 20 |
 | the same, but each sends one byte and stops | 0 of 40 | 0 of 20 |
 | 73 addresses, 7 each, and strangers | 0 of 40 | 0 of 20 |
+| 73 addresses, 7 each, that send one byte and stop | 0 of 40 | 0 of 20 |
+| the same, that send a byte of a body each 0.9 s | 0 of 40 | 0 of 20 |
 | 600 addresses, one each | 37 of 40 | 0 of 20 |
 
-How the limit on handshakes does (an RSA 2048 certificate, a server of
-one thread on a laptop; every hostile connection sends a real first
-message and stops; 40 tries of a client that was served before, of 40
-new ones, and of one on loopback):
+How the limit on handshakes does (10 a second, an RSA 2048 certificate, a
+server of one thread on a laptop; hostile connections send a real first
+message and stop). 40 tries each of a client that was served before and
+asks for one connection at a time, of 40 new clients, and of one on
+loopback:
 
-| Hostile connections | Limit | Served before: lost | New: lost | Loopback: lost |
-|---|---|---|---|---|
-| 800 a second from 1000 addresses | none | 0 | 0 | 0 |
-| the same | 10 a second | 0 | 39 | 0 |
-| 2000 a second from 1000 addresses | 10 a second | 0 | 40 | 0 |
-| 400 a second from 50 addresses | 10 a second | 0 | 0 | 0 |
-| 2000 a second from one address | 10 a second | 0 | 0 | 0 |
+| Hostile connections | Served before: lost | New: lost | Loopback: lost |
+|---|---|---|---|
+| 4 addresses that were served before, 64 kept open each | 0 | 0 | 0 |
+| 8 of them | 0 | 0 | 0 |
+| 400 a second from 50 addresses | 0 | 0 | 0 |
+| 800 a second from 1000 addresses | 0 | 33 to 37 | 0 |
+| the same, with no limit set | 4 | 1 | 0 |
 
 The limit saves the processor (such a handshake takes 11 to 15 ms of a
 small ARM core, worked out and not measured) at the cost of new clients
