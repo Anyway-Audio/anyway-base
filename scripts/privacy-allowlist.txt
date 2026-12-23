@@ -242,6 +242,6 @@ match h2.lan fuzz/fuzz_targets/dns_unicast.rs 1 -- synthetic: names and addresse
 match h1.local fuzz/fuzz_targets/dns_unicast.rs 1 -- synthetic: names and addresses of a private network, which are not asked of a server on the internet (the form is what is tested)
 match studio.lan fuzz/fuzz_targets/dns_unicast.rs 1 -- synthetic: names and addresses of a private network, which are not asked of a server on the internet (the form is what is tested)
 match 169.254.77.1 .github/workflows/ci.yml 9 -- synthetic address that CI gives loopback for one test (that it is link-local is what is tested)
-match fe80:: crates/anyway-http/src/client/interface.rs 1 -- the link-local range itself, named in a comment
-match fe80::1 crates/anyway-http/src/client/reach.rs 2 -- the address that every Mac has on loopback (its range is what is tested)
+match fe80::1 crates/anyway-http/src/prefix.rs 1 -- the same address: in none of the local subnets
+match fe80::1 crates/anyway-http/src/client/reach.rs 3 -- the address that every Mac has on loopback (its range is what is tested)
 match Ipv6Addr::new(0xfe80 crates/anyway-http/src/client/reach.rs 1 -- the same, written as numbers
