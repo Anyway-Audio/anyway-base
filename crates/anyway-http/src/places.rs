@@ -14,7 +14,7 @@ use std::time::Duration;
 use tokio::sync::Notify;
 use tokio::time::Instant;
 
-use crate::prefix::{canonical, ipv6_subnet, one_host};
+use crate::prefix::{canonical, ipv6_subnet, neighbours, one_host};
 use crate::seats::{SeatLimits, Seats};
 
 /// When a connection may be closed for a newcomer.
@@ -58,8 +58,20 @@ pub(crate) struct Sockets {
     /// In all; `None`: half of the seats. Loopback's are counted apart, so
     /// that nobody else's keep the machine's own out.
     pub(crate) most: Option<usize>,
-    /// Of one address, or of one IPv6 /64.
+    /// Of one address. One IPv6 /64 has half of all.
     pub(crate) per_address: usize,
+}
+
+/// Which of the limits on WebSockets is reached.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum SocketLimit {
+    /// That of one address.
+    Address,
+    /// That of one IPv6 /64.
+    Subnet,
+    /// That of all together.
+    All,
 }
 
 /// One connection's seat.
@@ -159,20 +171,30 @@ impl Table {
     }
 
     /// Makes a WebSocket of a connection, if there may be one more.
-    fn open(&mut self, id: u64, limits: &SeatLimits, sockets: &Sockets) -> bool {
+    fn open(&mut self, id: u64, limits: &SeatLimits, sockets: &Sockets) -> Result<(), SocketLimit> {
         let Some(i) = self.entries.iter().position(|e| e.id == id) else {
             // Its seat has just gone to another.
-            return false;
+            return Err(SocketLimit::All);
         };
         let ip = self.entries[i].ip;
-        let open = || self.entries.iter().filter(|e| e.doing == Doing::Open);
-        let theirs = open().filter(|e| e.ip.is_loopback() == ip.is_loopback());
-        let may = theirs.count() < sockets.most.unwrap_or(limits.total / 2)
-            && open().filter(|e| one_host(e.ip) == one_host(ip)).count() < sockets.per_address;
-        if may {
-            self.entries[i].doing = Doing::Open;
+        let most = sockets.most.unwrap_or(limits.total / 2);
+        let open = |of: &dyn Fn(IpAddr) -> bool| {
+            let open = self.entries.iter().filter(|e| e.doing == Doing::Open);
+            open.filter(|e| of(e.ip)).count()
+        };
+        if open(&|of| of == ip) >= sockets.per_address {
+            return Err(SocketLimit::Address);
         }
-        may
+        if open(&|of| of.is_loopback() == ip.is_loopback()) >= most {
+            return Err(SocketLimit::All);
+        }
+        // Never fewer than one address may have.
+        let subnet = (most / 2).max(sockets.per_address);
+        if ipv6_subnet(ip).is_some() && open(&|of| neighbours(of, ip)) >= subnet {
+            return Err(SocketLimit::Subnet);
+        }
+        self.entries[i].doing = Doing::Open;
+        Ok(())
     }
 
     /// The entry that gives its seat up to a newcomer from `ip`, if one
@@ -203,19 +225,19 @@ impl Table {
             (!subnet_full || same(e))
                 && (ip.is_loopback() || !e.ip.is_loopback() || (!others_full && local > own))
         };
-        // Hosts are weighed against each other, an IPv6 /64 as one; within
-        // the newcomer's own /64 its addresses are.
+        // Hosts are weighed against each other ([`one_host`]); within the
+        // newcomer's own /64 its addresses are.
         let mut hosts = HashMap::new();
         for e in &self.entries {
             *hosts.entry(one_host(e.ip)).or_insert(0usize) += 1;
         }
         let of_host = |ip: IpAddr| hosts.get(&one_host(ip)).copied().unwrap_or(0);
-        let weigh = |e: &Entry| match one_host(e.ip) == one_host(ip) {
+        let weigh = |e: &Entry| match neighbours(e.ip, ip) {
             true => (self.seats.held(e.ip), mine),
             false => (of_host(e.ip), of_host(ip)),
         };
         let since = now.checked_sub(rule.after)?;
-        let (gone, held) = self
+        let (gone, weight) = self
             .entries
             .iter()
             .enumerate()
@@ -239,13 +261,13 @@ impl Table {
                 // any stranger.
                 let held = self.seats.held(e.ip);
                 let order = (rank, weight, held, Reverse((from, i)));
-                (weight >= mine + 2).then_some((order, i, held))
+                (weight >= mine + 2).then_some((order, i, weight))
             })
             .max_by_key(|&(order, ..)| order)
-            .map(|(_, i, held)| (i, held))?;
-        // What one of many costs its address is little: free. Else who has
+            .map(|(_, i, weight)| (i, weight))?;
+        // What one of many costs its host is little: free. Else who has
         // a few could lose them as fast as anybody comes.
-        (held >= many || self.pay(ip, mine == 0, rule, now)).then_some(gone)
+        (weight >= many || self.pay(ip, mine == 0, rule, now)).then_some(gone)
     }
 
     /// Takes one from the budget of the newcomer's address and from that of
@@ -334,9 +356,9 @@ impl Seat {
         self.set(Doing::Busy);
     }
 
-    /// It becomes a WebSocket, and keeps its seat until it ends; false when
-    /// there are as many as there may be.
-    pub(crate) fn open(&self, limits: &SeatLimits, sockets: &Sockets) -> bool {
+    /// It becomes a WebSocket, and keeps its seat until it ends; or which
+    /// limit keeps it from that.
+    pub(crate) fn open(&self, limits: &SeatLimits, sockets: &Sockets) -> Result<(), SocketLimit> {
         self.places.table().open(self.id, limits, sockets)
     }
 
@@ -454,11 +476,11 @@ mod tests {
         // Two at once, and one more each half second.
         assert!(t.take(ip(100), 5000).is_some() && t.take(ip(100), 5000).is_some());
         assert_eq!(t.take(ip(100), 5499), None);
-        // Another address has its own; an IPv6 /64 is one.
+        // Another address has its own; an IPv6 /64 has sixteen, by parts.
         assert!(t.take(ip(101), 5499).is_some());
         let six = |n: u16| IpAddr::from([0x2001, 0xdb8, 0, 0, 0, 0, 0, n]);
-        assert!(t.take(six(1), 5499).is_some() && t.take(six(2), 5499).is_some());
-        assert_eq!(t.take(six(3), 5499), None);
+        assert!(t.take(six(1), 5499).is_some() && t.take(six(17), 5499).is_some());
+        assert_eq!(t.take(six(33), 5499), None);
         assert!(t.take(ip(100), 5500).is_some());
         // All together: 32, of which most came back since.
         let came = (0..100).filter(|n| t.take(ip(102 + n), 5500).is_some());
@@ -671,7 +693,7 @@ mod tests {
             t.3.loopback = None;
             for n in 0..256 {
                 let id = t.take(far(n / 16), 0).unwrap();
-                assert!(t.0.open(id, &t.2, &SOCKETS));
+                assert!(t.0.open(id, &t.2, &SOCKETS).is_ok());
             }
             for n in 0..252 {
                 assert!(t.take(far(1000 + n % others), 0).is_some());
@@ -694,7 +716,7 @@ mod tests {
         t.3.loopback = None;
         let mut open = |ip: IpAddr| {
             let id = t.take(ip, 0).unwrap();
-            (id, t.0.open(id, &t.2, &SOCKETS))
+            (id, t.0.open(id, &t.2, &SOCKETS).is_ok())
         };
         for n in 0..15 {
             assert!((0..16).all(|_| open(ip(n)).1));
@@ -711,8 +733,8 @@ mod tests {
         // One ends, and there is room for one.
         let theirs = t.0.entries.iter().find(|e| e.ip == ip(100)).unwrap().id;
         t.0.leave(theirs);
-        assert!(t.0.open(id, &t.2, &SOCKETS));
-        assert!(!t.0.open(theirs, &t.2, &SOCKETS));
+        assert!(t.0.open(id, &t.2, &SOCKETS).is_ok());
+        assert!(!t.0.open(theirs, &t.2, &SOCKETS).is_ok());
     }
 
     /// The shape: one machine that gives itself all the IPv6 addresses it
@@ -733,15 +755,48 @@ mod tests {
         let came = t.take(ip(1), 5000);
         assert!(came.is_some() && t.take(six(3, 1), 5000).is_some());
         assert_eq!(t.take(six(1, 999), 5000), None);
-        assert!(t.0.open(came.unwrap(), &t.2, &SOCKETS));
+        // Twice as many at once as a browser opens: the /64 holds many,
+        // though each of its addresses has one.
+        assert!((0..12).all(|_| t.take(ip(2), 5000).is_some()));
+        assert!(t.0.open(came.unwrap(), &t.2, &SOCKETS).is_ok());
         let open = |t: &mut At, net| {
             let theirs = |e: &&Entry| ipv6_subnet(e.ip) == ipv6_subnet(six(net, 0));
             let ids: Vec<u64> = t.0.entries.iter().filter(theirs).map(|e| e.id).collect();
             let limits = t.2;
             ids.iter()
-                .filter(|id| t.0.open(**id, &limits, &SOCKETS))
+                .filter(|id| t.0.open(**id, &limits, &SOCKETS).is_ok())
                 .count()
         };
-        assert_eq!((open(&mut t, 1), open(&mut t, 2)), (16, 16));
+        assert_eq!((open(&mut t, 1), open(&mut t, 2)), (128, 127));
+    }
+
+    /// An honest site: fifty pages and controllers in one /64, which open
+    /// six connections each at once, and two WebSockets.
+    #[tokio::test]
+    async fn an_honest_site_in_one_ipv6_subnet() {
+        let six = |n: u16| IpAddr::from([0x2001, 0xdb8, 0, 1, 0, 0, 0, n]);
+        let mut t = At::new();
+        t.2 = SeatLimits::default();
+        t.3.loopback = None;
+        let mut open = 0;
+        for client in 1..=50 {
+            let ids: Vec<_> = (0..6).filter_map(|_| t.take(six(client), 0)).collect();
+            assert_eq!(ids.len(), 6, "{client}");
+            open += ids[..2]
+                .iter()
+                .filter(|id| t.0.open(**id, &t.2, &SOCKETS).is_ok())
+                .count();
+        }
+        assert_eq!(open, 100);
+        // Beside a crowd that fills the rest, which is the one to give way.
+        for n in 0..508 {
+            t.take(ip((n % 4) as u8), 1);
+        }
+        assert_eq!(t.0.seats.total(), 508);
+        for client in 51..=100 {
+            assert!(t.take(six(client), 5000).is_some(), "{client}");
+        }
+        let site = |e: &&Entry| e.ip.is_ipv6();
+        assert_eq!(t.0.entries.iter().filter(site).count(), 350);
     }
 }

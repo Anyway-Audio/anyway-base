@@ -121,7 +121,9 @@ repository and are in
   seconds. A few seats are loopback's alone
   (`Server::loopback_seats`).
 - `anyway-http`: at most half of an API listener's seats are WebSockets,
-  and 16 of one address or IPv6 /64 (`Server::websockets`); one more is told 503. The
+  16 of one address, and half of all of one IPv6 /64
+  (`Server::websockets`); one more is told 503 and the program is told for
+  its log (`Server::websocket_refusals`). The
   plain-text body of a refusal is now its reason, not the status's name.
 - `anyway-http`: `Server::counters` counts what a listener turned away:
   peers, connections, requests, handshakes, and connections closed for

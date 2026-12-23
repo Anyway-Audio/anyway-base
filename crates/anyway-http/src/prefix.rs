@@ -129,13 +129,36 @@ pub fn ipv6_subnet(ip: IpAddr) -> Option<IpPrefix> {
     }
 }
 
+/// As how many addresses an IPv6 /64 counts, at most, where hosts are
+/// weighed against each other.
+#[cfg(feature = "tokio")]
+const SUBNET_COUNTS_AS: u8 = 16;
+
 /// What counts as one host where hosts are weighed against each other: an
-/// address, but all of an IPv6 /64, as a machine gives itself as many of
-/// these as it likes. Written as an address.
+/// IPv4 address; of an IPv6 /64, a sixteenth of its addresses. A machine
+/// gives itself as many of these as it likes, so they cannot each count;
+/// but a LAN is commonly one /64, with every page and controller of a plant
+/// in it, so it cannot count as one address either. Written as an address.
 #[cfg(feature = "tokio")]
 pub(crate) fn one_host(ip: IpAddr) -> IpAddr {
     let ip = canonical(ip);
-    ipv6_subnet(ip).map_or(ip, |subnet| subnet.addr())
+    match (ip, ipv6_subnet(ip).map(|subnet| subnet.addr())) {
+        (IpAddr::V6(own), Some(IpAddr::V6(subnet))) => {
+            let [.., a, b, c, d, e, f, g, h] = own.octets();
+            let part = [a, b, c, d, e, f, g, h]
+                .iter()
+                .fold(0u8, |n, o| n.wrapping_add(*o));
+            let part = part % SUBNET_COUNTS_AS;
+            IpAddr::V6((u128::from(subnet) | u128::from(part)).into())
+        }
+        _ => ip,
+    }
+}
+
+/// Whether two addresses are one, or of one IPv6 /64.
+#[cfg(feature = "tokio")]
+pub(crate) fn neighbours(a: IpAddr, b: IpAddr) -> bool {
+    canonical(a) == canonical(b) || (ipv6_subnet(a).is_some() && ipv6_subnet(a) == ipv6_subnet(b))
 }
 
 #[cfg(feature = "tokio")]

@@ -99,9 +99,9 @@ impl State {
     fn whose(&self, of: usize, now: Instant) -> Option<usize> {
         let strangers = self.given % STRANGERS_TURN == STRANGERS_TURN - 1;
         let order = |w: &Waiter| {
-            // An IPv6 /64 as a whole takes turns with every other address,
-            // and in it its addresses with each other: a host can give
-            // itself as many of these as it likes.
+            // An IPv6 /64 takes turns with other addresses as 16 of them
+            // ([`one_host`]), and in it its addresses with each other: a
+            // host can give itself as many of these as it likes.
             let last = |ip: &IpAddr| self.turns.get(ip).copied().unwrap_or(0);
             let known = self.known(w.ip, now);
             (known == strangers, last(&one_host(w.ip)), last(&w.ip), w.id)
@@ -367,15 +367,16 @@ mod tests {
         assert_eq!((at(local), at("::1".parse().unwrap())), (0, 0));
     }
 
-    /// A host with IPv6 addresses without end takes turns as one.
+    /// A host with IPv6 addresses without end takes turns as 16.
     #[tokio::test(start_paused = true)]
-    async fn an_ipv6_subnet_is_one_among_the_others() {
+    async fn an_ipv6_subnet_is_sixteen_among_the_others() {
         let turns = Turns::new(10, 1);
         let six = |net: u16, n: u16| IpAddr::from([0x2001, 0xdb8, 0, net, 0, 0, 0, n]);
         let mut asks: Vec<_> = (0..100).map(|n| six(1, n)).collect();
         asks.extend([ip(1), six(2, 1)]);
         let log = who(&all_ask(&turns, asks).await);
-        assert_eq!(log[..3], [six(1, 0), ip(1), six(2, 1)]);
+        let at = |of: IpAddr| log.iter().position(|ip| *ip == of).unwrap();
+        assert!(at(ip(1)) <= 16 && at(six(2, 1)) <= 17, "{log:?}");
     }
 
     #[tokio::test]
@@ -458,5 +459,27 @@ mod tests {
         let log = all_ask(&turns, (0..100).map(far).chain([ip(1)])).await;
         let at = log.iter().find(|(of, _)| *of == ip(1)).unwrap().1;
         assert!((10_000..10_300).contains(&at), "{at}");
+    }
+
+    /// An honest site: fifty clients in one /64 that ask at once, beside ten
+    /// addresses that never stop asking.
+    #[tokio::test(start_paused = true)]
+    async fn an_honest_site_in_one_ipv6_subnet() {
+        let turns = Turns::new(10, 20);
+        for n in 0..10 {
+            for _ in 0..30 {
+                let turns = turns.clone();
+                tokio::spawn(async move {
+                    loop {
+                        turns.turn(ip(n)).await;
+                    }
+                });
+            }
+        }
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        let six = |n: u16| IpAddr::from([0x2001, 0xdb8, 0, 1, 0, 0, 0, n]);
+        let log = all_ask(&turns, (1..=50).map(six)).await;
+        let last = log.iter().map(|(_, at)| *at).max().unwrap();
+        assert!(last < 10_000, "{last}");
     }
 }

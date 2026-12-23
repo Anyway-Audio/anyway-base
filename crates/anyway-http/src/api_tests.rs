@@ -650,7 +650,7 @@ fn room_among_the_handshakes() {
     let of = |n: usize| six(1 + (n % 2) as u16, n);
     held.iter_mut().enumerate().for_each(|(n, h)| h.ip = of(n));
     assert_eq!(room(&held, ip(1), false), Room::Of(MAX_HANDSHAKES - 1));
-    assert_eq!(room(&held, six(3, 1), false), Room::Of(MAX_HANDSHAKES - 1));
+    assert!(matches!(room(&held, six(3, 1), false), Room::Of(_)));
     assert_eq!(room(&held, six(1, 9999), false), Room::None);
 }
 
@@ -701,7 +701,12 @@ async fn websockets_are_bounded() {
             }))
         }
     }
-    let make = |s: Server<Keeps>| s.websockets(3, 2);
+    let said = Arc::new(Mutex::new(Vec::new()));
+    let log = said.clone();
+    let make = |s: Server<Keeps>| {
+        s.websockets(3, 2)
+            .websocket_refusals(move |r| log.lock().unwrap().push(r.to_string()))
+    };
     let (at, counters, task) = run(Keeps, make, ApiOptions::default()).await;
     let ws = format!("GET /ws HTTP/1.1\r\nHost: 127.0.0.1\r\n{UPGRADE}\r\n");
     let mut open = Vec::new();
@@ -714,12 +719,21 @@ async fn websockets_are_bounded() {
     assert_eq!(status(&refused), "503");
     assert!(refused.contains("\r\nRetry-After: 5\r\n"), "{refused}");
     assert!(
-        refused.ends_with("too many WebSockets are open"),
+        refused.ends_with("too many WebSockets are open from this address"),
         "{refused}"
     );
     assert_eq!(status(&ask(at, LAST).await), "200");
     let counts = counters.read();
     assert_eq!((counts.websockets, counts.refused()), (1, 1));
+    // Once in the log, with who and why, however often it tries.
+    assert_eq!(status(&ask(at, &ws).await), "503");
+    let lines = said.lock().unwrap().clone();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    let start = "WebSocket refused: too many WebSockets are open from this address; 127.0.0.1:";
+    assert!(
+        lines[0].starts_with(start) && lines[0].ends_with(", 1 since last said"),
+        "{lines:?}"
+    );
     // Another address has room for one: three in all.
     if let Some(mut c) = from("127.0.0.2", at).await {
         assert_eq!(next(&mut c, &ws).await.as_deref(), Some("101"));
@@ -731,4 +745,34 @@ async fn websockets_are_bounded() {
     let mut c = TcpStream::connect(at).await.unwrap();
     assert_eq!(next(&mut c, &ws).await.as_deref(), Some("101"));
     task.abort();
+}
+
+/// An honest site: fifty clients in one /64 that open six connections each
+/// at once. Every one of them has a place, whoever came first.
+#[cfg(feature = "tls")]
+#[test]
+fn an_honest_site_has_waiting_places() {
+    let six = |n: u16| std::net::IpAddr::from([0x2001, 0xdb8, 0, 1, 0, 0, 0, n]);
+    let mut held: Vec<Held> = Vec::new();
+    for client in 1..=50 {
+        for _ in 0..6 {
+            let of = match room(&held, six(client), false) {
+                Room::Free => None,
+                Room::Of(i) => Some(i),
+                Room::None => continue,
+            };
+            of.map(|i| held.remove(i));
+            held.push(Held {
+                ip: six(client),
+                known: false,
+                silent: true,
+                turned: false,
+                slow: false,
+            });
+        }
+    }
+    let least = (1..=50)
+        .map(|c| held.iter().filter(|h| h.ip == six(c)).count())
+        .min();
+    assert!(least >= Some(2), "{least:?} of {}", held.len());
 }

@@ -46,14 +46,15 @@
 //!
 //! - when that address holds at least two more than the newcomer's: an
 //!   address's only connection is never taken, or strangers with many
-//!   addresses could throw everybody out. An IPv6 /64 counts as one address
-//!   here, since a machine gives itself as many of these as it likes; for a
-//!   newcomer of the same /64 its addresses count;
+//!   addresses could throw everybody out. An IPv6 /64 counts as 16
+//!   addresses here, since a machine gives itself as many as it likes, but
+//!   a plant may have all of its machines in one; for a newcomer of the
+//!   same /64 its addresses count;
 //! - when it has waited [`IDLE_PROTECTED`], so that a client that has just
 //!   connected has time to ask;
 //! - from an address that holds fewer than 8, [`EVICTIONS_PER_SECOND`]
 //!   times in a second for one newcomer's address (an IPv6 /64 counts as
-//!   one) and 16 times that for all newcomers together that hold no seat,
+//!   16) and 16 times that for all newcomers together that hold no seat,
 //!   and again for all that hold some. From one that holds 8 or more there
 //!   is no such limit;
 //! - and never while its request is being answered, nor once it is a
@@ -74,10 +75,12 @@
 //! everybody is loopback.
 //!
 //! **WebSockets** may hold half of the seats, [`WEBSOCKETS_PER_ADDRESS`] of
-//! one address or IPv6 /64 ([`Server::websockets`]), since none is ever
-//! taken from them. One more is told 503 with the reason (which a program can read; a
-//! browser tells its page only that the WebSocket failed) and counted
-//! ([`Counts::websockets`]).
+//! one address, and those of one IPv6 /64 half of that half
+//! ([`Server::websockets`]), since none is ever taken from them. One more
+//! is told 503 with the reason. A program can read it, but a browser tells
+//! its page only that the WebSocket failed: so it is counted
+//! ([`Counts::websockets`]), and the program is told for its log
+//! ([`Server::websocket_refusals`]).
 //!
 //! What stays possible: some 270 addresses, 16 of them with WebSockets and
 //! the others with one connection each, keep newcomers out for as long as
@@ -87,7 +90,7 @@
 //! are called on the runtime's blocking threads, at most
 //! [`MAX_HANDLERS`] at once, so they may wait for a lock or write a file.
 //! The others wait, and addresses take turns: the next is a request of the
-//! one that has had none for the longest (an IPv6 /64 counts as one).
+//! one that has had none for the longest (an IPv6 /64 counts as 16).
 //! One that panics is a 500, and its connection ends. When the client goes,
 //! or the server is dropped, a call that has begun runs to its end: a
 //! thread cannot be stopped safely, so there is no limit on its time. One
@@ -135,6 +138,7 @@ use crate::head::{Response, encode, reason};
 use crate::hosts::HostList;
 use crate::io::{Pieces, ReadError, read_telling, write_all};
 use crate::peers::PeerFilter;
+pub use crate::places::SocketLimit;
 use crate::places::{Eviction, Places, Seat, Sockets};
 use crate::prefix::canonical;
 use crate::seats::SeatLimits;
@@ -158,9 +162,10 @@ pub const IDLE_PROTECTED: Duration = Duration::from_secs(1);
 /// The most connections of addresses that hold only a few that are closed
 /// in one second for the newcomers of one address ([`Server::evictions`]).
 pub const EVICTIONS_PER_SECOND: u32 = 4;
-/// The most WebSockets of one address, or of one IPv6 /64
-/// ([`Server::websockets`]).
+/// The most WebSockets of one address ([`Server::websockets`]).
 pub const WEBSOCKETS_PER_ADDRESS: usize = 16;
+/// How often refused WebSockets are told of ([`Server::websocket_refusals`]).
+pub const REFUSALS_TOLD_EVERY: Duration = Duration::from_secs(10);
 /// How many answers of the service are worked out at once
 /// ([`Server::handlers`]).
 pub const MAX_HANDLERS: usize = 16;
@@ -396,13 +401,13 @@ struct Held {
 ///   not, if that is two more than the newcomer's has.
 /// - Else, for a known address that has none, the latest stranger's.
 ///
-/// A host is an address, or an IPv6 /64; within the newcomer's own /64 its
-/// addresses are weighed. The only place of a host whose client answers is
+/// A host is an address, and an IPv6 /64 counts as 16 of them; within the
+/// newcomer's own /64 its addresses are weighed. The only place of a host whose client answers is
 /// so taken by nobody, but a stranger's for the first of a known address.
 /// One that has had its turn gives way only when it is slow.
 #[cfg(feature = "tls")]
 fn room(held: &[Held], ip: std::net::IpAddr, known: bool) -> Room {
-    use crate::prefix::{ipv6_subnet, one_host};
+    use crate::prefix::{ipv6_subnet, neighbours, one_host};
     use std::cmp::Reverse;
     let local = ip.is_loopback();
     let ours = || {
@@ -417,7 +422,7 @@ fn room(held: &[Held], ip: std::net::IpAddr, known: bool) -> Room {
     }
     let of_address = |ip| addresses.get(&ip).copied().unwrap_or(0);
     let of_host = |ip| hosts.get(&one_host(ip)).copied().unwrap_or(0);
-    let same = |h: &Held| one_host(h.ip) == one_host(ip);
+    let same = |h: &Held| neighbours(h.ip, ip);
     let mine = of_address(ip);
     // What another has, and what the newcomer has to be weighed with it.
     let weigh = |h: &Held| match same(h) {
@@ -432,7 +437,8 @@ fn room(held: &[Held], ip: std::net::IpAddr, known: bool) -> Room {
         true => LOOPBACK_HANDSHAKES,
         false => MAX_HANDSHAKES,
     };
-    let crowded = !local && ipv6_subnet(ip).is_some() && of_host(ip) >= most / 2;
+    let near = ours().filter(|(_, h)| same(h)).count();
+    let crowded = !local && ipv6_subnet(ip).is_some() && near >= most / 2;
     if ours().count() < most && !crowded {
         return Room::Free;
     }
@@ -492,6 +498,7 @@ struct Ctx<S> {
     places: Places,
     eviction: Eviction,
     sockets: Sockets,
+    refusals: Refusals,
     /// The service's answers being worked out.
     handlers: Handlers,
     refusing: Arc<AtomicUsize>,
@@ -512,6 +519,7 @@ impl<S> Clone for Ctx<S> {
             places: self.places.clone(),
             eviction: self.eviction,
             sockets: self.sockets,
+            refusals: self.refusals.clone(),
             handlers: self.handlers.clone(),
             refusing: self.refusing.clone(),
             counters: self.counters.clone(),
@@ -542,6 +550,7 @@ impl<S: Service> Server<S> {
                     most: None,
                     per_address: WEBSOCKETS_PER_ADDRESS,
                 },
+                refusals: Refusals::default(),
                 handlers: Handlers::new(MAX_HANDLERS, HANDLER_SLOW),
                 refusing: Arc::new(AtomicUsize::new(0)),
                 counters: Arc::default(),
@@ -600,8 +609,7 @@ impl<S: Service> Server<S> {
 
     /// The most WebSockets: `most` in all (default half of the seats), and
     /// `per_address` of one address (default [`WEBSOCKETS_PER_ADDRESS`]).
-    /// **An IPv6 /64 counts as one address**, and a LAN is commonly one: a
-    /// plant whose controllers come by IPv6 needs a higher number here.
+    /// One IPv6 /64 may have half of `most`, as a LAN is commonly one.
     /// One more is told 503 before the service is asked. Loopback's are
     /// counted apart, as many again, so that others' never keep the
     /// machine's own page out.
@@ -613,6 +621,19 @@ impl<S: Service> Server<S> {
             most: Some(most),
             per_address,
         };
+        self
+    }
+
+    /// Has `report` told of refused WebSockets, for the program's log: the
+    /// first at once, then at most every [`REFUSALS_TOLD_EVERY`], with how
+    /// many there were. A program should give one: a browser says to its
+    /// page only that the WebSocket failed, so nobody at the page can know
+    /// why. Called on a connection's task: it must not block.
+    pub fn websocket_refusals(
+        mut self,
+        report: impl Fn(&WebSocketRefused) + Send + Sync + 'static,
+    ) -> Server<S> {
+        self.ctx.refusals.report = Some(Arc::new(report));
         self
     }
 
@@ -911,6 +932,73 @@ impl<S: Service> Ctx<S> {
     }
 }
 
+impl SocketLimit {
+    fn reason(self) -> &'static str {
+        match self {
+            SocketLimit::Address => "too many WebSockets are open from this address",
+            SocketLimit::Subnet => "too many WebSockets are open from this IPv6 /64",
+            SocketLimit::All => "too many WebSockets are open",
+        }
+    }
+}
+
+/// WebSockets refused, for the program's log ([`Server::websocket_refusals`]).
+/// Its `Display` is one line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct WebSocketRefused {
+    /// Who asked for the latest.
+    pub peer: SocketAddr,
+    /// The limit that kept it out.
+    pub limit: SocketLimit,
+    /// How many were refused since the last time this was told, this one
+    /// counted.
+    pub since: u64,
+}
+
+impl std::fmt::Display for WebSocketRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let WebSocketRefused { peer, limit, since } = self;
+        write!(
+            f,
+            "WebSocket refused: {}; {peer}, {since} since last said",
+            limit.reason()
+        )
+    }
+}
+
+type RefusalReport = dyn Fn(&WebSocketRefused) + Send + Sync;
+
+/// Tells the program of refused WebSockets, the first at once and the rest
+/// together, so that a page that tries again and again does not fill a log.
+#[derive(Clone, Default)]
+struct Refusals {
+    report: Option<Arc<RefusalReport>>,
+    /// When it was told last, and how many were refused since.
+    last: Arc<std::sync::Mutex<(Option<tokio::time::Instant>, u64)>>,
+}
+
+impl Refusals {
+    fn tell(&self, peer: SocketAddr, limit: SocketLimit) {
+        let Some(report) = &self.report else {
+            return;
+        };
+        let since = {
+            let mut last = self.last.lock().unwrap_or_else(|e| e.into_inner());
+            last.1 += 1;
+            if last
+                .0
+                .is_some_and(|told| told.elapsed() < REFUSALS_TOLD_EVERY)
+            {
+                return;
+            }
+            last.0 = Some(tokio::time::Instant::now());
+            std::mem::take(&mut last.1)
+        };
+        report(&WebSocketRefused { peer, limit, since });
+    }
+}
+
 /// Why the service gave no answer.
 enum Unanswered {
     /// Every place is held by a call that has run too long.
@@ -924,10 +1012,10 @@ async fn connection<S: Service>(stream: Conn, peer: SocketAddr, seat: &Seat, ctx
     let Some((request, carry)) = requests(&mut stream, peer, local, seat, ctx).await else {
         return goodbye(&mut stream).await;
     };
-    if !seat.open(&ctx.options.seats, &ctx.sockets) {
+    if let Err(limit) = seat.open(&ctx.options.seats, &ctx.sockets) {
         count(&ctx.counters.websockets);
-        let why = "too many WebSockets are open";
-        let mut answer = ctx.service.refusal(503, why);
+        ctx.refusals.tell(peer, limit);
+        let mut answer = ctx.service.refusal(503, limit.reason());
         let after = HANDLER_SLOW.as_secs().to_string();
         answer.headers.push(("Retry-After", after));
         ctx.send(&mut stream, answer, true).await;
