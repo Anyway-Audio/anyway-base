@@ -41,6 +41,15 @@ repository and are in
 - `anyway-http`: after the last answer of a connection an API's server reads
   on for up to a second until its client closes, so that the answer is not
   lost when the client was still sending.
+- `anyway-http`, **a program that moves to this server must**:
+  - say in `Service::longest_answer` how long the answer to a change may
+    be, where that can be over 64 KiB. A registry answers a `POST` with the
+    resource it was sent, so it says the length of the request's body and
+    what it adds. Without that its client gets the status and no body;
+  - change nothing for a `GET`, `HEAD` or `OPTIONS`, nor in
+    `Service::upgrade`: the client can be told 503 or 404 afterwards;
+  - set `Limits::answer` where a list can be over 1,000,000 bytes, as one
+    that grows with the number of devices.
 - **Security** `anyway-http`: a client may send 8 KiB before its TLS
   handshake is done, and is closed after that. In 0.1.0-beta.11 it could
   have the server keep 64 KiB of a first message that never ended, about
