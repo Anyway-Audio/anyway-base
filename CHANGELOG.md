@@ -12,6 +12,24 @@ repository and are in
 
 ## Unreleased
 
+- `anyway-conformance`: `ptp.records-kept`, `ptp.stated-interval`,
+  `ptp.listen-floor` and `ptp.first-delay-req` have a switch,
+  `--conformance`: off under strict in Anyway Stream from 0.1.0-beta.11.
+  A product that takes this version must carry the rows out, or show them
+  as residual.
+- `anyway-conformance`: `ptp.priority2-fixed`, `ptp.leap-flags`,
+  `st2059-2.fixed-values` and `st2059-2.pdelay-interval` are retired for
+  Anyway Stream from 0.1.0-beta.11. `st2059-2.fixed-values` names
+  priority1 and priority2 too, which could not be set before that. `ptp.port-states` names the states that are missing:
+  FAULTY, DISABLED and PASSIVE.
+- `anyway-conformance`: `nmos.second-leg` is retired for Anyway Route from
+  0.1.0-beta.4: a Receiver's second leg is received.
+- `anyway-conformance`: `nmos.no-reapply` says what is left of it in
+  Anyway Route from 0.1.0-beta.4: the same activation again starts the
+  stream again, with a bound on how often.
+- `anyway-conformance`: `aes67.late-burst` is against ST 2110-31 5.6 too,
+  which asks for the sender timing of AES67 7.5. Strict for `st2110-31`
+  alone now turns it off, and a statement for ST 2110-31 has to name it.
 - `anyway-dns`, browsing: **devices that lose their power give their
   places to new ones.** An instance's SRV and address live two minutes,
   its PTR and TXT 75, and until those ran out it held its place in a full

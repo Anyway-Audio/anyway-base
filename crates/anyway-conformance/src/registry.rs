@@ -354,6 +354,7 @@ const AES67: &str = "AES67-2023";
 const PTP: &str = "IEEE 1588-2019";
 const ST2059: &str = "ST 2059-2:2021";
 const ST2110_10: &str = "ST 2110-10:2022";
+const ST2110_31: &str = "ST 2110-31:2022";
 const RFC2974: &str = "RFC 2974";
 const IS04: &str = "AMWA IS-04 v1.3";
 const IS05: &str = "AMWA IS-05 v1.1, v1.2";
@@ -422,6 +423,9 @@ const fn default_on(mut row: Departure, products: Products) -> Departure {
     row.default_on = products;
     row
 }
+
+/// Anyway Stream alone, from the release after 0.1.0-beta.10.
+const STREAM_GAPS: &[(Product, &str)] = &[(Product::Stream, "0.1.0-beta.11")];
 
 /// How many rows the registry has.
 pub const DEPARTURE_COUNT: usize = DEPARTURES.len();
@@ -619,7 +623,10 @@ pub const DEPARTURES: &[Departure] = &[
         "S29",
         Kind::D,
         STREAM.with(ROUTE),
-        &[row(St::Aes67, AES67, "7.5", "7.5-5", Shall)],
+        &[
+            row(St::Aes67, AES67, "7.5", "7.5-5", Shall),
+            cl(St::St2110_31, ST2110_31, "5.6", Shall),
+        ],
         "a sender woken late sends every packet that is due, up to 100 ms late",
         "a packet later than 17 packet times, or 17 ms if less, is skipped",
         "A receiver whose buffer is deep enough loses nothing; a skip is a gap for every one",
@@ -755,56 +762,68 @@ pub const DEPARTURES: &[Departure] = &[
         ),
         "Off under strict in Stream from 0.1.0-beta.10",
     ),
-    d(
-        "ptp.records-kept",
-        "(none)",
-        Kind::D,
-        STREAM.with(ROUTE),
-        &[
-            cl(St::Ptp, PTP, "9.3.2.3", Shall),
-            cl(St::Ptp, PTP, "9.5.3", Shall),
-        ],
-        "masters weighed and not chosen are remembered, 16 at most and for 64 s; when the master is lost the best of them is followed, and a new one takes the place of the oldest not yet qualified",
-        "the records not chosen are deleted, and an Announce from a new master is discarded when the list is full",
-        "The next best master is followed with no wait, and a flood of names does not fill the list for good",
-        None,
+    noted(
+        d(
+            "ptp.records-kept",
+            "(none)",
+            Kind::D,
+            STREAM.with(ROUTE),
+            &[
+                cl(St::Ptp, PTP, "9.3.2.3", Shall),
+                cl(St::Ptp, PTP, "9.5.3", Shall),
+            ],
+            "masters weighed and not chosen are remembered, 16 at most and for 64 s; when the master is lost the best of them is followed, and a new one takes the place of the oldest not yet qualified",
+            "the records not chosen are deleted, and an Announce from a new master is discarded when the list is full",
+            "The next best master is followed with no wait, and a flood of names does not fill the list for good",
+            Some("--conformance"),
+        ),
+        "Off under strict in Stream from 0.1.0-beta.11",
     ),
-    d(
-        "ptp.stated-interval",
-        "(none)",
-        Kind::D,
-        STREAM.with(ROUTE),
-        &[
-            cl(St::Ptp, PTP, "I.3.3", Shall),
-            cl(St::Ptp, PTP, "I.4.3", Shall),
-            cl(St::Ptp, PTP, "9.2.6.12", Shall),
-        ],
-        "the receipt timeout and the foreign-master window are counted in the interval the master states: the option of 17.8, always on",
-        "the clock's own logAnnounceInterval, and the option off until asked for",
-        "A master at another rate is neither dropped early nor kept late",
-        None,
+    noted(
+        d(
+            "ptp.stated-interval",
+            "(none)",
+            Kind::D,
+            STREAM.with(ROUTE),
+            &[
+                cl(St::Ptp, PTP, "I.3.3", Shall),
+                cl(St::Ptp, PTP, "I.4.3", Shall),
+                cl(St::Ptp, PTP, "9.2.6.12", Shall),
+            ],
+            "the receipt timeout and the foreign-master window are counted in the interval the master states: the option of 17.8, always on",
+            "the clock's own logAnnounceInterval, and the option off until asked for",
+            "A master at another rate is neither dropped early nor kept late",
+            Some("--conformance"),
+        ),
+        "Off under strict in Stream from 0.1.0-beta.11",
     ),
-    d(
-        "ptp.listen-floor",
-        "(none)",
-        Kind::D,
-        STREAM.with(ROUTE),
-        &[cl(St::Ptp, PTP, "9.2.6.12", Shall)],
-        "a clock that starts listens for 6 s at least before it serves",
-        "it serves when its receipt timeout expires",
-        "One lost Announce is not enough to serve beside a real master",
-        None,
+    noted(
+        d(
+            "ptp.listen-floor",
+            "(none)",
+            Kind::D,
+            STREAM.with(ROUTE),
+            &[cl(St::Ptp, PTP, "9.2.6.12", Shall)],
+            "a clock that starts listens for 6 s at least before it serves",
+            "it serves when its receipt timeout expires",
+            "One lost Announce is not enough to serve beside a real master",
+            Some("--conformance"),
+        ),
+        "Off under strict in Stream from 0.1.0-beta.11",
     ),
-    d(
-        "ptp.first-delay-req",
-        "(none)",
-        Kind::D,
-        STREAM.with(ROUTE),
-        &[cl(St::Ptp, PTP, "9.5.11.2", Shall)],
-        "a Delay_Req every second until a first path delay is held, also to a master that allows fewer",
-        "no more often, on average, than the master allows",
-        "A lost first answer does not hold the lock up, for 32 s at the slowest",
-        None,
+    noted(
+        d(
+            "ptp.first-delay-req",
+            "(none)",
+            Kind::D,
+            STREAM.with(ROUTE),
+            &[cl(St::Ptp, PTP, "9.5.11.2", Shall)],
+            "a Delay_Req every second until a first path delay is held, also to a master that allows fewer",
+            "no more often, on average, than the master allows",
+            "A lost first answer does not hold the lock up, for 32 s at the slowest",
+            Some("--conformance"),
+        ),
+        "Off under strict in Stream from 0.1.0-beta.11",
     ),
     Departure {
         retired: &[(Product::Stream, "0.1.0-beta.10")],
@@ -841,9 +860,9 @@ pub const DEPARTURES: &[Departure] = &[
         Kind::D,
         ROUTE,
         &[row(St::Nmos, IS05, "Behaviour", "5-BE-b", Shall)],
-        "an activation that changes nothing is answered and raises the version, and the stream is left as it is",
-        "the settings are applied again",
-        "A stream that plays is not interrupted",
+        "an activation that changes nothing starts the stream again, bounded: one in 30 s at most, and while it plays only the first of a run less than 30 s apart; one held back is answered 200 too",
+        "every activation applies the settings again",
+        "A controller that repeats itself does not keep a stream down",
         None,
     ),
     d(
@@ -1111,26 +1130,29 @@ pub const DEPARTURES: &[Departure] = &[
         Kind::G,
         STREAM.with(ROUTE),
         &[row(St::Ptp, PTP, "9.2.5", "A2", Unrated)],
-        "no PRE_MASTER, UNCALIBRATED or PASSIVE state",
+        "no FAULTY and no DISABLED state: a port whose network is gone sends nothing and tries again; no PASSIVE state, which only a clock of class 1 to 127 needs (figure 33): no command makes one, and a program that uses the library can",
         "the full state machine",
         "Not built",
         None,
     ),
-    d(
-        "ptp.time-source",
-        "A27, A29",
-        Kind::G,
-        STREAM.with(ROUTE),
-        &[
-            row(St::Ptp, PTP, "7.6.2.8", "A27", Unrated),
-            row(St::Ptp, PTP, "8.2.4.3", "A29", Unrated),
-        ],
-        "timeSource 0xA0 unless the program using the library says otherwise, also when \
+    noted(
+        d(
+            "ptp.time-source",
+            "A27, A29",
+            Kind::G,
+            STREAM.with(ROUTE),
+            &[
+                row(St::Ptp, PTP, "7.6.2.8", "A27", Unrated),
+                row(St::Ptp, PTP, "8.2.4.3", "A29", Unrated),
+            ],
+            "timeSource 0xA0 unless the program using the library says otherwise, also when \
          NTP keeps the clock; currentUtcOffsetValid asks that NTP keeps it and, since phase \
          2, that the offset is known",
-        "taken from the real source",
-        "Not built",
-        None,
+            "taken from the real source",
+            "Not built",
+            None,
+        ),
+        "Stream takes the system's time once, at the start, and no time service keeps it from then on, so NTP would be wrong; that a clock set so is INTERNAL_OSCILLATOR is our own reading of 1588-2019 Table 6",
     ),
     d(
         "aes67.p2p-profile",
@@ -1236,69 +1258,84 @@ pub const DEPARTURES: &[Departure] = &[
         ),
         "Its prefix is the product, as the design names it: no single clause is departed from",
     ),
-    noted(
-        d(
-            "ptp.leap-flags",
+    Departure {
+        retired: STREAM_GAPS,
+        ..noted(
+            d(
+                "ptp.leap-flags",
+                "(none)",
+                Kind::G,
+                STREAM.with(ROUTE),
+                &[cl(St::Ptp, PTP, "9.4", Shall)],
+                "on its own time a clock says leap59 and leap61 FALSE; a leap second the system's time \
+         service knows of is not read",
+                "a leap second that is known is announced ahead",
+                "Not built",
+                None,
+            ),
+            "Stream from 0.1.0-beta.10 announces the leap second of a master it has lost while it \
+         carries that master's time on; before, none in any case",
+        )
+    },
+    Departure {
+        retired: STREAM_GAPS,
+        ..d(
+            "ptp.priority2-fixed",
             "(none)",
             Kind::G,
             STREAM.with(ROUTE),
-            &[cl(St::Ptp, PTP, "9.4", Shall)],
-            "on its own time a clock says leap59 and leap61 FALSE; a leap second the system's time \
-         service knows of is not read",
-            "a leap second that is known is announced ahead",
+            &[cl(St::Ptp, PTP, "7.6.2.4", Shall)],
+            "priority2 is 128 when serving, and cannot be set",
+            "any value from 0 to 255",
             "Not built",
             None,
-        ),
-        "Stream from 0.1.0-beta.10 announces the leap second of a master it has lost while it \
-         carries that master's time on; before, none in any case",
-    ),
-    d(
-        "ptp.priority2-fixed",
-        "(none)",
-        Kind::G,
-        STREAM.with(ROUTE),
-        &[cl(St::Ptp, PTP, "7.6.2.4", Shall)],
-        "priority2 is 128 when serving, and cannot be set",
-        "any value from 0 to 255",
-        "Not built",
-        None,
-    ),
-    d(
-        "st2059-2.fixed-values",
-        "(none)",
-        Kind::G,
-        STREAM,
-        &[cl(St::St2059_2, ST2059, "6.5.2", Shall)],
-        "logAnnounceInterval and logSyncInterval cannot be set under the profile",
-        "each can be set within its range",
-        "Not built: the flags are refused, as this clock only follows there",
-        None,
-    ),
-    noted(
-        d(
-            "st2059-2.pdelay-interval",
+        )
+    },
+    Departure {
+        retired: STREAM_GAPS,
+        ..d(
+            "st2059-2.fixed-values",
             "(none)",
             Kind::G,
             STREAM,
             &[cl(St::St2059_2, ST2059, "6.5.2", Shall)],
-            "with peer delay, a Pdelay_Req every second unless set, and no faster",
-            "at the Sync interval unless set, up to 32 times slower",
+            "logAnnounceInterval, logSyncInterval, priority1 and priority2 cannot be set under the profile",
+            "each can be set within its range",
+            "Not built: the flags are refused, as this clock only follows there",
+            None,
+        )
+    },
+    Departure {
+        retired: STREAM_GAPS,
+        ..noted(
+            d(
+                "st2059-2.pdelay-interval",
+                "(none)",
+                Kind::G,
+                STREAM,
+                &[cl(St::St2059_2, ST2059, "6.5.2", Shall)],
+                "with peer delay, a Pdelay_Req every second unless set, and no faster",
+                "at the Sync interval unless set, up to 32 times slower",
+                "Not built",
+                None,
+            ),
+            "Peer delay is itself an option under the profile (6.4)",
+        )
+    },
+    Departure {
+        retired: &[(Product::Route, "0.1.0-beta.4")],
+        ..d(
+            "nmos.second-leg",
+            "(none)",
+            Kind::G,
+            ROUTE,
+            &[row(St::Nmos, IS05, "RTP Transport", "5-RTP-f", Shall)],
+            "a Receiver's second leg is shown, and accepted when set, and nothing is received on it",
+            "every parameter shown is used",
             "Not built",
             None,
-        ),
-        "Peer delay is itself an option under the profile (6.4)",
-    ),
-    d(
-        "nmos.second-leg",
-        "(none)",
-        Kind::G,
-        ROUTE,
-        &[row(St::Nmos, IS05, "RTP Transport", "5-RTP-f", Shall)],
-        "a Receiver's second leg is shown, and accepted when set, and nothing is received on it",
-        "every parameter shown is used",
-        "Not built",
-        None,
-    ),
+        )
+    },
     d(
         "nmos.source-port",
         "(none)",
