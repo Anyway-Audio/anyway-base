@@ -28,11 +28,12 @@ pub struct SeatLimits {
 }
 
 impl Default for SeatLimits {
-    /// 64 for an address, 256 for a /64, 512 in all.
+    /// 64 for an address, 384 for a /64, 512 in all: a LAN is commonly one
+    /// /64, and fifty pages that open six connections each are 300.
     fn default() -> SeatLimits {
         SeatLimits {
             per_address: 64,
-            per_ipv6_subnet: 256,
+            per_ipv6_subnet: 384,
             total: 512,
         }
     }
