@@ -27,6 +27,10 @@ repository and are in
   page change the node. It is on by default. A statement for AES67,
   IEEE 1588, ST 2059-2 or NMOS has to name the rows against its standard
   before it can be made again.
+- `anyway-conformance`, for Anyway Route's next release: `nmos.second-leg`
+  is retired for it (a Receiver's second leg is received), and
+  `nmos.no-reapply` says what is left: the same activation again starts
+  the stream again, with a bound on how often.
 - `anyway-conformance`, statements: a CI step in a job with one
   condition now counts as evidence, the one that keeps a job from running
   for a draft pull request or one of dependabot's:

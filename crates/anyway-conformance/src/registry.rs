@@ -413,6 +413,12 @@ const fn retired(mut row: Departure) -> Departure {
     row
 }
 
+/// Anyway Route alone, from its next release after 0.1.0-beta.3.
+const fn retired_in_route(mut row: Departure) -> Departure {
+    row.retired = &[(Product::Route, "0.1.0-beta.4")];
+    row
+}
+
 const fn strict_ok(mut row: Departure) -> Departure {
     row.strict_ok = true;
     row
@@ -838,9 +844,9 @@ pub const DEPARTURES: &[Departure] = &[
         Kind::D,
         ROUTE,
         &[row(St::Nmos, IS05, "Behaviour", "5-BE-b", Shall)],
-        "an activation that changes nothing is answered and raises the version, and the stream is left as it is",
-        "the settings are applied again",
-        "A stream that plays is not interrupted",
+        "an activation that changes nothing starts the stream again, but not each time: while it plays, only the first of a run less than 30 s apart does; while it does not, one in 30 s; one held back is answered 200 too",
+        "every activation applies the settings again",
+        "A controller that repeats itself does not keep a stream down",
         None,
     ),
     d(
@@ -1281,7 +1287,7 @@ pub const DEPARTURES: &[Departure] = &[
         ),
         "Peer delay is itself an option under the profile (6.4)",
     ),
-    d(
+    retired_in_route(d(
         "nmos.second-leg",
         "(none)",
         Kind::G,
@@ -1291,7 +1297,7 @@ pub const DEPARTURES: &[Departure] = &[
         "every parameter shown is used",
         "Not built",
         None,
-    ),
+    )),
     d(
         "nmos.source-port",
         "(none)",
