@@ -1119,9 +1119,24 @@ async fn all_answers_have_a_limit() {
 
     let mut slow = deaf(at, BIG).await;
     let peer = slow.local_addr().unwrap();
-    // What the buffers took pays for four seconds, and two are given.
-    tokio::time::sleep(Duration::from_millis(4500)).await;
-    assert_eq!(status(&ask(at, &get("/50000")).await), "200");
+    // What the buffers took pays for up to four seconds, and two are given:
+    // a system may take more of it as time goes (Windows does), so how long
+    // it is cannot be told here. The one that waits is told 503 after 2 s,
+    // so it asks again until the slow one has given way, and a fault in which
+    // it does not fails at the bound, well past the 4 + 2 + 2 s that a
+    // single ask can see.
+    let bound = std::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        let answer = ask(at, &get("/50000")).await;
+        if status(&answer) == "200" {
+            break;
+        }
+        assert_eq!(status(&answer), "503", "{answer}");
+        assert!(
+            std::time::Instant::now() < bound,
+            "the slow one did not give way in 30 s"
+        );
+    }
     let mut got = Vec::new();
     let _ = slow.read_to_end(&mut got).await;
     assert!(got.len() < BIG, "{}", got.len());
