@@ -17,6 +17,11 @@ repository and are in
   headings (`#...`) or addresses outside the repository. The same file
   as Anyway Stream's.
 
+- `anyway-conformance`: `ptp.sync-required` has a switch,
+  `--conformance`: off under strict in Anyway Stream from 0.1.0-beta.10.
+  A product that takes this version must carry the row out, or show it as
+  residual.
+
 - `anyway-conformance`, statements: `strict_with` in a standard's facts,
   the flags that strict for it needs besides the setting
   (`--ptp-profile st2059-2`), is said in the line that says how strict is

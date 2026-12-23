@@ -751,9 +751,9 @@ pub const DEPARTURES: &[Departure] = &[
             "a better master that has qualified is followed at its first Sync, not before; one that announces and sends no Sync is left out for 10 to 60 s while another is known",
             "every qualified master is weighed, and the state decision applies at once",
             "A master with no Syncs gives no time, and the lock on the one before is kept",
-            None,
+            Some("--conformance"),
         ),
-        "Read off Stream's follower, 2026-12-22: the same in every mode",
+        "Off under strict in Stream from 0.1.0-beta.10",
     ),
     d(
         "ptp.records-kept",

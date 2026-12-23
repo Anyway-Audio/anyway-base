@@ -247,7 +247,7 @@ Numbers in the "Was" column are the scorecard's 3.2 row labels.
 | `st2059-2.sm-tlv-off` | K3 | Clock | ST 2059-2:2021 6.12 (shall) | Off | Sent | linuxptp followers answer each one with a multicast error | `[st2059] sm_tlv` |
 | `ptp.management-filtered` | K5 | Clock | AES67-2023 A.2.3 | The firewall drops PTP management except from `PTP_MANAGERS` | Reachable | ER 1009 hardening | the list |
 | `aes70.lock-managers` | C1 | Control face (so Route) | AES70-2-2024 B.3.1 (row M5; whether it reaches these objects is UNVERIFIED) | Device manager, subscription manager and root not lockable | Lockable | One controller cannot lock the whole device | `FaceOptions::lock_everything` |
-| `ptp.sync-required` | (none) | Stream, Route | 1588-2019 9.3.2.3 (shall); 1588-2019 9.3.3 (shall) | A better master that has qualified is followed at its first Sync, not before; one that announces and sends no Sync is left out for 10 to 60 s while another is known | Every qualified master is weighed, and the state decision applies at once | A master with no Syncs gives no time, and the lock on the one before is kept | none |
+| `ptp.sync-required` | (none) | Stream, Route | 1588-2019 9.3.2.3 (shall); 1588-2019 9.3.3 (shall) | A better master that has qualified is followed at its first Sync, not before; one that announces and sends no Sync is left out for 10 to 60 s while another is known | Every qualified master is weighed, and the state decision applies at once | A master with no Syncs gives no time, and the lock on the one before is kept | `--conformance` (in Stream from 0.1.0-beta.10) |
 | `ptp.records-kept` | (none) | Stream, Route | 1588-2019 9.3.2.3 (shall); 1588-2019 9.5.3 (shall) | Masters weighed and not chosen are remembered, 16 at most and for 64 s; when the master is lost the best of them is followed, and a new one takes the place of the oldest not yet qualified | The records not chosen are deleted, and an Announce from a new master is discarded when the list is full | The next best master is followed with no wait, and a flood of names does not fill the list for good | none |
 | `ptp.stated-interval` | (none) | Stream, Route | 1588-2019 I.3.3 (shall); 1588-2019 I.4.3 (shall); 1588-2019 9.2.6.12 (shall) | The receipt timeout and the foreign-master window are counted in the interval the master states: the option of 17.8, always on | The clock's own logAnnounceInterval, and the option off until asked for | A master at another rate is neither dropped early nor kept late | none |
 | `ptp.listen-floor` | (none) | Stream, Route | 1588-2019 9.2.6.12 (shall) | A clock that starts listens for 6 s at least before it serves | It serves when its receipt timeout expires | One lost Announce is not enough to serve beside a real master | none |
@@ -336,7 +336,7 @@ does not list a row that has a switch as residual, so Route has to add it.
 **Count.** 46 departures against the current editions: 35 D, 9 O and 2 X. There are also 5
 older-edition rows and 18 shortfalls. Ten of the D rows and seven of the shortfalls were added on
 2026-12-22, found while the statements for IEEE 1588, ST 2059-2 and NMOS were written. Of those only
-`nmos.cors-listed` has a switch; under strict the others are residual.
+`nmos.cors-listed` and `ptp.sync-required` have a switch; under strict the others are residual.
 
 ### 2.3 Identity under the IEEE 802 local address plan
 
