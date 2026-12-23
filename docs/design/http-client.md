@@ -1,7 +1,12 @@
+<!--
+SPDX-License-Identifier: AGPL-3.0-or-later
+Copyright (C) 2026 Chase Fiore
+-->
+
 # The HTTP and WebSocket client
 
-What `anyway-http`'s feature `client` will do and why. Written 2026-12-22,
-before it is built. Its first user is Anyway Control's NMOS controller
+What `anyway-http`'s feature `client` does and why. Written 2026-12-22,
+before it was built, and kept to what was built. Its first user is Anyway Control's NMOS controller
 (a registry, a Node, an IS-05 device, a transport file); the fetching of
 an authorization server's keys (`auth`) moves onto the same reader.
 
@@ -24,11 +29,11 @@ changes something always gets a new connection and is never sent twice.
 | Rule | How |
 |---|---|
 | Every read bounded | Head 16 KiB and 64 fields, at most four interim (1xx) answers, the body by the call's own limit. Over it: `TooLarge`, **with the head**, since a mirror goes on by its `X-Paging-Until`. No compression is asked for, and an answer with any is refused |
-| Every wait bounded | One deadline for the whole call, look-up to last byte; the connection has its own, shorter one. `heard` tells when the connection stands and when the first byte comes |
+| Every wait bounded | One deadline for the whole call, look-up to last byte; the connection has its own, shorter one. `send_telling` says when the connection stands and when the first byte comes |
 | Where it connects | Every address passes the caller's `admits` right before the connection, after any look-up, so a name cannot lead inside. An address literal is used as given, with the zone of its link |
 | Names | A `Url` may carry the address found for it (DNS-SD gives both); then nothing is looked up. Otherwise the caller's `Names`; without one a name is refused. `SystemNames` asks the system and refuses `.local`. Resolved once, and pinned for the request |
 | `Host` and SNI | From the URL, never from the address connected to; an IP literal sends no SNI and must be in the certificate |
-| Redirects | **None is followed**, not to the same host either: the caller gets the 3xx. A device's API has none, and "same host" has too many edges |
+| Redirects | **None is followed**, not to the same host either: the caller gets the 3xx. A device's API has none, and "same host" has too many edges. An NMOS caller follows one itself: AMWA IS-04 v1.3 (`docs/APIs.md`, "URLs: Approach to Trailing Slashes") lets a server answer a `GET` or `HEAD` with a 301 to the same path with, or without, its closing slash |
 | TLS | rustls with ring, 1.2 and 1.3 as the server; only the roots, or the pins (SHA-256 of a certificate's public key, for one host), that the operator names. Never the system's list |
 | Tokens | A `Secret`; refused before connecting unless the URL is `https` or `wss`, and never printed |
 | Proxies | The environment is not read |
@@ -51,4 +56,6 @@ chunked). Its reader becomes the module `answer`, used by both.
 **Not here.** HTTP/2, cookies, proxies, client certificates, a general
 connection pool. `anyway-dns` cannot yet look up one host name (its browser
 gives a service's addresses), so `.local` works only for what a browse has
-found, with its address carried in the `Url`.
+found, with its address carried in the `Url`; any other is refused with a
+reason of its own ("its name can't be looked up yet"). The look-up is asked
+for in `anyway-dns`.

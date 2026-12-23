@@ -11,11 +11,15 @@ extern crate alloc;
 #[macro_use]
 extern crate std;
 
+#[cfg(any(feature = "client", feature = "auth"))]
+mod answer;
 #[cfg(feature = "tokio")]
 pub mod api;
 #[cfg(feature = "auth")]
 pub mod auth;
 pub mod authority;
+#[cfg(feature = "client")]
+pub mod client;
 #[cfg(feature = "tokio")]
 pub mod conn;
 pub mod guard;

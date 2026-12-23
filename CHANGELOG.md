@@ -12,6 +12,16 @@ repository and are in
 
 ## Unreleased
 
+- **Added** `anyway-http`: a client (feature `client`, off by default):
+  requests, a kept connection (`Session`) and the opening of a WebSocket,
+  each under a bound in bytes and one deadline; HTTPS with `tls` on too,
+  believing only the authorities and keys the operator names. No redirect
+  is followed, a request that changes something is never sent twice, and an
+  access token goes over TLS only.
+- `anyway-http` (`auth`): an authorization server's answers are read by the
+  client's reader. One with two equal `Content-Length` fields, or one in a
+  content coding nobody asked for, is refused.
+
 ## 0.1.0-beta.11
 
 Nine crates. Eight are published with this release: `anyway-dns`,

@@ -63,6 +63,7 @@ and the two values must be equal.
 | `http_host` | `anyway_http::authority::authority` and `host_allowed`, and `guard::check` with the text as `Host` and `Origin` | a served host's text reads again as the same host |
 | `http_page` | `anyway_http::page::serve`: one connection of a page listener on an in-memory stream | none: one whole answer, or an upgrade handed over unanswered |
 | `http_token` | `anyway_http::auth::Unverified::parse` (the text as a token, and as the claims of one) and `KeySet::parse`, then `good_at`, `is_for` and `allows` | none: no made-up token verifies, and what may be written at an API's base path is nothing |
+| `http_answer` | `anyway_http::client::read_answer` and `Url::parse` | none written: an answer read whole and a byte at a time is the same, its body is within what was asked for, and a URL written out is read as itself |
 | `pairing_line` | `anyway_trust::Invite::from_line`, a pasted pairing line | `to_line` |
 | `pairing_messages` | the four messages of a pairing, and typed digits | each message's `encode` |
 | `pairing_limits` | `Approver` under any order of requests, codes, refusals and waiting | none: its bounds hold, and only digits revealed in their own channel, in time, approve |

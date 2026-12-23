@@ -108,7 +108,7 @@ static SUITES: [SupportedCipherSuite; 7] = [
 ];
 
 /// The versions BCP-003-01 allows.
-static VERSIONS: [&rustls::SupportedProtocolVersion; 2] =
+pub(crate) static VERSIONS: [&rustls::SupportedProtocolVersion; 2] =
     [&rustls::version::TLS13, &rustls::version::TLS12];
 
 /// ring's part of rustls. rustls calls it deprecated (0.23.48) for having
@@ -121,7 +121,7 @@ fn ring_provider() -> CryptoProvider {
     rustls::crypto::ring::default_provider()
 }
 
-fn provider() -> Arc<CryptoProvider> {
+pub(crate) fn provider() -> Arc<CryptoProvider> {
     let ring = ring_provider();
     Arc::new(CryptoProvider {
         cipher_suites: SUITES.to_vec(),
