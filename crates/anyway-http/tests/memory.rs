@@ -150,6 +150,9 @@ struct Measured {
     limit: usize,
     /// Why it was not all full at once, if it was not.
     not_full: Option<String>,
+    /// What was refused for want of room or of a seat. All that is asked for
+    /// here fits, so that is a fault however slow the machine is.
+    refused: u64,
 }
 
 /// Waits until so much more is held, and then until no more comes. No longer
@@ -350,14 +353,14 @@ fn fill(limits: Limits) -> Measured {
     service.end.store(true, Ordering::SeqCst);
     let most = MOST.load(Ordering::SeqCst) as usize;
     server.shutdown_timeout(Duration::from_secs(5));
+    let counts = counters.read();
     LIVE.store(0, Ordering::SeqCst);
     MOST.store(0, Ordering::SeqCst);
     Measured {
         most,
         limit,
-        not_full: full
-            .err()
-            .map(|why| format!("{why}; {:?}", counters.read())),
+        not_full: full.err().map(|why| format!("{why}; {counts:?}")),
+        refused: counts.answers + counts.seats,
     }
 }
 
@@ -405,7 +408,9 @@ fn all_that_is_full_at_once_is_within_the_limits() {
             tries += 1;
             println!("{name}, try {tries}: {} of {} bytes", m.most, m.limit);
             assert!(m.most <= m.limit, "{name}: {} of {}", m.most, m.limit);
-            let Some(why) = m.not_full else {
+            let why = m.not_full;
+            assert_eq!(m.refused, 0, "{name}: refused, though it fits: {why:?}");
+            let Some(why) = why else {
                 break (m.most, m.limit);
             };
             println!("  not full: {why}");
