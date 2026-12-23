@@ -18,7 +18,8 @@ repository and are in
   `nmos.map-answered-early`, `nmos.monitor-new-start`,
   `nmos.monitor-not-measured` and `nmos.changes-told-once`; none has a
   switch. A shortfall, `nmos.leap-seconds-built-in`: on Windows and macOS the
-  offset between TAI and UTC is built in. `nmos.labels-refused` records a choice MS-05-02 leaves open.
+  offset between TAI and UTC is built in. `nmos.labels-refused` records a
+  choice MS-05-02 leaves open.
   `nmos.cors-listed` names IS-08 too, and `nmos.unicast-dns-sd` IS-09.
 - **Added** `anyway-http`: `goodbye` (feature `tokio`), the end of a
   connection, so that what was written last arrives. A socket closed with
@@ -30,6 +31,15 @@ repository and are in
   from the places of a server: when one more comes, one is dropped, first the
   longest waiting that has sent nothing since. The listeners of `api` and
   `page` use it, with the bounds they had.
+- `anyway-conformance`: the departure `nmos.dns-registry-first`, for Anyway
+  Control: registries that a DNS server names come before those found by
+  multicast, whatever their priority, and multicast is browsed too while
+  none of them responds or can be used. Strict follows IS-04.
+- `anyway-conformance` (`statement`): facts about one part of a standard
+  say so with `part`, and the claim names that part, also in the index.
+  `part_asks` then lists all that the part asks, and the claim says how much
+  of it is not answered; `scope` says what is left out. `Facts` has the new
+  public fields `part` and `part_asks`.
 
 ## 0.1.0-beta.13
 

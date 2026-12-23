@@ -11,8 +11,8 @@ fn count(kind: Kind) -> usize {
 
 #[test]
 fn the_counts_of_the_design() {
-    // 52 departures against the current editions: 41 D, 9 O and 2 X.
-    assert_eq!(count(Kind::D), 41);
+    // 53 departures against the current editions: 42 D, 9 O and 2 X.
+    assert_eq!(count(Kind::D), 42);
     assert_eq!(count(Kind::O), 9);
     assert_eq!(count(Kind::X), 2);
     // 5 older-edition rows and 19 shortfalls (the control network row

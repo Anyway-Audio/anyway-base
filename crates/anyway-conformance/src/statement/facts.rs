@@ -275,6 +275,13 @@ pub struct Facts {
     pub standard: Standard,
     /// The form followed, such as `AES67-2023 Annex G`.
     pub form: String,
+    /// The one part of the standard that the facts are about, when they
+    /// are not about all that binds the product, such as `finding a
+    /// registry`. The claim then names it, and is never "conforms to".
+    pub part: Option<String>,
+    /// The numbers of all that this part asks, answered here or not: the
+    /// claim says how many are not.
+    pub part_asks: Vec<String>,
     /// What the claim covers and what it leaves out.
     pub scope: Vec<String>,
     /// The flags that strict for this standard needs besides the setting,
@@ -521,6 +528,8 @@ impl Facts {
         let facts = Facts {
             standard,
             form: r.text("form")?,
+            part: r.optional("part")?,
+            part_asks: r.texts("part_asks")?,
             scope: r.texts("scope")?,
             strict_with: r.optional("strict_with")?,
             identification,
@@ -557,6 +566,24 @@ impl Facts {
         let key = self.standard.key();
         let mut seen = BTreeSet::new();
         let mut named = BTreeSet::new();
+        match &self.part {
+            None if !self.part_asks.is_empty() => {
+                out.push(format!("{key}: `part_asks` without a `part`"));
+            }
+            None => {}
+            Some(_) => {
+                if self.scope.is_empty() {
+                    out.push(format!(
+                        "{key}: `part` needs a `scope` that says what is left out"
+                    ));
+                }
+                for s in self.statements() {
+                    if !self.part_asks.contains(&s.id) {
+                        out.push(format!("{key} {}: not in `part_asks`", s.id));
+                    }
+                }
+            }
+        }
         if self.statements().next().is_none() {
             out.push(format!(
                 "{key}: no statements, so there is nothing to claim"
@@ -622,8 +649,13 @@ impl Facts {
     }
 
     /// The statements the form asks and the facts do not answer; `None`
-    /// when no form is written down for the standard.
-    pub fn unanswered(&self) -> Option<Vec<&'static str>> {
+    /// when no form is written down for the standard. With a
+    /// [`part`](Self::part), what that part asks.
+    pub fn unanswered(&self) -> Option<Vec<&str>> {
+        if self.part.is_some() {
+            let asks = self.part_asks.iter().map(String::as_str);
+            return Some(asks.filter(|id| self.statement(id).is_none()).collect());
+        }
         let form = forms::form(self.standard)?;
         Some(
             form.iter()

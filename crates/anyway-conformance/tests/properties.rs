@@ -252,6 +252,7 @@ fn today_snapshot(p: Product) -> DepartureSet {
             "st2110-10.ipv4-only",
             "mdns.conflict-hold",
             "aes70.lock-managers",
+            "nmos.dns-registry-first",
         ]),
         Product::Route => {
             // Stream's PTP service, and Control's AES70 server.
