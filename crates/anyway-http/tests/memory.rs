@@ -169,16 +169,11 @@ fn fill(limits: Limits) -> Measured {
     let (at, counters, limit) = told.recv().unwrap();
     // The seats, without those that only loopback gets.
     let seats = limits.seats.unwrap().total;
-    // Of all answers a quarter is for changes, or one for each handler, or
-    // one of the longest.
-    let changes = limits.handlers * limits.answer_to_change;
-    let changes = changes.max(limits.answers / 4).max(limits.answer);
-    let sending = (limits.answers - changes) / limits.answer;
-    // Of these the longest that a change may have.
-    let changed = changes / limits.answer_to_change;
     let making = limits.handlers;
+    // Answers to changes that nobody reads, in what the calls that run leave.
+    let changed = (limits.answers - making * limits.answer) / limits.answer_to_change;
     let bodies = limits.bodies / limits.body;
-    assert!(sending + changed + making + bodies < seats);
+    assert!(changed + making + bodies < seats);
 
     let clients = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
@@ -228,10 +223,7 @@ fn fill(limits: Limits) -> Measured {
             each as usize
         };
         // Answers that nobody reads.
-        say(&mut all[..sending], &get("/send")).await;
-        tokio::time::sleep(Duration::from_millis(300)).await;
-        assert!(step("an answer being sent", sending) > limits.answer);
-        let rest = &mut all[sending..];
+        let rest = &mut all[..];
         let post = "POST /send HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\n\
                     Content-Length: 2\r\n\r\n{}";
         // As many at once as there are calls.
@@ -331,7 +323,7 @@ fn all_that_is_full_at_once_is_within_the_limits() {
     ordinary.answer_to_change = 256 * 1024 + 1024;
     small.answer_to_change = 200_000;
     (small.body, small.bodies) = (65_536, 5 * 65_536);
-    (small.answer, small.answers) = (256_000, 1_100_000);
+    (small.answer, small.answers) = (256_000, 2_100_000);
     (small.waiting, small.waiting_loopback) = (16, 4);
     for (name, mut limits) in [("ordinary", ordinary), ("small", small)] {
         // All clients here are on loopback, so all places are loopback's.

@@ -50,6 +50,8 @@ enum Doing {
     Busy,
     /// It is a WebSocket.
     Open,
+    /// It has had its last answer, and waits for its client to close.
+    Ending,
 }
 
 /// How many seats WebSockets may hold.
@@ -141,10 +143,10 @@ impl Table {
         if !self.free(ip, limits, own) {
             let gone = self.gives_up(ip, limits, rule, own, now)?;
             let entry = self.entries.remove(gone);
+            evicted = entry.doing != Doing::Ending;
             self.seats.leave(entry.ip);
             // Kept if the connection is not listening for it just now.
             entry.leave.notify_one();
-            evicted = true;
             if !self.free(ip, limits, own) {
                 return None;
             }
@@ -208,8 +210,11 @@ impl Table {
         now: Instant,
     ) -> Option<usize> {
         let mine = self.seats.held(ip);
-        if mine >= limits.per_address || rule.per_second == 0 {
-            return None;
+        let ending = |e: &Entry| e.doing == Doing::Ending;
+        if mine >= limits.per_address {
+            // Only one of its own helps.
+            let own = |e: &Entry| e.ip == ip && ending(e);
+            return self.entries.iter().position(own);
         }
         let many = MANY.min(limits.per_address);
         // With the newcomer's /64 full, only one of that /64 helps.
@@ -225,6 +230,13 @@ impl Table {
             (!subnet_full || same(e))
                 && (ip.is_loopback() || !e.ip.is_loopback() || (!others_full && local > own))
         };
+        // One that has had its last answer: at once, whoever asks.
+        if let Some(i) = self.entries.iter().position(|e| ending(e) && helps(e)) {
+            return Some(i);
+        }
+        if rule.per_second == 0 {
+            return None;
+        }
         // Hosts are weighed against each other ([`one_host`]); within the
         // newcomer's own /64 its addresses are.
         let mut hosts = HashMap::new();
@@ -354,6 +366,11 @@ impl Seat {
     /// It has one, whole: it is not closed for another.
     pub(crate) fn busy(&self) {
         self.set(Doing::Busy);
+    }
+
+    /// It has had its last answer: its seat is any newcomer's.
+    pub(crate) fn ends(&self) {
+        self.set(Doing::Ending);
     }
 
     /// It becomes a WebSocket, and keeps its seat until it ends; or which

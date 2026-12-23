@@ -41,7 +41,7 @@ fn small() -> Limits {
     });
     limits.handlers = 4;
     (limits.body, limits.bodies) = (65_536, 7 * 65_536);
-    (limits.answer, limits.answers) = (256_000, 1_100_000);
+    (limits.answer, limits.answers) = (256_000, 2_100_000);
     (limits.waiting, limits.waiting_loopback) = (16, 4);
     limits
 }
@@ -228,7 +228,7 @@ async fn unread_changes_keep_no_change_out() {
 }
 
 /// One address that takes all there is for answers, however quickly it reads,
-/// gives way to another. (Six such answers fill what there is for reads.)
+/// gives way to another.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn one_address_keeps_no_reader_out() {
     let (got, counters) = beside(
@@ -243,4 +243,63 @@ async fn one_address_keeps_no_reader_out() {
         "{got:?}"
     );
     assert!(counters.read().cut > 0);
+}
+
+/// One address with sixty connections that read slowly, but not too slowly:
+/// what waits for room holds no place, so others' changes are quick.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn who_waits_for_room_holds_nobody_up() {
+    let from = Instant::now();
+    let hostile = ("GET", 980_000, 350_000);
+    let (got, _) = beside(Limits::default(), (1, 60), hostile, ("POST", 300)).await;
+    assert!(got.iter().all(|g| *g == (200, true)), "{got:?}");
+    // Each takes 20 ms in the service, and 50 pass before the next.
+    let each = (from.elapsed() - Duration::from_secs(3)) / got.len() as u32;
+    assert!(each < Duration::from_millis(250), "{each:?}");
+}
+
+/// Twelve addresses that take every seat, are told that their request is
+/// bad, and never close: they hold no seat for that.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn who_never_closes_keeps_nobody_out() {
+    let (at, _) = serve(Limits::default());
+    let mut hostile = JoinSet::new();
+    for n in 0..12 * 64 {
+        hostile.spawn(async move {
+            loop {
+                let socket = TcpSocket::new_v4().unwrap();
+                let from = SocketAddr::from(([127, 0, 0, 20 + (n % 12) as u8], 0));
+                socket.bind(from).unwrap();
+                let Ok(mut c) = socket.connect(at).await else {
+                    continue;
+                };
+                // A change (a quick one) and a bad request, in turn.
+                let ask = match n % 2 {
+                    0 => "GET /5 HTTP/1.1\r\n\r\n",
+                    _ => {
+                        "PUT /5 HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\
+                         Content-Type: application/json\r\nContent-Length: 2\r\n\r\n{}"
+                    }
+                };
+                let _ = c.write_all(ask.as_bytes()).await;
+                let _ = c.read_to_end(&mut Vec::new()).await;
+                while c.write_all(b"x").await.is_ok() {
+                    sleep(Duration::from_millis(20)).await;
+                }
+            }
+        });
+    }
+    sleep(Duration::from_secs(2)).await;
+    let mut lost = Vec::new();
+    for n in 0..100 {
+        let method = if n % 2 == 0 { "GET" } else { "POST" };
+        let got = once(HONEST, at, method, 900, 0).await;
+        if got != (200, true) {
+            lost.push((n, got));
+        }
+        sleep(Duration::from_millis(20)).await;
+    }
+    // On a busy machine a few find every seat's request just being answered.
+    // While such an end held its seat, 94 of 100 were lost.
+    assert!(lost.len() <= 25, "{lost:?}");
 }

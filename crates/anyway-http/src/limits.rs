@@ -3,38 +3,6 @@
 
 //! What an API's server may hold at once ([`Limits`]), all of it set at its
 //! start, so that a program can keep it to a memory budget.
-//!
-//! **The bodies of requests share so many bytes** ([`Limits::bodies`]). A
-//! body is charged for what its buffer takes as it arrives, not for the
-//! length it announces. **Answers being sent share so many**
-//! ([`Limits::answers`]), of which a part is for the answers to requests
-//! that change something, so that nobody's reading keeps a change out.
-//!
-//! In each of the three, who finds no room waits a second for some (two, for
-//! a change) and is then told 503. While there is room one host may have all
-//! of it. When there is not:
-//!
-//! - what a client takes or sends at less than 16 KiB a second gives way,
-//!   once it is two seconds behind that; what went quickly before pays for up
-//!   to four more seconds of an answer;
-//! - what frees goes first to a host that has no more than a quarter, and
-//!   when such a one has waited half a second, the latest answer or body of
-//!   the host that has the most gives way, if that has more than a quarter;
-//! - four hosts that have a quarter each and are not slow keep others out.
-//!
-//! An IPv6 /64 counts as 16 hosts. A body that gives way is told 503; an
-//! answer is cut, which is counted ([`crate::api::Counts::cut`]) and told
-//! ([`crate::api::Server::lost_answers`]). A body that is whole gives way to
-//! nobody. With room for all, an answer is cut only when its client is five
-//! seconds behind the same rate.
-//!
-//! **A 503 never hides a change.** Before the service is asked for anything
-//! but a `GET`, `HEAD` or `OPTIONS`, room is taken for the longest answer it
-//! says it may give ([`crate::api::Service::longest_answer`]); when there is
-//! none, the client is told 503 and the service is not asked, so to ask
-//! again does nothing twice. The answer gives way to nobody until its
-//! status and first piece are sent. The answer to a read is worked out
-//! first, and one of up to 1 KiB is always sent.
 
 use std::time::Duration;
 
@@ -42,7 +10,7 @@ use crate::api::{
     LOOPBACK_HANDSHAKES, MAX_HANDLERS, MAX_HANDSHAKES, MAX_HANDSHAKES_PER_ADDRESS, MAX_REFUSALS,
 };
 use crate::head::MAX_BODY_BYTES;
-use crate::pot::Pot;
+use crate::queue::Rules;
 use crate::seats::SeatLimits;
 
 /// What one connection with a seat takes, in bytes, at most, its request's
@@ -64,10 +32,6 @@ const SERVER_BYTES: usize = 100_000;
 pub(crate) const ONE_PIECE_BYTES: usize = 16 * 1024;
 /// How long what the system's buffers took at once pays for an answer.
 const CREDIT: Duration = Duration::from_secs(4);
-/// An answer that takes no more is sent whatever others take: to refuse it
-/// would take as much.
-pub(crate) const FREE_ANSWER_BYTES: usize = 1024;
-
 /// How many connections at once are told that there is no seat for them: fewer
 /// where there are few seats.
 pub(crate) fn refusals(seats: &SeatLimits) -> usize {
@@ -78,6 +42,32 @@ pub(crate) fn refusals(seats: &SeatLimits) -> usize {
 /// The defaults are for a machine with some 80 MB to spare for it, and a
 /// site of hundreds of devices; [`crate::api::Server::memory`] says what a
 /// set of them comes to.
+///
+/// A request waits for memory twice at most: for its body, as that arrives,
+/// and once for its call of the service, where it needs a place among
+/// [`Limits::handlers`] **and** room for the longest answer it may get
+/// ([`crate::api::Service::longest_answer`]). It gets both together, before
+/// the service is asked, and gives back what the answer did not need. So a
+/// 503 always means that nothing was done.
+///
+/// There is one queue for the bodies and one for the calls, with one rule:
+///
+/// - **addresses take turns** (an IPv6 /64 counts as 16), the oldest request
+///   of an address first, and nobody overtakes. Only a change does not wait
+///   behind a read that finds no room: reads get at most three quarters of
+///   the room for answers;
+/// - **who is slow gives way** when another waits: a body that comes, or an
+///   answer that is taken, at less than 16 KiB a second, once it is 2 s behind
+///   that. What an answer moved at once pays for up to 4 s more. After half a
+///   second the host that has the most gives its latest up too, where that is
+///   more than a quarter of what is full;
+/// - **who has waited 2 s for room** is told 503. For a place a request waits
+///   as long as calls end.
+///
+/// A body that gives way is told 503; an answer is cut, which is counted
+/// ([`crate::api::Counts::cut`]) and told
+/// ([`crate::api::Server::lost_answers`]). With nobody waiting, an answer is
+/// cut only when its client is 5 s behind the same rate.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Limits {
@@ -103,22 +93,17 @@ pub struct Limits {
     /// byte until the service has answered (at least one
     /// [`Limits::body`]).
     pub bodies: usize,
-    /// The longest answer of the service, its head and body, in bytes. A
-    /// longer one is not sent: the client is told 500, and the program by
-    /// [`crate::api::Server::lost_answers`].
+    /// The longest answer of the service, its head and body, in bytes. So
+    /// much is held for a request that changes nothing (a `GET`, `HEAD` or
+    /// `OPTIONS`) before the service is asked, where that does not say how
+    /// long the answer may be ([`crate::api::Service::longest_answer`]).
     pub answer: usize,
-    /// The longest answer, head and body, to a request that may change
-    /// something: any but a `GET`, `HEAD` or `OPTIONS` (default 64 KiB; never
-    /// more than [`Limits::answer`]). So much is held before the service is
-    /// asked, and what the answer does not need given back. A service that
-    /// knows better for a request says so
-    /// ([`crate::api::Service::longest_answer`]). Of a longer one the client
-    /// gets the status and no body, as the change was made.
+    /// The same for a request that may change something: any other (default
+    /// 64 KiB; never more than [`Limits::answer`]).
     pub answer_to_change: usize,
-    /// What the answers being sent may take together. A quarter, and at
-    /// least one [`Limits::answer`] and one [`Limits::answer_to_change`] for
-    /// each handler, is for the answers to changes; the rest, and at least
-    /// one [`Limits::answer`], for those to reads.
+    /// What all answers may take together, from before the service is asked
+    /// for one until it is sent. Reads get at most three quarters of it,
+    /// and at least one [`Limits::answer`].
     pub answers: usize,
 }
 
@@ -134,41 +119,46 @@ impl Default for Limits {
             bodies: 8_000_000,
             answer: 1_000_000,
             answer_to_change: 64 * 1024,
-            answers: 6_000_000,
+            answers: 22_000_000,
         }
     }
 }
 
 impl Limits {
-    /// The longest answer to a change that says nothing of its own.
-    pub(crate) fn change_answer(&self) -> usize {
-        self.answer_to_change.min(self.answer)
+    /// The longest answer where the service says nothing.
+    pub(crate) fn longest(&self, read: bool) -> usize {
+        match read {
+            true => self.answer,
+            false => self.answer_to_change.min(self.answer),
+        }
     }
 
-    /// What the answers to changes may take: never less than the service's
-    /// calls that run need.
-    fn changes(&self) -> usize {
-        let calls = self.handlers.max(1).saturating_mul(self.change_answer());
-        (self.answers / 4).max(calls).max(self.answer)
+    /// Never less than a read of the longest takes of the reads' part.
+    fn all_answers(&self) -> usize {
+        self.answers
+            .max(self.answer.saturating_add(self.answer.div_ceil(3)))
     }
 
-    fn reads(&self) -> usize {
-        self.answers.saturating_sub(self.changes()).max(self.answer)
-    }
-
-    pub(crate) fn bodies_pot(&self) -> Pot {
+    /// The queue of the bodies.
+    pub(crate) fn uploads(&self) -> Rules {
         let total = self.bodies.max(self.body);
-        Pot::new(total, (total / 4).max(self.body), Duration::ZERO)
+        Rules {
+            total,
+            reads: total,
+            places: usize::MAX,
+            credit: Duration::ZERO,
+        }
     }
 
-    pub(crate) fn reads_pot(&self) -> Pot {
-        let total = self.reads();
-        Pot::new(total, (total / 4).max(self.answer), CREDIT)
-    }
-
-    pub(crate) fn changes_pot(&self) -> Pot {
-        let total = self.changes();
-        Pot::new(total, (total / 4).max(self.change_answer()), CREDIT)
+    /// The queue of the service's calls.
+    pub(crate) fn calls(&self) -> Rules {
+        let total = self.all_answers();
+        Rules {
+            total,
+            reads: total - total / 4,
+            places: self.handlers.max(1),
+            credit: CREDIT,
+        }
     }
 
     /// [`crate::api::Server::memory`], with these seats.
@@ -181,9 +171,7 @@ impl Limits {
                 WAITING_BYTES,
             ),
             (1, self.bodies.max(self.body)),
-            (1, self.reads()),
-            (1, self.changes()),
-            (self.handlers.max(1), self.answer),
+            (1, self.all_answers()),
         ];
         sums.iter().fold(0, |all, (n, each)| {
             all.saturating_add(n.saturating_mul(*each))

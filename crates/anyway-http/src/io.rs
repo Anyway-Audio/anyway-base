@@ -13,7 +13,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::time::timeout;
 
 use crate::head::{MAX_BODY_BYTES, MAX_HEAD_BYTES, UncheckedRequest, parse_head_within, reason};
-use crate::pot::Hold;
+use crate::queue::Hold;
 
 /// How long a head, once begun, or a body may take to arrive.
 pub const READ_TIMEOUT: Duration = Duration::from_secs(5);
@@ -234,7 +234,7 @@ async fn make_room(
     }
     let room = length.min(needed.max(2 * body.capacity()).max(FIRST_BODY_BYTES));
     if let Some(memory) = memory
-        && !memory.grow(room, ROOM_WITHIN).await
+        && !memory.grow(room).await
     {
         return Err(Stop::Refused(503, NO_MEMORY));
     }
@@ -255,8 +255,6 @@ fn refused(status: u16) -> Stop {
     Stop::Refused(status, reason(status))
 }
 
-/// How long a request waits for memory that others have.
-pub(crate) const ROOM_WITHIN: Duration = Duration::from_secs(1);
 /// The first buffer of a body.
 const FIRST_BODY_BYTES: usize = 8 * 1024;
 /// Why a body is refused that there is no memory for.
@@ -279,12 +277,11 @@ pub(crate) enum Went {
 
 /// Writes `parts`, telling `memory` of each piece that went, for as long as
 /// the client takes them at the least rate or is not [`WRITE_TIMEOUT`]
-/// behind it. With `change`, `memory` gives way from the first piece on.
+/// behind it, and `memory` need not go to another.
 pub(crate) async fn write_within<S: AsyncWrite + Unpin>(
     stream: &mut S,
     parts: [&[u8]; 2],
     memory: &Hold,
-    change: bool,
 ) -> Went {
     let mut sent = 0;
     for mut part in parts {
@@ -317,9 +314,6 @@ pub(crate) async fn write_within<S: AsyncWrite + Unpin>(
                 Ok(n) => n,
                 Err(why) => return why,
             };
-            if change && sent == 0 {
-                memory.told();
-            }
             sent += n;
             memory.moved(n);
             part = &part[n..];

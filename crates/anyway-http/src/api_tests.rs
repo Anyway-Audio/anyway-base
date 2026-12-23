@@ -842,7 +842,7 @@ async fn limits_are_set_at_once() {
         first.handlers(2).limits(limits)
     });
     assert_eq!(one.memory(), other.memory());
-    assert_eq!(server(limits).memory() - one.memory(), 2_000_000);
+    assert_eq!(one.memory(), server(limits).memory());
     let limits = Limits {
         seats: Some(SeatLimits {
             per_address: 1,
@@ -920,18 +920,16 @@ async fn all_bodies_have_a_limit() {
         .await
         .unwrap();
     tokio::time::sleep(Duration::from_millis(50)).await;
-    let refused = ask(at, &post("/x", 1, 1)).await;
-    assert_eq!(status(&refused), "503");
-    assert!(refused.contains("\r\nRetry-After: 1\r\n"), "{refused}");
     // No body, no memory for one: such a request is answered.
+    let from = std::time::Instant::now();
     assert_eq!(status(&ask(at, LAST).await), "200");
-    let counts = counters.read();
-    assert_eq!((counts.bodies, counts.requests), (1, 1));
+    assert!(from.elapsed() < Duration::from_secs(1));
     drop(half);
     tokio::time::sleep(Duration::from_millis(50)).await;
     assert_eq!(status(&ask(at, &post("/x", 20_000, 20_000)).await), "200");
 
-    // One that has stopped gives way, and is told.
+    // One that has stopped gives way, and is told why, and that it may try
+    // again.
     let mut stopped = TcpStream::connect(at).await.unwrap();
     stopped
         .write_all(post("/x", 20_000, 19_999).as_bytes())
@@ -942,7 +940,9 @@ async fn all_bodies_have_a_limit() {
     let mut told = String::new();
     stopped.read_to_string(&mut told).await.unwrap();
     assert_eq!(status(&told), "503");
-    assert_eq!(counters.read().bodies, 2);
+    assert!(told.contains("\r\nRetry-After: 1\r\n"), "{told}");
+    let counts = counters.read();
+    assert_eq!((counts.bodies, counts.requests), (1, 1));
     task.abort();
 }
 
@@ -973,23 +973,35 @@ async fn a_body_is_held_until_the_service_is_done() {
     task.abort();
 }
 
-/// Answers with as many bytes as the path says, and counts its calls.
+/// Answers with as many bytes as the path says, and counts its calls. With
+/// `says` it says so before.
 #[derive(Default)]
-struct Sized(Arc<AtomicUsize>);
+struct Sized {
+    calls: Arc<AtomicUsize>,
+    says: bool,
+}
+
+impl Sized {
+    fn bytes(request: &Request) -> usize {
+        let path = request.target()[1..].trim_end_matches("?x");
+        path.parse().unwrap()
+    }
+}
 
 impl Service for Sized {
     fn answer(&self, request: &Request, _: SocketAddr) -> Response {
-        self.0.fetch_add(1, Ordering::SeqCst);
-        let bytes = request.target()[1..]
-            .trim_end_matches("?x")
-            .parse()
-            .unwrap();
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        let bytes = Sized::bytes(request);
         let mut r = Response::new(200);
         // In a buffer that is larger than it need be.
         r.body = Vec::with_capacity(2 * bytes);
         r.body.resize(bytes, b'y');
         r.send_body = request.method() != "HEAD";
         r
+    }
+
+    fn longest_answer(&self, request: &Request) -> Option<usize> {
+        self.says.then(|| Sized::bytes(request))
     }
 }
 
@@ -1071,24 +1083,32 @@ fn telling(server: Server<Sized>, lost: &Lost) -> Server<Sized> {
     server.lost_answers(move |a: &LostAnswer| lost.lock().unwrap().push(a.clone()))
 }
 
-/// So many bytes for all answers: one more waits a second and is told why;
+/// So many bytes for all answers: one more waits a while and is told why;
 /// one that goes gives them back; one that does not read gives way, and that
 /// is counted and told.
 #[tokio::test]
 async fn all_answers_have_a_limit() {
-    let limits = answers(BIG + 1000, BIG + 1000);
+    // Room for one read of the longest, and a little.
+    let limits = answers(BIG + 2000, 0);
     let lost = Lost::default();
     let make = |s: Server<Sized>| telling(s.limits(limits), &lost);
-    let (at, counters, task) = run(Sized::default(), make, ApiOptions::default()).await;
+    let service = Sized {
+        says: true,
+        ..Sized::default()
+    };
+    let calls = service.calls.clone();
+    let (at, counters, task) = run(service, make, ApiOptions::default()).await;
     let gone = deaf(at, BIG).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
     let from = std::time::Instant::now();
     let refused = ask(at, &get("/50000")).await;
     assert_eq!(status(&refused), "503");
-    assert!(from.elapsed() >= Duration::from_millis(900));
+    assert!(from.elapsed() >= Duration::from_secs(2));
+    assert!(refused.contains("nothing was done"));
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
     assert!(refused.contains("\r\nRetry-After: 1\r\n"), "{refused}");
     assert_eq!((counters.read().answers, counters.read().refused()), (1, 1));
-    // A small one needs none of it.
+    // There is room for a small one.
     assert_eq!(status(&ask(at, &get("/100")).await), "200");
     // One that waits has it as soon as it is there.
     let waits = tokio::spawn(async move { ask(at, &get("/50000")).await });
@@ -1100,7 +1120,7 @@ async fn all_answers_have_a_limit() {
     let mut slow = deaf(at, BIG).await;
     let peer = slow.local_addr().unwrap();
     // What the buffers took pays for four seconds, and two are given.
-    tokio::time::sleep(Duration::from_millis(5500)).await;
+    tokio::time::sleep(Duration::from_millis(4500)).await;
     assert_eq!(status(&ask(at, &get("/50000")).await), "200");
     let mut got = Vec::new();
     let _ = slow.read_to_end(&mut got).await;
@@ -1210,44 +1230,27 @@ async fn nothing_is_changed_without_room_for_the_answer() {
     task.abort();
 }
 
-/// Changes have room of their own: reads that take all of theirs keep none
-/// out. With none left for them, none is made.
+/// Reads that take all that is for them keep no change out. Nor is anything
+/// done for one that finds no room, a read included.
 #[tokio::test]
 async fn reads_do_not_keep_changes_out() {
-    let limits = Limits {
-        handlers: 1,
-        answer_to_change: BIG + 1000,
-        ..answers(BIG + 1000, 2 * BIG + 2000)
-    };
-    let done = Arc::new(AtomicUsize::new(0));
-    let service = Sized(done.clone());
+    let limits = answers(BIG + 1000, 0);
+    let service = Sized::default();
+    let calls = service.calls.clone();
     let (at, counters, task) = run(service, |s| s.limits(limits), ApiOptions::default()).await;
     let _deaf = deaf(at, BIG).await;
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    // It waits, and holds up nobody but other reads.
+    let read = tokio::spawn(async move { ask(at, &get("/50000")).await });
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let from = std::time::Instant::now();
     for method in ["POST", "PUT", "PATCH", "DELETE", "X-ODD"] {
         let ok = ask(at, &post("/2000", 0, 0).replacen("POST", method, 1)).await;
         assert_eq!(status(&ok), "200", "{method}");
     }
-    assert_eq!(done.load(Ordering::SeqCst), 6);
-    assert_eq!(status(&ask(at, &get("/50000")).await), "503");
-    assert_eq!(done.load(Ordering::SeqCst), 7);
-
-    // The answer to a change that nobody reads, and the next change: it
-    // waits until that one has stopped for a second, and is made.
-    let socket = tokio::net::TcpSocket::new_v4().unwrap();
-    socket.set_recv_buffer_size(4096).unwrap();
-    let mut slow = socket.connect(at).await.unwrap();
-    slow.write_all(post(&format!("/{BIG}"), 0, 0).as_bytes())
-        .await
-        .unwrap();
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    let next = ask(at, &post("/2000", 0, 0)).await;
-    assert_eq!(status(&next), "200");
-    let mut got = Vec::new();
-    let _ = slow.read_to_end(&mut got).await;
-    // It was told that its change was made.
-    assert!(got.starts_with(b"HTTP/1.1 200 ") && got.len() < BIG);
-    assert_eq!(counters.read().cut, 1);
+    assert!(from.elapsed() < Duration::from_secs(1));
+    assert_eq!(status(&read.await.unwrap()), "503");
+    assert_eq!(calls.load(Ordering::SeqCst), 6);
+    assert_eq!(counters.read().answers, 1);
     task.abort();
 }
 
@@ -1270,12 +1273,13 @@ async fn an_upgrade_has_no_body() {
 /// (Windows at once, others while it is on its way) drop the answer.
 #[tokio::test]
 async fn the_last_answer_arrives() {
-    let limits = bodies(20_000, 20_000);
-    let make = |s: Server<Counting>| s.limits(limits);
-    let (at, _, task) = run(Counting::default(), make, ApiOptions::default()).await;
+    let (at, _, task) = run(Counting::default(), |s| s, ApiOptions::default()).await;
+    // For a read only what is unread counts; for a change it waits anyway.
+    let extra = "z".repeat(30_000);
     for head in [
-        post("/x", 1_000_000, 30_000),
-        get("/x") + &"z".repeat(30_000),
+        post("/x", 2, 2),
+        post("/x", 2, 2) + &extra,
+        get("/x") + &extra,
     ] {
         for _ in 0..5 {
             let mut c = TcpStream::connect(at).await.unwrap();
@@ -1336,5 +1340,55 @@ async fn a_seat_is_free_when_its_answer_is_there() {
         // Not closed on this side.
         old.push(c);
     }
+    task.abort();
+}
+
+/// Who is told that a request is bad is not waited for, nor who has all of
+/// the answer to a read.
+#[tokio::test]
+async fn the_end_waits_only_for_what_counts() {
+    let (at, _, task) = run(Counting::default(), |s| s, ApiOptions::default()).await;
+    let extra = "z".repeat(3000);
+    for head in [
+        "GET /x HTTP/1.1\r\n\r\n".to_string() + &extra,
+        post("/x", 1_000_000, 3000),
+        get("/x"),
+    ] {
+        let mut c = TcpStream::connect(at).await.unwrap();
+        c.write_all(head.as_bytes()).await.unwrap();
+        let mut out = Vec::new();
+        let _ = c.read_to_end(&mut out).await;
+        assert!(out.starts_with(b"HTTP/1.1 "));
+        // Closed: soon what is sent is answered with a reset.
+        let mut more = 0;
+        while c.write_all(b"more").await.is_ok() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            more += 1;
+            assert!(more < 10, "{head:.40}");
+        }
+    }
+    task.abort();
+}
+
+/// The review's: a connection that is waited for at its end holds its seat
+/// from nobody, from its own address or another.
+#[tokio::test]
+async fn who_has_had_its_answer_holds_no_seat_from_others() {
+    let mut options = ApiOptions::default();
+    options.seats.total = 2;
+    let make = |s: Server<Counting>| s.evictions(Duration::from_secs(60), 0);
+    let (at, counters, task) = run(Counting::default(), make, options).await;
+    let mut old = Vec::new();
+    let from = std::time::Instant::now();
+    for _ in 0..20 {
+        let mut c = TcpStream::connect(at).await.unwrap();
+        c.write_all(post("/x", 2, 2).as_bytes()).await.unwrap();
+        let mut out = String::new();
+        c.read_to_string(&mut out).await.unwrap();
+        assert_eq!(status(&out), "200");
+        old.push(c);
+    }
+    assert!(from.elapsed() < Duration::from_secs(1));
+    assert_eq!((counters.read().seats, counters.read().evicted), (0, 0));
     task.abort();
 }

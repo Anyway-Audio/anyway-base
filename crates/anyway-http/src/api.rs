@@ -89,8 +89,8 @@
 //! **Where the service runs.** [`Service::answer`] and [`Service::upgrade`]
 //! are called on the runtime's blocking threads, at most
 //! [`Limits::handlers`] at once, so they may wait for a lock or write a file.
-//! The others wait, and addresses take turns: the next is a request of the
-//! one that has had none for the longest (an IPv6 /64 counts as 16).
+//! The others wait, for that and for room for their answer together, and
+//! addresses take turns: [`Limits`] has the rule.
 //! One that panics is a 500, and its connection ends. When the client goes,
 //! or the server is dropped, a call that has begun runs to its end: a
 //! thread cannot be stopped safely, so there is no limit on its time. One
@@ -133,17 +133,17 @@ use crate::authority::Reach;
 use crate::conn::Conn;
 use crate::guard::{Cors, Policy, Request, admit};
 pub use crate::handlers::SlowHandler;
-use crate::handlers::{Handlers, Turn, told_path};
+use crate::handlers::{Call, Handlers, told_path};
 use crate::head::{Response, encode, encode_head, reason};
 use crate::hosts::HostList;
-use crate::io::{NO_MEMORY, Pieces, ROOM_WITHIN, Stop, Went, read_within, write_all, write_within};
+use crate::io::{NO_MEMORY, Pieces, Stop, Went, read_within, write_all, write_within};
 pub use crate::limits::Limits;
-use crate::limits::{FREE_ANSWER_BYTES, ONE_PIECE_BYTES, refusals};
+use crate::limits::{ONE_PIECE_BYTES, refusals};
 use crate::peers::PeerFilter;
 pub use crate::places::SocketLimit;
 use crate::places::{Eviction, Places, Seat, Sockets};
-use crate::pot::{Hold, Pot};
 use crate::prefix::canonical;
+use crate::queue::{Hold, Queue, Refused};
 use crate::seats::SeatLimits;
 #[cfg(feature = "tls")]
 use crate::tls::{HANDSHAKE_TIMEOUT, TURN_TIMEOUT, Tls, first_message};
@@ -194,12 +194,9 @@ const GOODBYE_TIMEOUT: Duration = Duration::from_millis(250);
 /// client still sends is read and dropped until it closes, as unread bytes
 /// would make the system reset the connection, and the answer be lost.
 const LINGER: Duration = Duration::from_secs(1);
-/// How long a change waits for room for its answer: longer than it takes
-/// until one whose client takes nothing gives way.
-const CHANGE_ROOM_WITHIN: Duration = Duration::from_secs(2);
-/// What is held for the head of an answer of which the service said the
-/// body.
-const CHANGE_HEAD_BYTES: usize = 1024;
+/// What is held for the head of an answer of which the service said how long
+/// its body may be.
+const ANSWER_HEAD_BYTES: usize = 1024;
 
 /// What a listener lets in. The defaults: loopback and the local
 /// subnets, the default seats, no page (`Cors::Listed` of nothing), no
@@ -227,17 +224,18 @@ pub type Upgrade = Box<
 /// What answers the requests of a listener.
 pub trait Service: Send + Sync + 'static {
     /// The answer to a request that passed every check. May block (see
-    /// the module). It must change nothing for a `GET`, `HEAD` or `OPTIONS`:
-    /// the client of one can be told 503 afterwards ([`Limits::answers`]).
+    /// the module).
     fn answer(&self, request: &Request, peer: SocketAddr) -> Response;
 
-    /// The longest body the answer to this request may have, in bytes, where
-    /// that is not [`Limits::answer_to_change`]. Asked before
-    /// [`Service::answer`] for anything but a `GET`, `HEAD` or `OPTIONS`, so
-    /// that nothing is changed whose answer finds no room (503) or is too
-    /// long to be sent at all (413). An API that answers with what it was
-    /// sent says the length of [`Request::body`] and what it adds. Called on
-    /// the connection's task: it must not block.
+    /// The longest body the answer to this request may have, in bytes.
+    /// Room for it is held before [`Service::answer`] is called; `None`, the
+    /// default, holds [`Limits::answer`] for a `GET`, `HEAD` or `OPTIONS`,
+    /// and [`Limits::answer_to_change`] for any other. **Say it where you
+    /// can**: a list knows its length, and holds a megabyte else, of which
+    /// there are 16 for all; an API that answers with what it was sent says
+    /// the length of [`Request::body`] and what it adds. One that is too long
+    /// to be sent at all is refused beforehand, and nothing is done. Called
+    /// on the connection's task: it must not block.
     fn longest_answer(&self, request: &Request) -> Option<usize> {
         let _ = request;
         None
@@ -318,8 +316,7 @@ pub struct Counts {
     /// ([`Limits::bodies`]).
     pub bodies: u64,
     /// Requests told 503 for want of memory for their answer
-    /// ([`Limits::answers`]). Of these the service was asked only for a
-    /// `GET`, `HEAD` or `OPTIONS`.
+    /// ([`Limits::answers`]). The service was not asked.
     pub answers: u64,
     /// Answers longer than [`Limits::answer`], or than the service said for
     /// a change: a client was told 500, or for a change the status without
@@ -548,14 +545,10 @@ struct Ctx<S> {
     sockets: Sockets,
     refusals: Told<WebSocketRefused>,
     lost: [Told<LostAnswer>; 3],
-    /// The service's answers being worked out.
+    /// The service's calls, and the room for their answers.
     handlers: Handlers,
     /// What the bodies of requests take.
-    bodies: Pot,
-    /// What the service's answers to reads take while they are sent.
-    reads: Pot,
-    /// And those to changes, from before the service is asked.
-    changes: Pot,
+    bodies: Queue,
     refusing: Arc<AtomicUsize>,
     counters: Arc<Counting>,
 }
@@ -579,8 +572,6 @@ impl<S> Clone for Ctx<S> {
             lost: self.lost.clone(),
             handlers: self.handlers.clone(),
             bodies: self.bodies.clone(),
-            reads: self.reads.clone(),
-            changes: self.changes.clone(),
             refusing: self.refusing.clone(),
             counters: self.counters.clone(),
         }
@@ -614,10 +605,8 @@ impl<S: Service> Server<S> {
                 },
                 refusals: Told::default(),
                 lost: Default::default(),
-                handlers: Handlers::new(limits.handlers, HANDLER_SLOW),
-                bodies: limits.bodies_pot(),
-                reads: limits.reads_pot(),
-                changes: limits.changes_pot(),
+                handlers: Handlers::new(limits.calls(), HANDLER_SLOW),
+                bodies: Queue::new(limits.uploads()),
                 refusing: Arc::new(AtomicUsize::new(0)),
                 counters: Arc::default(),
             },
@@ -651,10 +640,8 @@ impl<S: Service> Server<S> {
         if let Some(most) = self.handlers {
             ctx.limits.handlers = most;
         }
-        ctx.handlers.set_most(ctx.limits.handlers);
-        ctx.bodies = ctx.limits.bodies_pot();
-        ctx.reads = ctx.limits.reads_pot();
-        ctx.changes = ctx.limits.changes_pot();
+        ctx.handlers.set(ctx.limits.calls());
+        ctx.bodies.set(ctx.limits.uploads());
         self
     }
 
@@ -931,15 +918,6 @@ enum Place {
 /// One of the refusals being written.
 struct Refusing(Arc<AtomicUsize>);
 
-impl Refusing {
-    /// A place of the few for that, if fewer than `most` are taken.
-    fn take<S>(ctx: &Ctx<S>, most: usize) -> Option<Refusing> {
-        let before = ctx.refusing.fetch_add(1, Ordering::Relaxed);
-        let refusing = Refusing(ctx.refusing.clone());
-        (before < most).then_some(refusing)
-    }
-}
-
 impl Drop for Refusing {
     fn drop(&mut self) {
         self.0.fetch_sub(1, Ordering::Relaxed);
@@ -957,7 +935,9 @@ impl Place {
             return Some(Place::Seat(seat));
         }
         count(&ctx.counters.seats);
-        Refusing::take(ctx, refusals(&ctx.options.seats)).map(Place::Refusal)
+        let before = ctx.refusing.fetch_add(1, Ordering::Relaxed);
+        let refusing = Refusing(ctx.refusing.clone());
+        (before < refusals(&ctx.options.seats)).then_some(Place::Refusal(refusing))
     }
 
     async fn serve<S: Service>(self, stream: Conn, peer: SocketAddr, ctx: &Ctx<S>) {
@@ -1009,18 +989,8 @@ impl<S: Service> Ctx<S> {
         }
     }
 
-    /// Says that there is no memory for an answer; the connection ends.
-    async fn no_room(&self, stream: &mut Pieces<Conn>) -> Next {
-        count(&self.counters.answers);
-        let why = "there is no memory to send another answer now";
-        let mut answer = self.service.refusal(503, why);
-        answer.headers.push(("Retry-After", "1".into()));
-        self.send(stream, answer, true).await;
-        Next::Said
-    }
-
-    /// Asks the service for its answer and sends it, within
-    /// [`Limits::answer`] and [`Limits::answers`].
+    /// Asks the service for its answer and sends it: once there is a place
+    /// for the call, and room for the longest answer it may give.
     async fn answer(
         &self,
         stream: &mut Pieces<Conn>,
@@ -1029,59 +999,36 @@ impl<S: Service> Ctx<S> {
         body: Hold,
         close: bool,
     ) -> Next {
+        let read = matches!(request.method(), "GET" | "HEAD" | "OPTIONS");
         let (method, path) = (request.method().to_string(), told_path(request.target()));
-        let changes = !matches!(request.method(), "GET" | "HEAD" | "OPTIONS");
-        let lost = |bytes, loss| {
-            let kind = match loss {
-                Loss::TooLong { .. } => &self.lost[0],
-                Loss::TooSlow { .. } => &self.lost[1],
-                Loss::GaveWay { .. } => &self.lost[2],
-            };
-            kind.tell(|since| LostAnswer {
-                peer,
-                method: method.clone(),
-                path: path.clone(),
-                bytes,
-                loss,
-                since,
-            });
-        };
-        let mut longest = self.limits.answer;
-        let memory = match changes {
-            false => self.reads.hold(peer.ip()),
-            true => self.changes.hold(peer.ip()),
-        };
-        // What may change something is not begun without room for its
-        // answer: told 503 after it, a client would do it twice.
-        if changes {
-            let said = self.service.longest_answer(&request);
-            longest = said.map_or(self.limits.change_answer(), |body| {
-                body.saturating_add(CHANGE_HEAD_BYTES)
-            });
-            if longest > self.limits.answer {
-                drop((request, body));
-                count(&self.counters.long_answers);
-                let most = self.limits.answer;
-                lost(longest, Loss::TooLong { most });
-                let why = "the answer to this could be too long to send: nothing was done";
-                let answer = self.service.refusal(413, why);
-                self.refuse(stream, answer).await;
-                return Next::Said;
-            }
-            if !memory.grow(longest, CHANGE_ROOM_WITHIN).await {
-                drop((request, body));
-                return self.no_room(stream).await;
-            }
-            // From now it gives way to nobody, or the answer is lost.
-            memory.settle();
+        let lost = |bytes, loss| self.lose(peer, (&method, &path), bytes, loss);
+        // Its last answer is given time to arrive only where it says whether
+        // something was changed.
+        let said = Next::Said { change: !read };
+        let longest_body = self.service.longest_answer(&request);
+        let longest = longest_body.map_or(self.limits.longest(read), |body| {
+            body.saturating_add(ANSWER_HEAD_BYTES)
+        });
+        if longest > self.limits.answer {
+            drop((request, body));
+            let most = self.limits.answer;
+            lost(longest, Loss::TooLong { most });
+            let why = "the answer to this could be too long to send: nothing was done";
+            let answer = self.service.refusal(if read { 500 } else { 413 }, why);
+            self.refuse(stream, answer).await;
+            return said;
         }
-        let Some(turn) = self.turn(&request, peer).await else {
-            drop((request, body, memory));
-            self.unanswered(stream, Unanswered::Hangs).await;
-            return Next::Said;
+        let asks = (&method[..], &path[..]);
+        let call = match self.handlers.call(peer.ip(), asks, longest, read).await {
+            Ok(call) => call,
+            Err(why) => {
+                drop((request, body));
+                self.unanswered(stream, why.into()).await;
+                return said;
+            }
         };
         let ctx = self.clone();
-        let asked = self.call(turn, request, move |service, request| {
+        let asked = self.run(call, request, move |service, request| {
             let mut answer = service.answer(&request, peer);
             drop(request);
             // The body's bytes were its request's.
@@ -1089,61 +1036,67 @@ impl<S: Service> Ctx<S> {
             ctx.dress(&mut answer);
             let good = answer.status < 400;
             let bytes = length(&answer, close);
-            if bytes > longest && changes {
-                status_only(&mut answer, longest);
+            let fits = match longest_body {
+                Some(most) => answer.body.len() <= most,
+                None => bytes <= longest,
+            };
+            if !fits && read {
+                answer = ctx.service.refusal(500, "the answer is too long to send");
+                ctx.dress(&mut answer);
+            } else if !fits {
+                status_only(&mut answer);
             }
-            let written = (bytes <= longest || changes).then(|| Written::new(answer, close));
-            (written, bytes, good)
+            (Written::new(answer, close), (!fits).then_some(bytes), good)
         });
-        let ((written, bytes, good), turn) = match asked.await {
+        let ((written, too_long, good), call) = match asked.await {
             Ok(asked) => asked,
             Err(why) => {
-                drop(memory);
                 self.unanswered(stream, why).await;
-                return Next::Said;
+                return said;
             }
         };
-        if bytes > longest {
-            count(&self.counters.long_answers);
+        if let Some(bytes) = too_long {
             lost(bytes, Loss::TooLong { most: longest });
         }
-        let Some(written) = written else {
-            drop(turn);
-            let answer = self.service.refusal(500, "the answer is too long to send");
-            self.send(stream, answer, true).await;
-            return Next::Said;
-        };
         if good {
             self.served(peer);
         }
-        if changes {
-            memory.shrink(written.bytes());
-        } else if written.bytes() > FREE_ANSWER_BYTES
-            && !memory.grow(written.bytes(), ROOM_WITHIN).await
-        {
-            drop(written);
-            drop(turn);
-            return self.no_room(stream).await;
-        }
-        // Until here it was one of the answers being made.
-        drop(turn);
+        let memory = call.made(written.bytes());
         if !written.rest.is_empty() {
             stream.get_ref().sends_long();
         }
         let parts = [&written.first[..], &written.rest[..]];
-        let went = write_within(stream, parts, &memory, changes).await;
+        let went = write_within(stream, parts, &memory).await;
+        let bytes = written.first.len() + written.rest.len();
         // The bytes before what is held for them.
         drop(written);
         let loss = match went {
-            Went::Whole if close => return Next::Said,
+            Went::Whole if close => return said,
             Went::Whole => return Next::More,
             Went::Gone => return Next::Closed,
             Went::TooSlow(sent) => Loss::TooSlow { sent },
             Went::GaveWay(sent) => Loss::GaveWay { sent },
         };
-        count(&self.counters.cut);
         lost(bytes, loss);
         Next::Closed
+    }
+
+    /// Counts an answer that was not sent whole, and tells the program.
+    fn lose(&self, peer: SocketAddr, (method, path): (&str, &str), bytes: usize, loss: Loss) {
+        let (counter, told) = match loss {
+            Loss::TooLong { .. } => (&self.counters.long_answers, &self.lost[0]),
+            Loss::TooSlow { .. } => (&self.counters.cut, &self.lost[1]),
+            Loss::GaveWay { .. } => (&self.counters.cut, &self.lost[2]),
+        };
+        count(counter);
+        told.tell(|since| LostAnswer {
+            peer,
+            method: method.into(),
+            path: path.into(),
+            bytes,
+            loss,
+            since,
+        });
     }
 
     /// A good request of `peer`'s was answered: under TLS its address goes
@@ -1162,37 +1115,18 @@ impl<S: Service> Ctx<S> {
         self.send(stream, answer, true).await;
     }
 
-    /// Asks the service about a request, off the runtime's own threads.
-    /// Its turn is over when what is returned for it is dropped.
-    async fn ask<T: Send + 'static>(
+    /// Calls the service, off the runtime's own threads.
+    async fn run<T: Send + 'static>(
         &self,
-        request: Request,
-        peer: SocketAddr,
-        ask: impl FnOnce(&S, Request) -> T + Send + 'static,
-    ) -> Result<(T, Turn), Unanswered> {
-        let turn = self.turn(&request, peer).await;
-        let turn = turn.ok_or(Unanswered::Hangs)?;
-        self.call(turn, request, ask).await
-    }
-
-    /// A turn of the service for this request; none: it hangs.
-    async fn turn(&self, request: &Request, peer: SocketAddr) -> Option<Turn> {
-        let path = told_path(request.target());
-        self.handlers.turn(peer.ip(), request.method(), &path).await
-    }
-
-    /// Calls the service in its turn.
-    async fn call<T: Send + 'static>(
-        &self,
-        turn: Turn,
+        call: Call,
         request: Request,
         ask: impl FnOnce(&S, Request) -> T + Send + 'static,
-    ) -> Result<(T, Turn), Unanswered> {
+    ) -> Result<(T, Call), Unanswered> {
         let service = self.service.clone();
         let work = tokio::task::spawn_blocking(move || {
             // Outlives the call also when that panics.
-            let turn = turn;
-            (ask(&service, request), turn)
+            let call = call;
+            (ask(&service, request), call)
         });
         work.await.map_err(|_| Unanswered::Panicked)
     }
@@ -1200,6 +1134,13 @@ impl<S: Service> Ctx<S> {
     /// Says to the client why the service gave no answer.
     async fn unanswered(&self, stream: &mut Pieces<Conn>, why: Unanswered) {
         match why {
+            Unanswered::NoRoom => {
+                count(&self.counters.answers);
+                let why = "there is no memory for another answer now: nothing was done";
+                let mut answer = self.service.refusal(503, why);
+                answer.headers.push(("Retry-After", "1".into()));
+                self.send(stream, answer, true).await;
+            }
             Unanswered::Hangs => {
                 let mut answer = self.service.refusal(503, "the service does not answer");
                 let after = HANDLER_SLOW.as_secs().to_string();
@@ -1406,24 +1347,24 @@ fn length(answer: &Response, close: bool) -> usize {
     encode_head(answer, close).len() + answer.body.len()
 }
 
-/// What is left of the answer to a change that is longer than `most`: it was
-/// made, so its status is told, and what fits of the rest.
-fn status_only(answer: &mut Response, most: usize) {
+/// What is told of the answer to a change that is too long: it was made, so
+/// its status is, and the head but for what is of the body.
+fn status_only(answer: &mut Response) {
     let of_body = |name: &str| name.to_ascii_lowercase().starts_with("content-");
     answer.body = Vec::new();
     answer.headers.retain(|(name, _)| !of_body(name));
-    if length(answer, true) > most {
-        answer.headers.clear();
-    }
 }
 
 /// How a connection goes on.
 enum Next {
     /// With its next request.
     More,
-    /// It ends, and the last answer was sent.
-    Said,
-    /// It ends, and nothing more is due.
+    /// It ends with the service's answer, or with why there is none.
+    Said {
+        /// To a request that may change something.
+        change: bool,
+    },
+    /// It ends, and nothing is due but what was said to a bad request.
     Closed,
     /// It passed every check and asks for a WebSocket: its request, and what
     /// was read past that.
@@ -1432,9 +1373,20 @@ enum Next {
 
 /// Why the service gave no answer.
 enum Unanswered {
+    /// There was no room for the longest it may give.
+    NoRoom,
     /// Every place is held by a call that has run too long.
     Hangs,
     Panicked,
+}
+
+impl From<Refused> for Unanswered {
+    fn from(why: Refused) -> Unanswered {
+        match why {
+            Refused::NoRoom => Unanswered::NoRoom,
+            Refused::Hangs => Unanswered::Hangs,
+        }
+    }
 }
 
 async fn connection<S: Service>(stream: Conn, peer: SocketAddr, seat: Seat, ctx: &Ctx<S>) {
@@ -1442,7 +1394,7 @@ async fn connection<S: Service>(stream: Conn, peer: SocketAddr, seat: Seat, ctx:
     let mut stream = Pieces::new(stream);
     let (request, carry) = match requests(&mut stream, peer, local, &seat, ctx).await {
         Next::Upgrade(it) => *it,
-        next => return goodbye(&mut stream, matches!(next, Next::Said), seat, ctx).await,
+        next => return goodbye(&mut stream, next, &seat, ctx).await,
     };
     if let Err(limit) = seat.open(&ctx.options.seats, &ctx.sockets) {
         count(&ctx.counters.websockets);
@@ -1452,13 +1404,21 @@ async fn connection<S: Service>(stream: Conn, peer: SocketAddr, seat: Seat, ctx:
         let after = HANDLER_SLOW.as_secs().to_string();
         answer.headers.push(("Retry-After", after));
         ctx.send(&mut stream, answer, true).await;
-        return goodbye(&mut stream, true, seat, ctx).await;
+        return goodbye(&mut stream, Next::Closed, &seat, ctx).await;
     }
-    let asked = ctx.ask(request, peer, move |service, request| {
-        let upgrade = service.upgrade(&request, peer);
-        (request, upgrade)
-    });
-    match asked.await.map(|(asked, _turn)| asked) {
+    let asks = (request.method(), &told_path(request.target())[..]);
+    // It has no answer of its own here: a place is all it needs.
+    let asked = match ctx.handlers.call(peer.ip(), asks, 0, false).await {
+        Err(why) => Err(why.into()),
+        Ok(call) => {
+            let asked = ctx.run(call, request, move |service, request| {
+                let upgrade = service.upgrade(&request, peer);
+                (request, upgrade)
+            });
+            asked.await
+        }
+    };
+    match asked.map(|(asked, _call)| asked) {
         Ok((request, Some(upgrade))) => {
             ctx.served(peer);
             return upgrade(request, stream, carry).await;
@@ -1469,39 +1429,52 @@ async fn connection<S: Service>(stream: Conn, peer: SocketAddr, seat: Seat, ctx:
         }
         Err(why) => ctx.unanswered(&mut stream, why).await,
     }
-    goodbye(&mut stream, true, seat, ctx).await;
+    goodbye(&mut stream, Next::Closed, &seat, ctx).await;
 }
 
 /// The end of a connection. A TLS one says that it ends, so that its client
-/// can tell the end of an answer from one cut short. After an answer it
-/// waits a moment for the client to close, too ([`LINGER`]): not in its seat,
-/// which its client may want back at once, but in one of the places for those
-/// that are told there is none, while half of these are free.
-async fn goodbye<S>(stream: &mut Pieces<Conn>, said: bool, seat: Seat, ctx: &Ctx<S>) {
-    if !said && !stream.get_ref().is_tls() {
+/// can tell the end of an answer from one cut short.
+///
+/// After an answer to a change, or with bytes of the client unread, it waits
+/// for the client to close, too ([`LINGER`]): closed before, the system would
+/// reset the connection, and could drop the answer. Its seat is any
+/// newcomer's meanwhile.
+async fn goodbye<S>(stream: &mut Pieces<Conn>, last: Next, seat: &Seat, ctx: &Ctx<S>) {
+    let Next::Said { change } = last else {
+        if stream.get_ref().is_tls() {
+            let _ = tokio::time::timeout(GOODBYE_TIMEOUT, stream.shutdown()).await;
+        }
         return;
-    }
-    let elsewhere = match said {
-        true => Refusing::take(ctx, refusals(&ctx.options.seats) / 2),
-        false => None,
     };
-    let _seat = elsewhere.is_none().then_some(seat);
-    let ended = tokio::time::timeout(GOODBYE_TIMEOUT, stream.shutdown()).await;
-    if !said || !matches!(ended, Ok(Ok(()))) {
-        return;
-    }
-    let arrives = async {
+    seat.ends();
+    let mut arrives = std::pin::pin!(tokio::time::timeout(LINGER, async {
+        if stream.shutdown().await.is_err() {
+            return;
+        }
         let mut sink = [0u8; 512];
-        // What was on its way when it was refused, and no more.
+        // What was on its way when it was answered, and no more.
         let mut left = ctx.limits.body.saturating_add(REFUSAL_DRAIN_BYTES);
+        let mut waits = change;
         while left > 0 {
-            match stream.read(&mut sink).await {
+            let mut read = std::pin::pin!(stream.read(&mut sink));
+            let read = std::future::poll_fn(|cx| match read.as_mut().poll(cx) {
+                // Nothing unread, and nothing to wait for.
+                Poll::Pending if !waits => Poll::Ready(Ok(0)),
+                read => read,
+            });
+            match read.await {
                 Ok(0) | Err(_) => return,
                 Ok(n) => left = left.saturating_sub(n),
             }
+            waits = true;
         }
-    };
-    let _ = tokio::time::timeout(LINGER, arrives).await;
+    }));
+    let mut wanted = std::pin::pin!(seat.wanted());
+    std::future::poll_fn(|cx| match arrives.as_mut().poll(cx) {
+        Poll::Pending => wanted.as_mut().poll(cx),
+        Poll::Ready(_) => Poll::Ready(()),
+    })
+    .await;
 }
 
 /// Answers the requests of a connection until it ends, or until one asks for
@@ -1562,7 +1535,7 @@ async fn requests<S: Service>(
                     answer.headers.push(("Retry-After", "1".into()));
                 }
                 ctx.refuse(stream, answer).await;
-                return Next::Said;
+                return Next::Closed;
             }
         };
         let close = unchecked.close;
@@ -1577,7 +1550,7 @@ async fn requests<S: Service>(
             Err(refused) => {
                 let answer = ctx.service.refusal(refused.code, refused.reason);
                 ctx.refuse(stream, answer).await;
-                return Next::Said;
+                return Next::Closed;
             }
         };
         #[cfg(feature = "auth")]
@@ -1589,7 +1562,7 @@ async fn requests<S: Service>(
                     let mut answer = ctx.service.refusal(denied.status, denied.reason);
                     answer.headers.extend(denied.headers);
                     ctx.refuse(stream, answer).await;
-                    return Next::Said;
+                    return Next::Closed;
                 }
             },
         };
@@ -1599,7 +1572,7 @@ async fn requests<S: Service>(
                 drop(memory);
                 let answer = ctx.service.refusal(400, "a WebSocket upgrade has no body");
                 ctx.refuse(stream, answer).await;
-                return Next::Said;
+                return Next::Closed;
             }
             return Next::Upgrade(Box::new((request, carry)));
         }

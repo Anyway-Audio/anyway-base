@@ -1,0 +1,433 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Chase Fiore
+
+use super::*;
+use crate::limits::Limits;
+use tokio::task::JoinHandle;
+
+const CREDIT: Duration = Duration::from_secs(4);
+
+fn ip(n: u8) -> IpAddr {
+    IpAddr::from([192, 0, 2, n])
+}
+
+async fn pause(ms: u64) {
+    tokio::time::sleep(Duration::from_millis(ms)).await;
+}
+
+/// So many bytes, three quarters of them for reads, and places enough.
+fn queue(total: usize) -> Queue {
+    Queue::new(Rules {
+        total,
+        reads: total / 4 * 3,
+        places: 1000,
+        credit: CREDIT,
+    })
+}
+
+const READ: Want = Want {
+    bytes: 100,
+    place: false,
+    read: true,
+};
+const CHANGE: Want = Want {
+    read: false,
+    ..READ
+};
+
+async fn gets(hold: &Hold, want: Want) -> bool {
+    hold.get(want, |now| Some(now + ROOM_WITHIN)).await.is_ok()
+}
+
+/// A holder in a task, which goes when it is told to. Every 100 ms so many
+/// bytes of its move.
+fn held(queue: &Queue, ip: IpAddr, want: Want, moves: usize) -> JoinHandle<()> {
+    let hold = queue.hold(ip);
+    tokio::spawn(async move {
+        assert!(gets(&hold, want).await);
+        let mut wanted = std::pin::pin!(hold.wanted());
+        loop {
+            let next = Instant::now() + Duration::from_millis(100);
+            if timeout_at(next, wanted.as_mut()).await.is_ok() {
+                return;
+            }
+            if moves > 0 {
+                hold.moved(moves);
+            }
+        }
+    })
+}
+
+/// Bytes in 100 ms, a little over and a little under the least rate.
+const ENOUGH: usize = 1_700;
+const TOO_FEW: usize = 1_200;
+
+/// Alone, a host may have all of it; one more waits its time.
+#[tokio::test(start_paused = true)]
+async fn one_host_may_have_all_there_is() {
+    let queue = queue(800);
+    let all: Vec<_> = (0..8).map(|_| queue.hold(ip(1))).collect();
+    for one in &all {
+        assert!(gets(one, CHANGE).await);
+    }
+    assert_eq!(queue.held(), (800, 0));
+    let from = Instant::now();
+    let more = queue.hold(ip(1));
+    assert!(!gets(&more, CHANGE).await);
+    assert_eq!(from.elapsed(), ROOM_WITHIN);
+    // One gives its bytes back: it has them then.
+    let from = Instant::now();
+    let (got, ()) = tokio::join!(gets(&more, CHANGE), async {
+        pause(300).await;
+        all[0].made(20);
+    });
+    assert!(!got, "80 are not enough");
+    let from = from.elapsed();
+    assert_eq!(from, ROOM_WITHIN);
+    let (got, ()) = tokio::join!(gets(&more, CHANGE), async {
+        pause(300).await;
+        all[1].made(0);
+    });
+    assert!(got && queue.held() == (720, 0));
+    // More than there is at all: at once, and nobody goes for it.
+    let from = Instant::now();
+    let much = Want {
+        bytes: 801,
+        ..CHANGE
+    };
+    assert!(!gets(&queue.hold(ip(2)), much).await);
+    assert_eq!(from.elapsed(), Duration::ZERO);
+    drop((all, more));
+    assert_eq!(queue.held(), (0, 0));
+    assert!(queue.state().holders.is_empty());
+}
+
+/// Addresses take turns, each with its oldest, and nobody overtakes: a
+/// large one is not passed by small ones that would fit.
+#[tokio::test(start_paused = true)]
+async fn nobody_overtakes() {
+    let queue = queue(1000);
+    let first = queue.hold(ip(1));
+    let all = Want {
+        bytes: 1000,
+        ..CHANGE
+    };
+    assert!(gets(&first, all).await);
+    let done = Arc::new(Mutex::new(Vec::new()));
+    let mut waiting = Vec::new();
+    for (n, bytes) in [(1, 901), (1, 902), (2, 1000), (3, 903), (2, 904)] {
+        let (queue, done) = (queue.clone(), done.clone());
+        waiting.push(tokio::spawn(async move {
+            let hold = queue.hold(ip(n));
+            let want = Want { bytes, ..CHANGE };
+            assert!(gets(&hold, want).await);
+            hold.settle();
+            done.lock().unwrap().push(bytes);
+            pause(100).await;
+        }));
+        tokio::task::yield_now().await;
+    }
+    // Room for all but the one whose turn it is.
+    first.made(50);
+    pause(50).await;
+    assert!(done.lock().unwrap().is_empty());
+    drop(first);
+    for one in waiting {
+        one.await.unwrap();
+    }
+    assert_eq!(*done.lock().unwrap(), [1000, 903, 901, 904, 902]);
+}
+
+/// The review's: 257 KiB among many of 64 KiB that never stop.
+#[tokio::test(start_paused = true)]
+async fn a_large_one_gets_in_among_small_ones() {
+    for hosts in [4, 5, 8, 12] {
+        let queue = queue(1_500_000);
+        for n in 0..hosts * 5 {
+            let queue = queue.clone();
+            tokio::spawn(async move {
+                loop {
+                    let hold = queue.hold(ip(20 + n % hosts));
+                    let bytes = 65_536;
+                    if gets(&hold, Want { bytes, ..CHANGE }).await {
+                        hold.settle();
+                        pause(20 + u64::from(n) % 7).await;
+                    }
+                }
+            });
+        }
+        pause(500).await;
+        for _ in 0..30 {
+            let from = Instant::now();
+            let bytes = 263_168;
+            assert!(gets(&queue.hold(ip(9)), Want { bytes, ..CHANGE }).await);
+            assert!(from.elapsed() <= Duration::from_millis(60), "{hosts}");
+            pause(30).await;
+        }
+    }
+}
+
+/// Reads have three quarters. One that waits for more keeps other reads
+/// waiting, and no change.
+#[tokio::test(start_paused = true)]
+async fn a_change_does_not_wait_behind_a_read() {
+    let queue = queue(800);
+    let reads: Vec<_> = (0..6).map(|_| queue.hold(ip(1))).collect();
+    for one in &reads {
+        assert!(gets(one, READ).await);
+        one.settle();
+    }
+    let more = queue.clone();
+    let waits = tokio::spawn(async move { gets(&more.hold(ip(2)), READ).await });
+    pause(1).await;
+    assert_eq!(queue.held(), (600, 1));
+    let from = Instant::now();
+    let changes = [queue.hold(ip(1)), queue.hold(ip(1))];
+    for one in &changes {
+        assert!(gets(one, CHANGE).await);
+    }
+    assert_eq!(from.elapsed(), Duration::ZERO);
+    assert_eq!(queue.held(), (800, 1));
+    drop(changes);
+    assert!(!waits.await.unwrap());
+    // No more than is for reads, at once.
+    let much = Want { bytes: 601, ..READ };
+    assert!(!gets(&queue.hold(ip(3)), much).await);
+
+    // For a read with only the reads' part full, no change need go.
+    drop(reads);
+    let slow = held(&queue, ip(1), CHANGE, 0);
+    let read: Vec<_> = (0..6).map(|_| held(&queue, ip(2), READ, 0)).collect();
+    pause(3000).await;
+    assert!(gets(&queue.hold(ip(3)), READ).await);
+    assert!(!slow.is_finished());
+    assert_eq!(read.iter().filter(|r| r.is_finished()).count(), 1);
+}
+
+/// A place and the room come together, and one that has no place yet holds
+/// none of the room.
+#[tokio::test(start_paused = true)]
+async fn a_place_and_the_room_come_together() {
+    let queue = queue(1000);
+    let mut rules = queue.state().rules;
+    rules.places = 2;
+    queue.set(rules);
+    let call = Want {
+        place: true,
+        ..CHANGE
+    };
+    let (a, b, c) = (queue.hold(ip(1)), queue.hold(ip(1)), queue.hold(ip(1)));
+    assert!(gets(&a, call).await && gets(&b, call).await);
+    let from = Instant::now();
+    // Longer than room is waited for: it is a place it waits for.
+    let (got, ()) = tokio::join!(gets(&c, call), async {
+        pause(5000).await;
+        assert_eq!(queue.held(), (200, 1));
+        a.made(30);
+    });
+    assert!(got && from.elapsed() == Duration::from_secs(5));
+    assert_eq!(queue.held(), (230, 0));
+    // Who asked says that it need not wait.
+    let never = queue.hold(ip(1)).get(call, |_| None).await;
+    assert_eq!(never, Err(Refused::Hangs));
+    assert_eq!(queue.held(), (230, 0));
+}
+
+/// The host that has the most gives way, though quick, once another has
+/// waited a while: its latest, and no more than is needed.
+#[tokio::test(start_paused = true)]
+async fn who_has_the_most_gives_way() {
+    let queue = queue(800);
+    let much: Vec<_> = (0..6)
+        .map(|_| held(&queue, ip(1), CHANGE, ENOUGH))
+        .collect();
+    let fair: Vec<_> = (0..2)
+        .map(|_| held(&queue, ip(2), CHANGE, ENOUGH))
+        .collect();
+    pause(1).await;
+    let from = Instant::now();
+    assert!(gets(&queue.hold(ip(3)), CHANGE).await);
+    let waited = from.elapsed();
+    assert!(
+        waited >= PATIENCE && waited <= PATIENCE + LOOK,
+        "{waited:?}"
+    );
+    let gone: Vec<_> = much.iter().map(|m| m.is_finished()).collect();
+    assert_eq!(gone, [false, false, false, false, false, true]);
+    assert!(!fair.iter().any(|f| f.is_finished()));
+    // Not for one of its own.
+    let own = held(&queue, ip(1), CHANGE, ENOUGH);
+    pause(1).await;
+    assert!(!own.is_finished() && !gets(&queue.hold(ip(1)), CHANGE).await);
+}
+
+/// Slow is what is behind the least rate, not what takes long.
+#[tokio::test(start_paused = true)]
+async fn the_slow_give_way() {
+    let queue = queue(400);
+    let slow = held(&queue, ip(1), CHANGE, TOO_FEW);
+    let rest: Vec<_> = (2..=4)
+        .map(|n| held(&queue, ip(n), CHANGE, ENOUGH))
+        .collect();
+    pause(3000).await;
+    assert!(!gets(&queue.hold(ip(9)), CHANGE).await);
+    assert!(!slow.is_finished());
+    // A quarter short of the rate for 8 s is 2 s behind.
+    pause(4000).await;
+    assert!(gets(&queue.hold(ip(9)), CHANGE).await);
+    assert!(slow.is_finished() && !rest.iter().any(|r| r.is_finished()));
+}
+
+/// What came at once pays for a while of nothing, and not for long.
+#[tokio::test(start_paused = true)]
+async fn what_was_quick_may_rest() {
+    let queue = queue(100);
+    let hold = queue.hold(ip(1));
+    // Idle before: that is not the answer's.
+    pause(10_000).await;
+    assert!(gets(&hold, CHANGE).await);
+    hold.moved(10_000_000);
+    assert_eq!(hold.paid(), Instant::now() + CREDIT);
+    let goes = tokio::spawn(async move { hold.wanted().await });
+    pause(3500).await;
+    assert!(!gets(&queue.hold(ip(2)), CHANGE).await);
+    pause(400).await;
+    assert!(gets(&queue.hold(ip(2)), CHANGE).await && goes.is_finished());
+}
+
+/// One that was told to go and is whole by then stays, and another goes. It
+/// is not told again later by what it was told before.
+#[tokio::test(start_paused = true)]
+async fn who_is_whole_in_time_stays() {
+    let queue = queue(200);
+    let whole = queue.hold(ip(1));
+    assert!(gets(&whole, CHANGE).await);
+    pause(1).await;
+    let other = held(&queue, ip(2), CHANGE, 0);
+    pause(2500).await;
+    let new = queue.hold(ip(3));
+    let (got, ()) = tokio::join!(gets(&new, CHANGE), async {
+        pause(100).await;
+        whole.settle();
+    });
+    assert!(got && other.is_finished());
+    assert_eq!(queue.held(), (200, 0));
+    whole.made(100);
+    let soon = Instant::now() + Duration::from_secs(1);
+    assert!(timeout_at(soon, whole.wanted()).await.is_err());
+}
+
+/// The shape, at the usual limits: four hosts that have a quarter each and
+/// keep to the least rate keep others out; three cannot, nor four that do
+/// not, nor one alone.
+#[tokio::test(start_paused = true)]
+async fn shape_of_the_bytes() {
+    let limits = Limits::default();
+    for (rules, read) in [
+        (limits.uploads(), false),
+        (limits.calls(), false),
+        (limits.calls(), true),
+    ] {
+        let all_there_is = if read { rules.reads } else { rules.total };
+        for (hosts, moves, gets_in) in [
+            (1, ENOUGH, true),
+            (3, ENOUGH, true),
+            (4, ENOUGH, false),
+            (4, TOO_FEW, true),
+            (4, 0, true),
+        ] {
+            let queue = Queue::new(rules);
+            let want = Want {
+                bytes: all_there_is / 40,
+                place: false,
+                read,
+            };
+            let all: Vec<_> = (0..40)
+                .map(|n| held(&queue, ip(1 + n % hosts), want, moves))
+                .collect();
+            pause(9000).await;
+            assert!(!all.iter().any(|a| a.is_finished()));
+            let got = gets(&queue.hold(ip(9)), want).await;
+            assert_eq!(got, gets_in, "{hosts} {moves}");
+        }
+    }
+}
+
+/// A machine with IPv6 addresses without end is sixteen hosts, and may have
+/// it all: only its slowness lets others in.
+#[tokio::test(start_paused = true)]
+async fn shape_of_the_bytes_from_one_subnet() {
+    let six = |n: u16| IpAddr::from([0x2001, 0xdb8, 0, 1, 0, 0, 0, n]);
+    for (moves, gets_in) in [(ENOUGH, false), (0, true)] {
+        let queue = queue(1600);
+        for n in 0..16 {
+            held(&queue, six(n), CHANGE, moves);
+        }
+        pause(3000).await;
+        assert_eq!(gets(&queue.hold(ip(9)), CHANGE).await, gets_in);
+    }
+}
+
+/// An honest site of 50 clients in one IPv6 /64, each with six connections
+/// at once: bodies of 16 KiB and answers of 50 kB, or for each client one
+/// body of 64 KiB and one answer of 250 kB.
+#[tokio::test(start_paused = true)]
+async fn an_honest_site_has_its_bytes() {
+    let limits = Limits::default();
+    let client = |n: u16| IpAddr::from([0x2001, 0xdb8, 0, 1, 0x5054, 0xff, 0xfe00, n]);
+    for (rules, read, each, one) in [
+        (limits.uploads(), false, 16 << 10, 64 << 10),
+        (limits.calls(), true, 50_000, 250_000),
+    ] {
+        for (connections, bytes) in [(6, each), (1, one)] {
+            let queue = Queue::new(rules);
+            let mut all = Vec::new();
+            let from = Instant::now();
+            for n in 0..50 * connections {
+                let hold = queue.hold(client(100 + n % 50));
+                let want = Want {
+                    bytes,
+                    place: false,
+                    read,
+                };
+                assert!(gets(&hold, want).await, "{n} of {bytes}");
+                all.push(hold);
+            }
+            assert_eq!(from.elapsed(), Duration::ZERO);
+        }
+    }
+}
+
+/// The review's: no wake-up is lost, whoever goes away while it waits or as
+/// it is given what it waited for.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn nobody_is_forgotten() {
+    let queue = queue(1000);
+    let mut all = tokio::task::JoinSet::new();
+    for n in 0..60u32 {
+        let queue = queue.clone();
+        all.spawn(async move {
+            for r in 0..50 {
+                let hold = queue.hold(ip((n % 20) as u8));
+                let get = hold.get(CHANGE, |now| Some(now + ROOM_WITHIN));
+                if (n + r) % 3 == 0 {
+                    let soon = u64::from((n * 31 + r * 17) % 3000);
+                    let _ = tokio::time::timeout(Duration::from_micros(soon), get).await;
+                } else {
+                    assert_eq!(get.await, Ok(()));
+                    assert!(queue.held().0 <= 1000);
+                    tokio::task::yield_now().await;
+                }
+            }
+        });
+    }
+    while let Some(one) = all.join_next().await {
+        one.unwrap();
+    }
+    assert_eq!(queue.held(), (0, 0));
+    for n in 0..3000u32 {
+        let hold = queue.hold(IpAddr::from(n.to_be_bytes()));
+        assert!(gets(&hold, CHANGE).await);
+    }
+    assert!(queue.state().turns.len() <= MAX_REMEMBERED);
+}
