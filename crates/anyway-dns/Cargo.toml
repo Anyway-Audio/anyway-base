@@ -28,7 +28,9 @@ semver-features = ["std"]
 # `SIO_UDP_CONNRESET` off).
 [dependencies]
 socket2 = { version = "0.6", features = ["all"], optional = true }
-if-addrs = { version = "0.16", optional = true }
+# `link-local`: without it Windows' cards with a 169.254 address are left out
+# (a switch and some devices, no router). It lists fe80::/10 too, everywhere.
+if-addrs = { version = "0.16", features = ["link-local"], optional = true }
 
 [target.'cfg(unix)'.dependencies]
 libc = { version = "0.2", optional = true }

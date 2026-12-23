@@ -107,6 +107,16 @@ jobs:
           trap 'sudo ip address del 169.254.77.1/32 dev lo' EXIT
           sudo ip address add 169.254.77.1/32 dev lo
           cargo test -p anyway-http --all-features --lib network_with_no_router
+      # Two cards on one switch, the second with no address but fe80::.
+      - name: anyway-http with a second card that has only a link-local address
+        run: |
+          trap 'sudo ip link del card1' EXIT
+          sudo ip link add card1 type veth peer name card2
+          sudo ip address add 192.0.2.1/24 dev card1
+          sudo ip link set card1 up
+          sudo ip link set card2 up
+          sleep 3
+          cargo test -p anyway-http --all-features --lib link_local
       # As a dependant builds it: the tests turn on more of tokio than
       # the crate asks for, and would hide a feature it forgot.
       - name: anyway-http with tokio, as a dependant builds it

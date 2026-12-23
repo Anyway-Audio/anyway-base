@@ -25,6 +25,20 @@ repository and are in
   was a list of documents that went stale. A statement for NMOS names its
   documents in its facts.
 
+- **Fixed** `anyway-dns`, `anyway-http` (Windows): a card whose address is
+  in 169.254/16 is listed: what a computer gives itself on a network with no
+  router, a switch and some devices. Multicast DNS did not use such a card at
+  all, so nothing was found there and nothing was announced. Linux and macOS
+  had it.
+  **For a program that uses `if-addrs` 0.16 itself:** both crates turn on its
+  feature `link-local`, for the whole build. `get_if_addrs` then lists
+  fe80:: addresses on every system, and 169.254 ones on Windows: look at what
+  you do with an IPv6 address from it.
+- **Fixed** `anyway-http` (`client`): this machine's link-local IPv6 address
+  on an interface that has no other address is known as its own, called
+  through another interface too. And of an `Interface` whose address is a
+  link-local one it is noticed that its link was lost while a connect waited.
+
 ## 0.1.0-beta.14
 
 Nine crates, at one number; the eight that are published are published
