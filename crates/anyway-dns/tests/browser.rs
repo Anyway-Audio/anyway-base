@@ -1197,10 +1197,12 @@ fn a_device_that_moves_is_followed_at_the_cap_in_bytes() {
         (found.addresses, found.port, found.txt)
     };
     let to = Ipv4Addr::new(198, 51, 100, 9);
+    let label = "amp-7";
+    let host = format!("{label}.local");
     let records = vec![
-        srv("amp-7", "amp-7.local", 9, 120),
-        txt("amp-7", &["y"], 4500),
-        a("amp-7.local", to, 120, true),
+        srv(label, &host, 9, 120),
+        txt(label, &["y"], 4500),
+        a(&host, to, 120, true),
     ];
     browser.handle(IF1, peer(), &response(records), 60_000);
     let (addresses, port, text) = moved(&browser);
