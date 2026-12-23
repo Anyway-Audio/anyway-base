@@ -275,6 +275,10 @@ pub struct Facts {
     pub standard: Standard,
     /// The form followed, such as `AES67-2023 Annex G`.
     pub form: String,
+    /// The one part of the standard that the facts are about, when they
+    /// are not about all that binds the product, such as `finding a
+    /// registry`. The claim then names it, and is never "conforms to".
+    pub part: Option<String>,
     /// What the claim covers and what it leaves out.
     pub scope: Vec<String>,
     /// The flags that strict for this standard needs besides the setting,
@@ -521,6 +525,7 @@ impl Facts {
         let facts = Facts {
             standard,
             form: r.text("form")?,
+            part: r.optional("part")?,
             scope: r.texts("scope")?,
             strict_with: r.optional("strict_with")?,
             identification,

@@ -12,6 +12,13 @@ repository and are in
 
 ## Unreleased
 
+- `anyway-conformance`: the departure `nmos.multicast-beside-dns`, for
+  Anyway Control: while the registry that a DNS server names does not
+  respond, multicast is browsed too, which IS-04 advises against.
+- `anyway-conformance` (`statement`): facts about one part of a standard
+  say so with `part`, and the claim names that part. `Facts` has the new
+  public field `part`.
+
 ## 0.1.0-beta.13
 
 Nine crates, at one number; the eight that are published are published

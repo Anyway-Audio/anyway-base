@@ -133,7 +133,8 @@ impl Claim {
         };
         let (departures, open) = (on.len(), open(facts, mode).len());
         let unanswered = facts.unanswered().map(|ids| ids.len());
-        if departures == 0 && open == 0 && unanswered == Some(0) {
+        let whole = facts.part.is_none() && unanswered == Some(0);
+        if departures == 0 && open == 0 && whole {
             Claim::Conforms {
                 evidence: Rests::of(facts, mode).pieces.len(),
             }
@@ -148,8 +149,11 @@ impl Claim {
 
     /// The claim as a sentence. The only place the two verbs are
     /// written.
-    fn sentence(self, who: &str, standard: Standard) -> String {
-        let what = standard.document();
+    fn sentence(self, who: &str, standard: Standard, part: Option<&str>) -> String {
+        let what = match part {
+            None => standard.document().to_string(),
+            Some(part) => format!("one part of {} ({part})", standard.document()),
+        };
         match self {
             Claim::Conforms { evidence } => format!(
                 "{who} conforms to {what}, on {}.",
@@ -181,7 +185,7 @@ impl Claim {
         }
     }
 
-    fn short(self) -> String {
+    fn short(self, part: Option<&str>) -> String {
         match self {
             Claim::Conforms { evidence } => {
                 format!(
@@ -192,7 +196,8 @@ impl Claim {
             Claim::Implements {
                 departures, open, ..
             } => format!(
-                "implements, with {} and {}",
+                "implements{}, with {} and {}",
+                part.map(|p| format!(" one part ({p})")).unwrap_or_default(),
                 count(departures, "departure"),
                 count(open, "open requirement")
             ),
@@ -535,7 +540,11 @@ pub(super) fn render_for(product: &ProductFacts, facts: &Facts, when_ready: usiz
     let _ = writeln!(
         out,
         "- **As delivered:** {}",
-        Claim::of(facts, product.product, Mode::Delivered).sentence(who, std)
+        Claim::of(facts, product.product, Mode::Delivered).sentence(
+            who,
+            std,
+            facts.part.as_deref()
+        )
     );
     let strict = product
         .setting
@@ -553,7 +562,11 @@ pub(super) fn render_for(product: &ProductFacts, facts: &Facts, when_ready: usiz
                     .as_ref()
                     .map(|flags| format!(" {flags}"))
                     .unwrap_or_default(),
-                Claim::of(facts, product.product, Mode::Strict).sentence(who, std)
+                Claim::of(facts, product.product, Mode::Strict).sentence(
+                    who,
+                    std,
+                    facts.part.as_deref()
+                )
             );
         }
         Err(why) => {
@@ -738,13 +751,13 @@ fn index(out: &mut String, about: &ProductFacts, facts: &[Facts]) {
                 out,
                 &[
                     s.document(),
-                    &Claim::of(f, product, Mode::Delivered).short(),
+                    &Claim::of(f, product, Mode::Delivered).short(f.part.as_deref()),
                     &if strict {
                         Claim::of(f, product, Mode::Strict)
                     } else {
                         Claim::Unavailable
                     }
-                    .short(),
+                    .short(f.part.as_deref()),
                     &format!("[{0}.md]({0}.md)", s.key()),
                 ],
             ),

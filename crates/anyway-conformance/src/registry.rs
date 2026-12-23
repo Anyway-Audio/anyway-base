@@ -442,11 +442,11 @@ const STREAM_GAPS: &[(Product, &str)] = &[(Product::Stream, "0.1.0-beta.11")];
 /// How many rows the registry has.
 pub const DEPARTURE_COUNT: usize = DEPARTURES.len();
 
-/// The registry. Design 2.2: 36 D, 9 O and 2 X rows against the current
-/// editions (the 47 departures), 5 E rows, 18 G rows, and the S rows that
+/// The registry. Design 2.2: 37 D, 9 O and 2 X rows against the current
+/// editions (the 48 departures), 5 E rows, 18 G rows, and the S rows that
 /// have IDs.
 pub const DEPARTURES: &[Departure] = &[
-    // --- On by default (D): 35 ---
+    // --- On by default (D): 37 ---
     d(
         "aes67.priority1",
         "S1, K2",
@@ -903,6 +903,17 @@ pub const DEPARTURES: &[Departure] = &[
         "a send to a unicast address, or of an encoding other than L16 and L24, is not in the Node API",
         "every Source and Flow is advertised",
         "The Senders are multicast RTP, and their Flows raw audio of a stated bit depth",
+        None,
+    ),
+    d(
+        "nmos.multicast-beside-dns",
+        "(none)",
+        Kind::D,
+        CONTROL,
+        &[row(St::Nmos, IS04, "Discovery", "4-UM-d", Should)],
+        "while the registry that the DNS server names does not respond, multicast is browsed too",
+        "no multicast browse once unicast DNS has named a registry, responding or not",
+        "A record that somebody forgot does not leave a site without its registry",
         None,
     ),
     noted(

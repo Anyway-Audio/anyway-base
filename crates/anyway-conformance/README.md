@@ -55,6 +55,8 @@ cargo run --features statement -- statement \
   standard with no form there never gets the word, and one with no facts
   gets no claim. A part that may be left out (`[[optional]]`) is said to
   be when it is.
+- Facts about one part of a standard only say so with `part`: the claim
+  then names that part, and is never "conforms to".
 - It refuses facts that contradict the registry: a yes where a departure
   is in force, a departure no statement names, a retired one, an n/a with
   no reason or where the form takes none, a level that is not the form's.

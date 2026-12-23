@@ -571,6 +571,30 @@ fn a_ci_step_counts_only_where_it_runs_the_test() {
 /// The registry's own word is not evidence: with no facts there is no
 /// claim, for any product and any standard.
 #[test]
+fn a_claim_for_one_part_names_it_and_never_conforms() {
+    let s = Scratch::new("part");
+    s.job().write().unwrap();
+    let file = s.0.join("facts/st2059-2.toml");
+    let text = fs::read_to_string(&file).unwrap();
+    let marked = text.replacen("\nform = ", "\npart = \"the message rates\"\nform = ", 1);
+    assert_ne!(marked, text);
+    fs::write(&file, marked).unwrap();
+    s.job().write().unwrap();
+    let out = |name: &str| fs::read_to_string(s.job().out.join(name)).unwrap();
+    let whole = "implements one part of SMPTE ST 2059-2:2021 (the message rates), with";
+    assert!(out("st2059-2.md").contains(whole));
+    assert!(out("README.md").contains("implements one part (the message rates), with"));
+
+    // Even where all that the form asks is answered yes.
+    let (mut facts, _) = aes67(Product::Control, &whole_form(yes));
+    let all = Claim::of(&facts, Product::Control, Mode::Delivered);
+    assert!(matches!(all, Claim::Conforms { .. }), "{all:?}");
+    facts.part = Some("a part".into());
+    let part = Claim::of(&facts, Product::Control, Mode::Delivered);
+    assert!(matches!(part, Claim::Implements { .. }), "{part:?}");
+}
+
+#[test]
 fn no_facts_no_claim() {
     for p in Product::ALL {
         let page = registry_only(p);
