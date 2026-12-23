@@ -450,11 +450,11 @@ const NMOS_NEXT: &str = "From the Anyway Route release that has IS-08 and IS-12"
 /// How many rows the registry has.
 pub const DEPARTURE_COUNT: usize = DEPARTURES.len();
 
-/// The registry. Design 2.2: 42 D, 9 O and 2 X rows against the current
-/// editions (the 53 departures), 5 E rows, 19 G rows, and the S rows that
+/// The registry. Design 2.2: 41 D, 9 O and 2 X rows against the current
+/// editions (the 52 departures), 5 E rows, 19 G rows, and the S rows that
 /// have IDs.
 pub const DEPARTURES: &[Departure] = &[
-    // --- On by default (D): 42 ---
+    // --- On by default (D): 41 ---
     d(
         "aes67.priority1",
         "S1, K2",
@@ -974,8 +974,8 @@ pub const DEPARTURES: &[Departure] = &[
             ROUTE,
             &[row(St::Nmos, IS08, "Behaviour", "8-BE-b", Should)],
             "an immediate change of the channel map is answered once it is taken and saved; the sound \
-             follows",
-            "it is answered once it is applied to the audio",
+             follows, and activation_time is when it was taken",
+            "it is answered once it is applied to the audio, and activation_time is when that was",
             "A 200 says that the change is saved, not that it is heard yet: the sound may have to wait \
              for a stream to be joined",
             None,
@@ -989,15 +989,19 @@ pub const DEPARTURES: &[Departure] = &[
             Kind::D,
             ROUTE,
             &[
-                row(St::Nmos, BCP008_1, "Overview", "008-1-a", Shall),
-                row(St::Nmos, BCP008_2, "Overview", "008-2-a", Shall),
+                row(St::Nmos, BCP008_1, "Overview", "8-01-a", Shall),
+                row(St::Nmos, BCP008_1, "Overview", "8-01-b", Shall),
+                row(St::Nmos, BCP008_1, "Overview", "8-01-c", Shall),
+                row(St::Nmos, BCP008_2, "Overview", "8-02-a", Shall),
+                row(St::Nmos, BCP008_2, "Overview", "8-02-b", Shall),
+                row(St::Nmos, BCP008_2, "Overview", "8-02-c", Shall),
             ],
-            "an activation that changes nothing of what is received or sent holds back no fault and \
-             resets no counter or message; one that does, while the stream is on, holds faults back \
-             only if a packet came since the last",
-            "every activation reads healthy for the reporting delay, and resets them",
-            "NMOS has no login here: a controller that activates again and again kept a dead stream \
-             healthy for as long as it liked",
+            "while it is on, or off for less than a second, an activation that changes nothing, or \
+             that comes with no packet received or sent since the last, reads healthy anew once in \
+             30 s at most; between, what is true stays shown and nothing is reset",
+            "every activation reads healthy for the reporting delay, and resets counters and messages",
+            "A controller that repeats itself every few seconds would show a dead stream as healthy for \
+             good, and nobody watching would learn that there is no sound",
             None,
         ),
         NMOS_NEXT,
@@ -1009,34 +1013,24 @@ pub const DEPARTURES: &[Departure] = &[
             Kind::D,
             ROUTE,
             &[
-                row(St::Nmos, BCP008_1, "Overview", "008-1-b", Shall),
-                row(St::Nmos, BCP008_1, "Overview", "008-1-c", Shall),
-                row(St::Nmos, BCP008_2, "Overview", "008-2-b", Shall),
-                row(St::Nmos, BCP008_2, "Overview", "008-2-c", Shall),
+                row(St::Nmos, BCP008_1, "Overview", "8-01-d", Shall),
+                row(St::Nmos, BCP008_1, "Overview", "8-01-e", Shall),
+                row(St::Nmos, BCP008_1, "Overview", "8-01-f", Shall),
+                row(St::Nmos, BCP008_1, "Overview", "8-01-g", Shall),
+                row(St::Nmos, BCP008_2, "Overview", "8-02-d", Shall),
+                row(St::Nmos, BCP008_2, "Overview", "8-02-e", Shall),
+                row(St::Nmos, BCP008_2, "Overview", "8-02-f", Shall),
+                row(St::Nmos, BCP008_2, "Overview", "8-02-g", Shall),
             ],
             "a status that cannot be told reads partially healthy (for the link: some down), with a \
              message that starts \"Not measured:\"",
-            "those values stand for something seen, and there is none for \"not known\"",
+            "those values stand for something seen, and there is none for \"not known\", but that a \
+             Sender whose essence cannot be checked reads healthy if it has essence to send",
             "Healthy would be a claim nobody checked; the message says what it is",
             None,
         ),
         "From the Anyway Route release that has IS-12. The link is read on Linux; on macOS and \
          Windows only from packets that come in, or an address that has gone",
-    ),
-    noted(
-        d(
-            "nmos.changes-told-once",
-            "(none)",
-            Kind::D,
-            ROUTE,
-            &[row(St::Nmos, MS05, "NcObject", "12-NC-a", Shall)],
-            "a property that one message of a controller changes several times is told once, with its \
-             last value",
-            "the event is triggered each time a property changes",
-            "Told each time, 256 changes in one message of 28 kB took 100 MB of memory",
-            None,
-        ),
-        NMOS_NEXT,
     ),
     // --- Opt-in (O): 9 ---
     d(
@@ -1588,7 +1582,7 @@ pub const DEPARTURES: &[Departure] = &[
             "(none)",
             Kind::S,
             ROUTE,
-            &[row(St::Nmos, MS05, "NcObject", "12-NC-b", Definition)],
+            &[row(St::Nmos, MS05, "NcObject", "MS-NC-a", Definition)],
             "a controller cannot set an object's user label over IS-12: 401",
             "a property that is not marked read-only may still be refused, with an error",
             "An NMOS controller has an operator's rights, and over AES70 a label needs an \
