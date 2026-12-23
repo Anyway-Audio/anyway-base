@@ -18,12 +18,13 @@
 //!    [`MAX_HANDSHAKES`] places, at most [`MAX_HANDSHAKES_PER_ADDRESS`] of
 //!    its address, while it sends its first message, waits for its turn
 //!    ([`crate::tls`]: so many handshakes begin in a second) and does the
-//!    handshake, each in its time. With none left, one whose
-//!    client has been waited for 250 ms is closed for the newcomer, else the newcomer is,
-//!    unless its address was served lately or has two fewer than another.
-//!    So who opens connections and says nothing takes nobody's seat.
-//! 3. **The reader** ([`read_unchecked`]): the head and the body under
-//!    their bounds and deadlines.
+//!    handshake, each in its time. With none left, one whose client has
+//!    been waited for 250 ms is closed for the newcomer, else the newcomer
+//!    is, unless its address was served lately or has two fewer than
+//!    another. So who opens connections and says nothing takes nobody's
+//!    seat.
+//! 3. **The reader** ([`crate::io::read_unchecked`]): the head and the body
+//!    under their bounds and deadlines.
 //! 4. **The guard** ([`admit`]): `Host` (with the connection's own
 //!    address), `Origin` for writes and for WebSocket upgrades,
 //!    `Content-Type`.
