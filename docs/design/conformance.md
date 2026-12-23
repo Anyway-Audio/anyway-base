@@ -51,7 +51,7 @@ A conformance setting is one short text, the **spec**. The same text works every
 flag, `clock.toml`, Route's patch file, the page, and an AES70 property.
 
 ```
-spec      = global ("," override)*
+spec      = [global ","] override ("," override)* | global
 global    = "anyway" | "strict"
 override  = standard "=" level          ; aes67=strict
           | departure "=" ("on" | "off") ; ptp.serve-hold=on
@@ -65,7 +65,7 @@ Examples:
 | `anyway` | Today's behaviour. Every departure on by default, each one declared. This is the default. |
 | `strict` | Every default is the standard's. Every departing flag is refused. |
 | `strict,ptp.serve-hold=on` | Strict, with one named departure allowed. |
-| `anyway,aes67=strict` | Today's behaviour, except that AES67 and everything it profiles is strict. |
+| `aes67=strict` | Today's behaviour, except that AES67 and everything it profiles is strict. Overrides alone have no global: they are over what the lower sources give, and the built-in `anyway` if none does, so over a file that says `strict`, `ptp.serve-hold=on` on the command line is strict with that one departure. The status line prints the merged setting, with its global. |
 | `strict,st2059-2=anyway` | Strict, except ST 2059-2. |
 
 **Where it lives (one-base rule).** There is one new crate, `anyway-conformance`, in the Stream
@@ -218,7 +218,7 @@ The registry is a static table in `anyway-conformance`. Its source is one data f
 
 Numbers in the "Was" column are the scorecard's 3.2 row labels.
 
-**On by default (D): 25**
+**On by default (D): 35**
 
 | ID | Was | Product | Standard, clause | Ours | Standard's | Why | Switch today |
 |---|---|---|---|---|---|---|---|
@@ -247,6 +247,16 @@ Numbers in the "Was" column are the scorecard's 3.2 row labels.
 | `st2059-2.sm-tlv-off` | K3 | Clock | ST 2059-2:2021 6.12 (shall) | Off | Sent | linuxptp followers answer each one with a multicast error | `[st2059] sm_tlv` |
 | `ptp.management-filtered` | K5 | Clock | AES67-2023 A.2.3 | The firewall drops PTP management except from `PTP_MANAGERS` | Reachable | ER 1009 hardening | the list |
 | `aes70.lock-managers` | C1 | Control face (so Route) | AES70-2-2024 B.3.1 (row M5; whether it reaches these objects is UNVERIFIED) | Device manager, subscription manager and root not lockable | Lockable | One controller cannot lock the whole device | `FaceOptions::lock_everything` |
+| `ptp.sync-required` | (none) | Stream, Route | 1588-2019 9.3.2.3 (shall); 1588-2019 9.3.3 (shall) | A better master that has qualified is followed at its first Sync, not before; one that announces and sends no Sync is left out for 10 to 60 s while another is known | Every qualified master is weighed, and the state decision applies at once | A master with no Syncs gives no time, and the lock on the one before is kept | `--conformance` (in Stream from 0.1.0-beta.10) |
+| `ptp.records-kept` | (none) | Stream, Route | 1588-2019 9.3.2.3 (shall); 1588-2019 9.5.3 (shall) | Masters weighed and not chosen are remembered, 16 at most and for 64 s; when the master is lost the best of them is followed, and a new one takes the place of the oldest not yet qualified | The records not chosen are deleted, and an Announce from a new master is discarded when the list is full | The next best master is followed with no wait, and a flood of names does not fill the list for good | none |
+| `ptp.stated-interval` | (none) | Stream, Route | 1588-2019 I.3.3 (shall); 1588-2019 I.4.3 (shall); 1588-2019 9.2.6.12 (shall) | The receipt timeout and the foreign-master window are counted in the interval the master states: the option of 17.8, always on | The clock's own logAnnounceInterval, and the option off until asked for | A master at another rate is neither dropped early nor kept late | none |
+| `ptp.listen-floor` | (none) | Stream, Route | 1588-2019 9.2.6.12 (shall) | A clock that starts listens for 6 s at least before it serves | It serves when its receipt timeout expires | One lost Announce is not enough to serve beside a real master | none |
+| `ptp.first-delay-req` | (none) | Stream, Route | 1588-2019 9.5.11.2 (shall) | A Delay_Req every second until a first path delay is held, also to a master that allows fewer | No more often, on average, than the master allows | A lost first answer does not hold the lock up, for 32 s at the slowest | none |
+| `ptp.follower-priority` | (none) | Stream, Route | 1588-2019 I.3.2 (shall); ST 2059-2:2021 6.5.2 (shall); AES67-2023 A.2.2 (shall) | A clock that only follows reports priority1 and priority2 255 | 128 unless set | The value of a clock of last resort; it weighs nothing while the clock does not serve. **Retired for Stream from 0.1.0-beta.10**: it reports 128 | none |
+| `ptp.management-read-only` | (none) | Stream, Route | 1588-2019 8.1.4.4 (shall) | Management messages read the data sets and set none of them | What can be configured can be written | ER 1009 5.14 and 5.15: no host on the network changes a clock over PTP | none |
+| `nmos.no-reapply` | (none) | Route | IS-05 Behaviour (shall), statement 5-BE-b | An activation that changes nothing is answered and raises the version, and the stream is left as it is | The settings are applied again | A stream that plays is not interrupted | none |
+| `nmos.sends-left-out` | (none) | Route | IS-04 Data Model (shall), statement 4-DM-b | A send to a unicast address, or of an encoding other than L16 and L24, is not in the Node API | Every Source and Flow is advertised | The Senders are multicast RTP, and their Flows raw audio of a stated bit depth | none |
+| `nmos.cors-listed` | (none) | Route | IS-04 APIs (shall), statements 4-API-d and 4-API-f; IS-05 APIs (shall), statement 5-API-d | A web page is answered, with CORS headers, only if its origin is listed; any other gets 403 | Every answer has CORS headers, for any page | With no authorization (IS-10), a page allowed in can change the node. **What the switch opens: any web page open in a browser that reaches the node may start, stop and re-route its streams** | `--nmos-allow-origin '*'` |
 
 **Opt-in (O): 9**
 
@@ -279,7 +289,7 @@ Numbers in the "Was" column are the scorecard's 3.2 row labels.
 | `aes70-2018.control-network-layout` | C10 | AES70-2018 | Two blobs, as OCA Micro lays it out | none |
 | `aes70-2018.control-network-empty` | R3 | AES70-1-2018 7.3.1 (Route PARTIAL; AES70-2024 deprecates OcaControlNetwork, AES70-1-2024 Annex H.4) | Default `Host::control_network`: port 0, no interface | none |
 
-**Shortfalls (G): 11.** These are not deliberate. Strict reports them as residual until they
+**Shortfalls (G): 18.** These are not deliberate. Strict reports them as residual until they
 are built.
 
 | ID | Product | Standard, clause or audit row | What is missing |
@@ -295,6 +305,13 @@ are built.
 | `nmos.bcp-003-01` | Route | BCP-003-01 | No TLS |
 | `nmos.is-10` | Route | IS-10 | No authorization |
 | `stream.card-profile` | Stream `card` | (the strict profile is not offered) | `card` refuses `--aes67-defaults` and ST 2059-2 |
+| `ptp.leap-flags` | Stream, Route | 1588-2019 9.4 (shall) | On its own time a clock says leap59 and leap61 FALSE; a leap second the system's time service knows of is not read. Stream from 0.1.0-beta.10 announces that of a master it has lost while it carries its time on |
+| `ptp.priority2-fixed` | Stream, Route | 1588-2019 7.6.2.4 (shall) | priority2 is 128 when serving, and cannot be set |
+| `st2059-2.fixed-values` | Stream | ST 2059-2:2021 6.5.2 (shall) | logAnnounceInterval and logSyncInterval cannot be set under the profile (announceReceiptTimeout neither, before Stream 0.1.0-beta.10) |
+| `st2059-2.pdelay-interval` | Stream | ST 2059-2:2021 6.5.2 (shall) | With peer delay, a Pdelay_Req every second unless set, and no faster |
+| `nmos.second-leg` | Route | IS-05 RTP Transport (shall), statement 5-RTP-f | A Receiver's second leg is shown, and accepted when set, and nothing is received on it |
+| `nmos.source-port` | Route | IS-05 RTP Transport (shall), statement 5-RTP-a | A Sender's source_port is accepted and shown, and the system picks the port |
+| `nmos.unicast-dns-sd` | Route | IS-04 Discovery (should), statement 4-RO-b | Registries are looked for by multicast DNS only, or given by hand |
 
 **Choices (S): recorded, not counted as departures.**
 - `aes70.oca-version`: 3 (row M10).
@@ -307,12 +324,19 @@ are built.
 - Hardware timestamps on or off.
 - `--discovery sap`, `--no-announce`, `--no-serve`.
 
-Not departures at all: `--nmos-allow-origin`, `--send-on-wifi`, and anonymous AES70 access
-(a security posture, F4).
+Not departures at all: `--send-on-wifi`, and anonymous AES70 access (a security posture, F4).
 
-**Count.** 36 departures against the current editions: 25 D, 9 O and 2 X. There are also 5
-older-edition rows and 11 shortfalls. Once 2.3 ships, `ptp.clock-identity` retires, which leaves
-34.
+Corrected on 2026-12-22: `--nmos-allow-origin` was in that list. IS-04 and IS-05 ask for CORS headers
+on every answer, and Route gives them only to the pages listed, so it is a departure:
+`nmos.cors-listed`. The safe default stays, under strict too: strict never opens a node to every web
+page by itself. Route is to report the row as residual unless the operator gives
+`--nmos-allow-origin '*'`. Route does not read the conformance setting yet (phase 5), and `resolve`
+does not list a row that has a switch as residual, so Route has to add it.
+
+**Count.** 46 departures against the current editions: 35 D, 9 O and 2 X. There are also 5
+older-edition rows and 18 shortfalls. Ten of the D rows and seven of the shortfalls were added on
+2026-12-22, found while the statements for IEEE 1588, ST 2059-2 and NMOS were written. Of those only
+`nmos.cors-listed` and `ptp.sync-required` have a switch; under strict the others are residual.
 
 ### 2.3 Identity under the IEEE 802 local address plan
 
@@ -764,7 +788,7 @@ What landed in Anyway Stream, and where it differs from the plan above.
   (3.4) is said at start when a setting is given.
 - What strict asks of Stream: `Election::STANDARD` in `PtpConfig` (the
   three election rows, each its own switch); `PtpProfile::Aes67Defaults`
-  for the four Annex A rows, which must be all on or all off in this
+  for the three AES67 Annex A rows, which must be all on or all off in this
   version (a mix is refused, not run half-way); `send` says TSMODE and
   TSDELAY, except with `--card`, whose delay is not known, where the row
   stays on and a line says so; `receive --sync-failure` defaults to
@@ -835,6 +859,11 @@ Built in the crate behind the feature `statement`, as section 5 plans, with thes
 - **Guard 5** is `--check`, or `statement::Job::check` from a product's own test.
 - **Strict** is left out of a statement until the product reads the setting (`setting` in
   `product.toml`).
+- **Flags strict needs.** A standard that needs a flag besides the setting (ST 2110's need
+  `--ptp-profile st2059-2` in Stream) has `strict_with` in its facts, and the line that says how
+  strict is given has it. The check tries each printed line whole: the setting, the flags that
+  depart (from the registry's switches), and every flag against the document `flags` names in
+  `product.toml`. The product's own test runs the line through its command.
 
 ## 12. Phase 4, Route: what to build (written 2026-12-22, not started)
 
@@ -848,7 +877,7 @@ section and sections 3 to 7 differ, this one is later and says why.
 |---|---|
 | Base | A release with `anyway-conformance` in it (0.1.0-beta.8 does not have it) |
 | Stream | A release with pull request 160 |
-| Stream | **New** `PtpConfig::set_conformance(&Resolved) -> Result<(), MixedAnnexA>`: the mapping from the resolution to `profile` (`Aes67Defaults` when the four Annex A rows are off) and `election`, with the refusal of a mix. It is in the command today (`tools/anyway-cli/src/conformance.rs`, `choose`), where Route cannot use it. The command then calls it too, so the rule is written once |
+| Stream | **New** `PtpConfig::set_conformance(&Resolved) -> Result<(), MixedAnnexA>`: the mapping from the resolution to `profile` (`Aes67Defaults` when the three AES67 Annex A rows are off; `ptp.foreign-window-floor` by itself) and `election`, with the refusal of a mix. It is in the command today (`tools/anyway-cli/src/conformance.rs`, `choose`), where Route cannot use it. The command then calls it too, so the rule is written once |
 | Control | A release with section 13's AnywayDevice members |
 | Route | Pull request 131 merged |
 
@@ -1000,7 +1029,7 @@ refusal: strict is never dropped to make the engine start.
 
 | Row, when off | What changes |
 |---|---|
-| the four Annex A rows, the three election rows | `Runner::start_ptp` calls `config.set_conformance(&resolved)` after `ptp_config` |
+| the three AES67 Annex A rows, `ptp.foreign-window-floor`, the three election rows | `Runner::start_ptp` calls `config.set_conformance(&resolved)` after `ptp_config` |
 | `aes67.priority1` | An automatic clock is at **128**, not 250, in every place that says 250: `ENGINE_PRIORITY1` in `take_roles`, in `control/host.rs` (GetClock, SetClockSettings) and in `ClockPin::from_priority1`'s second argument. Make it `Core::automatic_priority1()`. Otherwise `take_roles` puts 250 back on a strict clock |
 | `aes67.sync-fallback` | Four places, below |
 | `aes67.late-burst` | `send_runner.rs` passes it to Stream on the `SendConfig` |

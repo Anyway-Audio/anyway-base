@@ -4,17 +4,23 @@
 //! Reading the facts, writing the statements, and the check CI runs.
 
 use std::borrow::ToOwned;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::format;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::string::String;
+use std::string::{String, ToString};
 use std::vec::Vec;
+
+use crate::registry::{DepartureSet, Id, Kind};
+use crate::resolve::resolve;
+use crate::setting::{Setting, Source};
+use crate::spec::Spec;
+use crate::standard::Product;
 
 use super::facts::{Evidence, Facts, ProductFacts};
 use super::names::{self, Crate, Test};
-use super::render::{MARK, render, render_index};
+use super::render::{MARK, render_for, render_index};
 use super::workflow::{self, Step};
 
 /// The repository the evidence is looked up in: its tests, the steps of
@@ -78,7 +84,7 @@ impl Sources {
                 && dir.ends_with(".github/workflows")
                 && (name.ends_with(".yml") || name.ends_with(".yaml"))
             {
-                workflow::steps_in(&text(&path)?, &mut self.steps);
+                workflow::steps_in(&text(&path)?, &name, &mut self.steps);
             }
         }
         Ok(())
@@ -90,9 +96,22 @@ impl Sources {
         self.tests.get(name).map_or(&[], Vec::as_slice)
     }
 
-    /// The steps of this name; an error when there are none that count.
+    /// The steps of this name; an error when there are none that count,
+    /// and when the name is in more than one workflow. Evidence names a
+    /// step without its workflow, and another workflow may run at other
+    /// times or never (`on:` is not read): its step must not stand in for
+    /// the one that is meant.
     fn steps(&self, name: &str) -> Result<Vec<&Step>, String> {
         let all: Vec<&Step> = self.steps.iter().filter(|s| s.name == name).collect();
+        let files: BTreeSet<&str> = all.iter().map(|s| s.file.as_str()).collect();
+        if files.len() > 1 {
+            let files: Vec<&str> = files.into_iter().collect();
+            return Err(format!(
+                "the CI step \"{name}\" is in more than one workflow ({}): give it a name of \
+                 its own in one, as evidence names a step without its workflow",
+                files.join(", ")
+            ));
+        }
         let refused = all.iter().find_map(|s| s.refused.clone());
         let count: Vec<&Step> = all.into_iter().filter(|s| s.refused.is_none()).collect();
         match (count.is_empty(), refused) {
@@ -100,6 +119,17 @@ impl Sources {
             (true, Some(why)) => Err(format!("the CI step \"{name}\" {why}")),
             (true, None) => Err(format!("no CI step named \"{name}\"")),
         }
+    }
+
+    /// The CI step a piece of evidence names, when a step of that name
+    /// that counts is in a job that runs for a pull request only once it
+    /// is ready to merge.
+    fn when_ready<'a>(&self, e: &'a Evidence) -> Option<&'a str> {
+        let (Evidence::Ci(name) | Evidence::CiTest { step: name, .. }) = e else {
+            return None;
+        };
+        let held = |s: &&Step| s.name == *name && s.refused.is_none() && s.when_ready;
+        self.steps.iter().any(|s| held(&s)).then_some(name.as_str())
     }
 
     /// Why a piece of evidence is not there to look at, if it is not.
@@ -215,6 +245,7 @@ impl Job {
         names.retain(|n| n.ends_with(".toml") && n != "product.toml");
         names.sort();
         let mut all = Vec::new();
+        let mut ready = Vec::new();
         let mut problems = Vec::new();
         for name in &names {
             let facts = Facts::parse(name, &text(&self.facts.join(name))?)?;
@@ -225,13 +256,17 @@ impl Job {
                 ));
             }
             problems.extend(facts.problems(product.product));
+            problems.extend(strict_with_problem(name, &product, &facts));
+            let mut when_ready = BTreeSet::new();
             for s in facts.statements() {
                 for e in &s.evidence {
                     if let Some(what) = sources.missing(e) {
                         problems.push(format!("{} {}: {what}", facts.standard.key(), s.id));
                     }
+                    when_ready.extend(sources.when_ready(e));
                 }
             }
+            ready.push(when_ready.len());
             all.push(facts);
         }
         if !problems.is_empty() {
@@ -239,10 +274,50 @@ impl Job {
         }
         let mut out: BTreeMap<String, String> = all
             .iter()
-            .map(|f| (format!("{}.md", f.standard.key()), render(&product, f)))
+            .zip(ready)
+            .map(|(f, n)| {
+                (
+                    format!("{}.md", f.standard.key()),
+                    render_for(&product, f, n),
+                )
+            })
             .collect();
         out.insert("README.md".to_owned(), render_index(&product, &all));
-        Ok(out)
+        if let Some(setting) = &product.setting {
+            let manual = match &product.flags {
+                Some(file) => Some((file, text(&self.source.join(file))?)),
+                None => None,
+            };
+            for (name, body) in &out {
+                for line in spans(body, setting) {
+                    let printed = line.join(" ");
+                    if let Some(why) = refused(&line, setting, product.product) {
+                        problems.push(format!(
+                            "{name}: prints `{printed}`, which is refused: {why}"
+                        ));
+                    }
+                    let Some((file, manual)) = &manual else {
+                        continue;
+                    };
+                    for flag in line
+                        .iter()
+                        .filter_map(|word| flag(word))
+                        .filter(|f| f != setting)
+                    {
+                        if !names_flag(manual, flag) {
+                            problems.push(format!(
+                                "{name}: prints `{printed}`, and `{flag}` is not in {file}"
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        if problems.is_empty() {
+            Ok(out)
+        } else {
+            Err(problems.join("\n"))
+        }
     }
 
     /// Generated files in `out` that nothing generates any more.
@@ -317,5 +392,190 @@ impl Job {
         } else {
             Err(stale.join("\n"))
         }
+    }
+}
+
+/// What is wrong with a standard's `strict_with`, if anything: it goes on
+/// from the setting in one code span, and its flags are looked up.
+fn strict_with_problem(name: &str, product: &ProductFacts, facts: &Facts) -> Option<String> {
+    let with = facts.strict_with.as_deref()?;
+    let Some(setting) = product.setting.as_deref() else {
+        return Some(format!(
+            "{name}: `strict_with` says nothing while product.toml has no `setting`"
+        ));
+    };
+    if product.flags.is_none() {
+        return Some(format!(
+            "{name}: `strict_with` needs `flags` in product.toml, the document that lists the flags"
+        ));
+    }
+    let plain = with.starts_with("--")
+        && !with.contains(['`', '<', '\n'])
+        && with.split_whitespace().all(|w| flag(w) != Some(setting));
+    (!plain).then(|| {
+        format!(
+            "{name}: `strict_with = \"{with}\"`: it starts with a flag, and is plain text \
+             without the setting itself"
+        )
+    })
+}
+
+/// The flag a word of a command line is, without its value: `--name` of
+/// `--name=5`.
+fn flag(word: &str) -> Option<&str> {
+    let name = word.split('=').next().unwrap_or(word);
+    (name.len() > 2 && name.starts_with("--")).then_some(name)
+}
+
+/// Whether a document names this flag, and not only a longer one.
+fn names_flag(manual: &str, flag: &str) -> bool {
+    let part = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
+    manual.match_indices(flag).any(|(at, _)| {
+        !manual[..at].ends_with(part) && !manual[at + flag.len()..].starts_with(part)
+    })
+}
+
+/// Why a printed command line, in words, is refused for `product`, if it
+/// is: the setting by the parser, and the setting with the line's own flags
+/// by the resolver. The registry says which flags depart (the O and X
+/// rows' switches: `--ptp-max-step`, or with its value,
+/// `--ptp-management off`).
+fn refused(line: &[&str], setting: &str, product: Product) -> Option<String> {
+    let spec = match Spec::parse(spec_of(line, setting)?) {
+        Ok(spec) => spec,
+        Err(why) => return Some(why.to_string()),
+    };
+    let given = |switch: &str| {
+        line.iter().enumerate().any(|(at, word)| {
+            let (name, value) = match word.split_once('=') {
+                Some((name, value)) => (name, Some(value)),
+                None => (*word, line.get(at + 1).copied()),
+            };
+            match switch.split_once(' ') {
+                Some((flag, departs)) => name == flag && value == Some(departs),
+                None => name == switch,
+            }
+        })
+    };
+    let mut flags = DepartureSet::EMPTY;
+    for id in Id::all() {
+        let d = id.departure();
+        let switches = d
+            .switch
+            .unwrap_or_default()
+            .split([',', ';', ':'])
+            .map(str::trim)
+            .filter(|s| s.starts_with("--"));
+        if matches!(d.kind, Kind::O | Kind::X) && d.applies_to(product) {
+            for switch in switches {
+                if given(switch) {
+                    flags.insert(id);
+                }
+            }
+        }
+    }
+    let merged = Setting::from_spec(Source::CommandLine, &spec);
+    resolve(&merged, product, flags)
+        .err()
+        .map(|why| why.to_string())
+}
+
+/// The setting in a printed line: the word after `setting`, or what is
+/// after its `=`.
+fn spec_of<'t>(line: &[&'t str], setting: &str) -> Option<&'t str> {
+    line.iter().enumerate().find_map(|(at, word)| {
+        if *word == setting {
+            return line.get(at + 1).copied();
+        }
+        word.strip_prefix(setting)?.strip_prefix('=')
+    })
+}
+
+/// The code spans of a Markdown text that give the setting, each as its
+/// words. A placeholder (`<SPEC>`) is none.
+fn spans<'t>(text: &'t str, setting: &str) -> Vec<Vec<&'t str>> {
+    // Within a line, every second piece between backticks is a span.
+    text.lines()
+        .flat_map(|line| line.split('`').skip(1).step_by(2))
+        .map(|span| span.split_whitespace().collect::<Vec<_>>())
+        .filter(|line| spec_of(line, setting).is_some_and(|spec| !spec.starts_with('<')))
+        .collect()
+}
+
+/// Every setting a Markdown text tells its reader to give: what follows
+/// `setting` (`--conformance`) in a code span, up to a space or the end of
+/// the span. A placeholder (`<SPEC>`) is none.
+///
+/// [`Job::check`] tries those of the statements with the parser and the
+/// resolver. A command may refuse more than they do, so a product's own
+/// tests try them with the command itself.
+pub fn printed_settings<'t>(text: &'t str, setting: &str) -> Vec<&'t str> {
+    spans(text, setting)
+        .iter()
+        .filter_map(|line| spec_of(line, setting))
+        .collect()
+}
+
+/// As [`printed_settings`], with what comes after the setting in the same
+/// span: the flags a standard needs besides it, or a command.
+pub fn printed_lines(text: &str, setting: &str) -> Vec<String> {
+    spans(text, setting)
+        .iter()
+        .filter_map(|line| {
+            let at = line
+                .iter()
+                .position(|w| *w == setting || w.starts_with(&format!("{setting}=")))?;
+            let mut out = Vec::from([spec_of(line, setting)?]);
+            let after = at + 1 + usize::from(line[at] == setting);
+            out.extend(&line[after.min(line.len())..]);
+            Some(out.join(" "))
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A flag that departs is refused in a printed line as the product's
+    /// command refuses it; with a value that does not depart it is not.
+    #[test]
+    fn a_printed_line_with_a_departing_flag_is_refused() {
+        let why = |line: &str| {
+            let words: Vec<&str> = line.split_whitespace().collect();
+            refused(&words, "--conformance", Product::Stream)
+        };
+        for (line, id) in [
+            (
+                "anyway --conformance strict --ptp-management off ptp",
+                "ptp.management-off",
+            ),
+            (
+                "anyway --ptp-max-step=5 --conformance=strict ptp",
+                "ptp.step-guard",
+            ),
+            ("--conformance strict --free-run", "aes67.no-ptp"),
+        ] {
+            let said = why(line).unwrap_or_else(|| panic!("{line} is taken"));
+            assert!(said.contains(id), "{line}: {said}");
+        }
+        for line in [
+            "--conformance strict --ptp-management on",
+            "--conformance strict,ptp.management-off=on --ptp-management off",
+            // It departs, and strict allows it (`strict_ok`).
+            "--conformance strict --ptp-delay-mechanism p2p",
+            "--conformance st2110-30=strict --ptp-profile st2059-2",
+        ] {
+            assert_eq!(why(line), None, "{line}");
+        }
+    }
+
+    #[test]
+    fn a_flag_is_named_whole() {
+        let manual = "| `--ptp-profile <P>` | `--ptp-management <on|off>` |";
+        assert!(names_flag(manual, "--ptp-profile"));
+        assert!(!names_flag(manual, "--ptp"));
+        assert!(!names_flag(manual, "--ptp-profiles"));
+        assert!(!names_flag(manual, "--profile"));
     }
 }

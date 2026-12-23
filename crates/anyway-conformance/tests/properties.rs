@@ -8,7 +8,8 @@
 
 use anyway_conformance::ptp::{Instance, Profile, PtpParam, PtpValues};
 use anyway_conformance::{
-    DepartureSet, Id, Kind, Level, Product, Resolved, Setting, Source, Spec, Standard, id, resolve,
+    DEPARTURES, DepartureSet, Id, Kind, Level, Product, Resolved, Setting, Source, Spec, Standard,
+    id, resolve,
 };
 
 const CASES: usize = 4_000;
@@ -110,6 +111,15 @@ fn residual_snapshot(p: Product) -> DepartureSet {
             "ptp.time-source",
             "aes67.gmid-eui64",
             "stream.card-profile",
+            "ptp.records-kept",
+            "ptp.stated-interval",
+            "ptp.listen-floor",
+            "ptp.first-delay-req",
+            "ptp.management-read-only",
+            "st2059-2.fixed-values",
+            "st2059-2.pdelay-interval",
+            "ptp.leap-flags",
+            "ptp.priority2-fixed",
         ]),
         Product::Clock => ids(&[
             "ptp.clock-identity",
@@ -137,6 +147,19 @@ fn residual_snapshot(p: Product) -> DepartureSet {
             "mdns.conflict-hold",
             "nmos.bcp-003-01",
             "nmos.is-10",
+            "nmos.no-reapply",
+            "nmos.sends-left-out",
+            "nmos.second-leg",
+            "nmos.source-port",
+            "nmos.unicast-dns-sd",
+            "ptp.leap-flags",
+            "ptp.priority2-fixed",
+            "ptp.records-kept",
+            "ptp.stated-interval",
+            "ptp.listen-floor",
+            "ptp.first-delay-req",
+            "ptp.follower-priority",
+            "ptp.management-read-only",
             "aes67.domain-mismatch",
             "aes67.rtcp",
             "sap.interval",
@@ -189,8 +212,9 @@ fn strict_with_no_overrides_leaves_only_the_residuals() {
 /// tables (2.2, the Product column), not recomputed from the registry by
 /// the resolver's own rule: a wrong kind or product on a row shows here.
 fn today_snapshot(p: Product) -> DepartureSet {
-    // ptp.clock-identity and ptp.profile-identifier: retired in Stream.
-    const PTP_STREAM: [&str; 9] = [
+    // ptp.clock-identity, ptp.profile-identifier and ptp.follower-priority:
+    // retired in Stream.
+    const PTP_STREAM: [&str; 15] = [
         "aes67.priority1",
         "aes67.announce-interval",
         "aes67.announce-timeout",
@@ -200,6 +224,12 @@ fn today_snapshot(p: Product) -> DepartureSet {
         "ptp.two-worse-announces",
         "ptp.manufacturer-identity",
         "aes67.sync-fallback",
+        "ptp.sync-required",
+        "ptp.records-kept",
+        "ptp.stated-interval",
+        "ptp.listen-floor",
+        "ptp.first-delay-req",
+        "ptp.management-read-only",
     ];
     let mut names: Vec<&str> = Vec::new();
     match p {
@@ -238,6 +268,7 @@ fn today_snapshot(p: Product) -> DepartureSet {
             names.extend([
                 "ptp.clock-identity",
                 "ptp.profile-identifier",
+                "ptp.follower-priority",
                 "st2110-10.ipv4-only",
                 "mdns.conflict-hold",
                 "aes70.lock-managers",
@@ -249,6 +280,9 @@ fn today_snapshot(p: Product) -> DepartureSet {
                 "sap.hold-cap",
                 "sap.ttl",
                 "aes70.private-listener",
+                "nmos.no-reapply",
+                "nmos.sends-left-out",
+                "nmos.cors-listed",
             ]);
         }
         Product::Phone => {
@@ -434,6 +468,95 @@ fn later_sources_win_within_one_specificity() {
     }
     // About 5 in 9 pairs are in order and not pinned.
     assert!(tried >= CASES / 4 / 4, "only {tried} pairs tried");
+}
+
+/// Review of fix/strict-alone, 1: overrides alone, given to a source above
+/// one to three others, change no row they do not name. A standard names its
+/// own rows and those of the standards it builds on.
+#[test]
+fn overrides_alone_change_only_what_they_name() {
+    let mut g = Gen::new(23);
+    let sources = [
+        Source::File,
+        Source::OldFlags,
+        Source::CommandLine,
+        Source::Runtime,
+    ];
+    let mut changed = 0;
+    for case in 0..CASES {
+        let top = 1 + g.below(3);
+        let mut lower = Setting::new();
+        for (k, &source) in sources[..top].iter().enumerate() {
+            // The command line pins out a change at run time.
+            let pins = source == Source::CommandLine && sources[top] == Source::Runtime;
+            if !pins && (k == 0 || g.chance(2)) {
+                let mut spec = g.spec();
+                if g.chance(3) {
+                    spec.set_global(None);
+                }
+                lower.apply(source, &spec).unwrap();
+            }
+        }
+        // One to three overrides, read as a person would write them.
+        let mut items = Vec::new();
+        for _ in 0..1 + g.below(3) {
+            if g.chance(2) {
+                let i = Id::from_index(g.below(DEPARTURES.len())).unwrap();
+                if i.departure().kind != Kind::S {
+                    items.push(format!("{}={}", i.name(), ["on", "off"][g.below(2)]));
+                }
+            } else {
+                let s = Standard::ALL[g.below(Standard::ALL.len())];
+                if s.strict_offered() {
+                    items.push(format!("{}={}", s.key(), g.level().key()));
+                }
+            }
+        }
+        if items.is_empty() {
+            continue;
+        }
+        let text = items.join(",");
+        let given = Spec::parse(&text).unwrap();
+        let mut named: Vec<Standard> = Standard::ALL
+            .into_iter()
+            .filter(|&s| given.standard(s).is_some())
+            .collect();
+        let mut at = 0;
+        while at < named.len() {
+            named.extend_from_slice(named[at].references());
+            at += 1;
+        }
+        let mut both = lower;
+        both.apply(sources[top], &given).unwrap();
+        for p in Product::ALL {
+            let (Ok(a), Ok(b)) = (
+                resolve(&lower, p, DepartureSet::EMPTY),
+                resolve(&both, p, DepartureSet::EMPTY),
+            ) else {
+                continue;
+            };
+            for i in Id::all() {
+                let d = i.departure();
+                let at = |r: &Resolved| {
+                    (
+                        r.active().contains(i),
+                        r.residual().contains(i),
+                        r.shortfalls().contains(i),
+                    )
+                };
+                if at(&a) != at(&b) {
+                    changed += 1;
+                    assert!(
+                        given.departure(i).is_some() || d.standards().any(|s| named.contains(&s)),
+                        "case {case}, {p}: {text} over {} changes {}",
+                        lower.spec(),
+                        d.id
+                    );
+                }
+            }
+        }
+    }
+    assert!(changed > CASES, "the overrides do change rows: {changed}");
 }
 
 /// Review finding 3: the setting is the same whatever order the sources

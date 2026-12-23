@@ -28,11 +28,14 @@ use alloc::vec::Vec;
 use core::net::IpAddr;
 
 use crate::authority::{HostRule, Reach, host_allowed};
-use crate::head::UncheckedRequest;
+use crate::head::{Secret, UncheckedRequest};
 
 /// The request headers a preflight is answered with: only those the APIs
 /// here read from a browser's request.
 pub const ALLOWED_REQUEST_HEADERS: &str = "Content-Type, Accept";
+
+/// [`ALLOWED_REQUEST_HEADERS`] of an API that asks for access tokens.
+pub const ALLOWED_REQUEST_HEADERS_WITH_TOKENS: &str = "Content-Type, Accept, Authorization";
 
 /// Which `Origin`s may use an API from a browser.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -225,6 +228,8 @@ pub struct Policy {
 pub struct Request {
     inner: UncheckedRequest,
     read_only: bool,
+    #[cfg(feature = "auth")]
+    access: Option<crate::auth::Access>,
 }
 
 impl Request {
@@ -269,6 +274,11 @@ impl Request {
         self.inner.close
     }
 
+    /// `Authorization`: none once an access token was checked.
+    pub fn authorization(&self) -> Option<&Secret> {
+        self.inner.authorization.as_ref()
+    }
+
     /// The body.
     pub fn body(&self) -> &[u8] {
         &self.inner.body
@@ -285,6 +295,23 @@ impl Request {
     /// is read-only**, and sends it only what a `GET` would have given.
     pub fn read_only(&self) -> bool {
         self.read_only
+    }
+
+    /// What its access token says, where the server asks for one
+    /// (`api::Server::tls_and_tokens`). `None` without an authorizer, and
+    /// for a path that needs no token.
+    #[cfg(feature = "auth")]
+    pub fn access(&self) -> Option<&crate::auth::Access> {
+        self.access.as_ref()
+    }
+
+    /// The same, its token checked and taken out.
+    #[cfg(feature = "auth")]
+    pub(crate) fn authorized(mut self, access: Option<crate::auth::Access>) -> Request {
+        self.inner.authorization = None;
+        self.inner.target = crate::head::without_token(&self.inner.target);
+        self.access = access;
+        self
     }
 
     /// The request, its checks behind it.
@@ -324,6 +351,8 @@ pub fn admit(
     Ok(Request {
         inner: request,
         read_only,
+        #[cfg(feature = "auth")]
+        access: None,
     })
 }
 

@@ -4,12 +4,17 @@
 //! The spec: the setting's text (design 1.1).
 //!
 //! ```text
-//! spec      = global ("," override)*
+//! spec      = [global ","] override ("," override)* | global
 //! global    = "anyway" | "strict"
 //! override  = standard "=" level          ; aes67=strict
 //!           | departure "=" ("on" | "off") ; ptp.serve-hold=on
 //! level     = "anyway" | "strict"
 //! ```
+//!
+//! With no global, the overrides are over what the lower sources give
+//! ([`crate::Setting`]): over a file that says `strict`, `ptp.serve-hold=on`
+//! is strict with that one departure. Where no source gives a global it is
+//! the built-in `anyway`, so `aes67=strict` alone is `anyway,aes67=strict`.
 //!
 //! Lower case only. Spaces around an item are allowed and not printed.
 //! Within one text, a later item for the same key wins. Printing is
@@ -47,7 +52,9 @@ impl Spec {
         }
     }
 
-    /// Parses a whole spec: a global first, then overrides.
+    /// Parses a whole spec: a global, overrides, or a global and then
+    /// overrides. Overrides alone leave the global unset, for the lower
+    /// sources to give.
     pub fn parse(text: &str) -> Result<Spec, ParseError<'_>> {
         parse(text, true)
     }
@@ -164,8 +171,10 @@ pub enum ParseErrorKind {
     Empty,
     /// An item between two commas is empty.
     EmptyItem,
-    /// The first item is not `anyway` or `strict`.
+    /// The first item is neither `anyway`, `strict` nor an override.
     NoGlobal,
+    /// A global after an override.
+    GlobalNotFirst,
     /// A second global.
     GlobalTwice,
     /// A global where only overrides are read (an old flag's expansion).
@@ -191,7 +200,10 @@ impl ParseErrorKind {
         match self {
             ParseErrorKind::Empty => "the conformance setting is empty",
             ParseErrorKind::EmptyItem => "an empty item",
-            ParseErrorKind::NoGlobal => "the setting must start with anyway or strict, not",
+            ParseErrorKind::NoGlobal => {
+                "the setting starts with anyway, strict or an override such as aes67=strict, not"
+            }
+            ParseErrorKind::GlobalNotFirst => "anyway or strict goes before the overrides:",
             ParseErrorKind::GlobalTwice => "anyway or strict is given twice:",
             ParseErrorKind::GlobalNotAllowed => "only overrides are read here, not",
             ParseErrorKind::NoValue => "an override needs =, as in aes67=strict or ID=on:",
@@ -245,6 +257,7 @@ fn parse(text: &str, want_global: bool) -> Result<Spec, ParseError<'_>> {
         };
     }
     let mut spec = Spec::new(None);
+    let mut global_first = false;
     for (i, raw) in text.split(',').enumerate() {
         let item = raw.trim();
         if item.is_empty() {
@@ -255,16 +268,27 @@ fn parse(text: &str, want_global: bool) -> Result<Spec, ParseError<'_>> {
             match global {
                 Some(g) => {
                     spec.global = Some(g);
+                    global_first = true;
                     continue;
                 }
-                None => return Err(err(ParseErrorKind::NoGlobal, item)),
+                // Overrides alone: over what the lower sources give.
+                None if item.contains('=') => {}
+                None => {
+                    return Err(ParseError {
+                        kind: ParseErrorKind::NoGlobal,
+                        item,
+                        nearest: nearest(item, ["anyway", "strict"].into_iter()),
+                    });
+                }
             }
         }
         if global.is_some() {
-            let kind = if want_global {
+            let kind = if !want_global {
+                ParseErrorKind::GlobalNotAllowed
+            } else if global_first {
                 ParseErrorKind::GlobalTwice
             } else {
-                ParseErrorKind::GlobalNotAllowed
+                ParseErrorKind::GlobalNotFirst
             };
             return Err(err(kind, item));
         }

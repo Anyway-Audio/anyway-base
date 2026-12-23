@@ -355,6 +355,8 @@ const PTP: &str = "IEEE 1588-2019";
 const ST2059: &str = "ST 2059-2:2021";
 const ST2110_10: &str = "ST 2110-10:2022";
 const RFC2974: &str = "RFC 2974";
+const IS04: &str = "AMWA IS-04 v1.3";
+const IS05: &str = "AMWA IS-05 v1.1, v1.2";
 const AES70_1: &str = "AES70-1-2024";
 const AES70_2: &str = "AES70-2-2024";
 const AES70_3: &str = "AES70-3-2024";
@@ -424,11 +426,11 @@ const fn default_on(mut row: Departure, products: Products) -> Departure {
 /// How many rows the registry has.
 pub const DEPARTURE_COUNT: usize = DEPARTURES.len();
 
-/// The registry. Design 2.2: 25 D, 9 O and 2 X rows against the current
-/// editions (the 36 departures), 5 E rows, 11 G rows, and the S rows that
+/// The registry. Design 2.2: 35 D, 9 O and 2 X rows against the current
+/// editions (the 46 departures), 5 E rows, 18 G rows, and the S rows that
 /// have IDs.
 pub const DEPARTURES: &[Departure] = &[
-    // --- On by default (D): 25 ---
+    // --- On by default (D): 35 ---
     d(
         "aes67.priority1",
         "S1, K2",
@@ -450,7 +452,7 @@ pub const DEPARTURES: &[Departure] = &[
         "logAnnounceInterval 1",
         "A faster change-over when a master goes",
         Some(
-            "--conformance (with aes67.announce-timeout and ptp.foreign-window-floor); Clock: timing = \"aes67\"",
+            "--conformance (with aes67.priority1 and aes67.announce-timeout); Clock: timing = \"aes67\"",
         ),
     ),
     d(
@@ -473,7 +475,7 @@ pub const DEPARTURES: &[Departure] = &[
         "announceReceiptTimeout 4, with a 6 s floor",
         "announceReceiptTimeout 3",
         "No false loss on lossy links",
-        Some("--conformance (with aes67.announce-interval and ptp.foreign-window-floor)"),
+        Some("--conformance (with aes67.priority1 and aes67.announce-interval)"),
     ),
     d(
         "ptp.foreign-window-floor",
@@ -484,7 +486,7 @@ pub const DEPARTURES: &[Departure] = &[
         "a 4 s floor on the foreign-master window",
         "four announce intervals",
         "Slow masters qualify the same way as fast ones",
-        Some("--conformance (with aes67.announce-interval and aes67.announce-timeout)"),
+        Some("--conformance"),
     ),
     d(
         "ptp.follow-then-take-over",
@@ -736,6 +738,147 @@ pub const DEPARTURES: &[Departure] = &[
         "Whether AES70-2-2024 B.3.1 reaches these objects is UNVERIFIED; AES70-1-2024 \
          clause 26 rule 10 (read 2026-12-22) covers the device manager",
     ),
+    noted(
+        d(
+            "ptp.sync-required",
+            "(none)",
+            Kind::D,
+            STREAM.with(ROUTE),
+            &[
+                cl(St::Ptp, PTP, "9.3.2.3", Shall),
+                cl(St::Ptp, PTP, "9.3.3", Shall),
+            ],
+            "a better master that has qualified is followed at its first Sync, not before; one that announces and sends no Sync is left out for 10 to 60 s while another is known",
+            "every qualified master is weighed, and the state decision applies at once",
+            "A master with no Syncs gives no time, and the lock on the one before is kept",
+            Some("--conformance"),
+        ),
+        "Off under strict in Stream from 0.1.0-beta.10",
+    ),
+    d(
+        "ptp.records-kept",
+        "(none)",
+        Kind::D,
+        STREAM.with(ROUTE),
+        &[
+            cl(St::Ptp, PTP, "9.3.2.3", Shall),
+            cl(St::Ptp, PTP, "9.5.3", Shall),
+        ],
+        "masters weighed and not chosen are remembered, 16 at most and for 64 s; when the master is lost the best of them is followed, and a new one takes the place of the oldest not yet qualified",
+        "the records not chosen are deleted, and an Announce from a new master is discarded when the list is full",
+        "The next best master is followed with no wait, and a flood of names does not fill the list for good",
+        None,
+    ),
+    d(
+        "ptp.stated-interval",
+        "(none)",
+        Kind::D,
+        STREAM.with(ROUTE),
+        &[
+            cl(St::Ptp, PTP, "I.3.3", Shall),
+            cl(St::Ptp, PTP, "I.4.3", Shall),
+            cl(St::Ptp, PTP, "9.2.6.12", Shall),
+        ],
+        "the receipt timeout and the foreign-master window are counted in the interval the master states: the option of 17.8, always on",
+        "the clock's own logAnnounceInterval, and the option off until asked for",
+        "A master at another rate is neither dropped early nor kept late",
+        None,
+    ),
+    d(
+        "ptp.listen-floor",
+        "(none)",
+        Kind::D,
+        STREAM.with(ROUTE),
+        &[cl(St::Ptp, PTP, "9.2.6.12", Shall)],
+        "a clock that starts listens for 6 s at least before it serves",
+        "it serves when its receipt timeout expires",
+        "One lost Announce is not enough to serve beside a real master",
+        None,
+    ),
+    d(
+        "ptp.first-delay-req",
+        "(none)",
+        Kind::D,
+        STREAM.with(ROUTE),
+        &[cl(St::Ptp, PTP, "9.5.11.2", Shall)],
+        "a Delay_Req every second until a first path delay is held, also to a master that allows fewer",
+        "no more often, on average, than the master allows",
+        "A lost first answer does not hold the lock up, for 32 s at the slowest",
+        None,
+    ),
+    Departure {
+        retired: &[(Product::Stream, "0.1.0-beta.10")],
+        ..d(
+            "ptp.follower-priority",
+            "(none)",
+            Kind::D,
+            STREAM.with(ROUTE),
+            &[
+                cl(St::Ptp, PTP, "I.3.2", Shall),
+                cl(St::St2059_2, ST2059, "6.5.2", Shall),
+                cl(St::Aes67, AES67, "A.2.2", Shall),
+            ],
+            "a clock that only follows reports priority1 and priority2 255",
+            "128 unless set",
+            "The value of a clock of last resort; it weighs nothing while the clock does not serve",
+            None,
+        )
+    },
+    d(
+        "ptp.management-read-only",
+        "(none)",
+        Kind::D,
+        STREAM.with(ROUTE),
+        &[cl(St::Ptp, PTP, "8.1.4.4", Shall)],
+        "management messages read the data sets and set none of them",
+        "what can be configured can be written",
+        "ER 1009 5.14 and 5.15: no host on the network changes a clock over PTP",
+        None,
+    ),
+    d(
+        "nmos.no-reapply",
+        "(none)",
+        Kind::D,
+        ROUTE,
+        &[row(St::Nmos, IS05, "Behaviour", "5-BE-b", Shall)],
+        "an activation that changes nothing is answered and raises the version, and the stream is left as it is",
+        "the settings are applied again",
+        "A stream that plays is not interrupted",
+        None,
+    ),
+    d(
+        "nmos.sends-left-out",
+        "(none)",
+        Kind::D,
+        ROUTE,
+        &[row(St::Nmos, IS04, "Data Model", "4-DM-b", Shall)],
+        "a send to a unicast address, or of an encoding other than L16 and L24, is not in the Node API",
+        "every Source and Flow is advertised",
+        "The Senders are multicast RTP, and their Flows raw audio of a stated bit depth",
+        None,
+    ),
+    noted(
+        d(
+            "nmos.cors-listed",
+            "(none)",
+            Kind::D,
+            ROUTE,
+            &[
+                row(St::Nmos, IS04, "APIs", "4-API-d", Shall),
+                row(St::Nmos, IS04, "APIs", "4-API-f", Shall),
+                row(St::Nmos, IS05, "APIs", "5-API-d", Shall),
+            ],
+            "a web page is answered, with CORS headers, only if its origin is listed; any other gets 403",
+            "every answer has CORS headers, for any page",
+            "With no authorization (IS-10), a page allowed in can change the node: with '*', any web \
+             page open in a browser that reaches the node may start, stop and re-route its streams",
+            Some("--nmos-allow-origin '*'"),
+        ),
+        "Strict never opens the node to every page by itself: under it Route is to keep the safe \
+         default and report this row as residual, unless the operator gives the flag. Route \
+         does not read the conformance setting yet, and resolve() does not list a row that has a \
+         switch as residual: Route has to add it",
+    ),
     // --- Opt-in (O): 9 ---
     d(
         "ptp.management-off",
@@ -950,7 +1093,7 @@ pub const DEPARTURES: &[Departure] = &[
          the row is against the 2018 edition only",
         None,
     ),
-    // --- Shortfalls (G): 11, one of them retired for Stream ---
+    // --- Shortfalls (G): 18, one of them retired for Stream ---
     retired(d(
         "aes67.master-ranges",
         "S8",
@@ -1092,6 +1235,91 @@ pub const DEPARTURES: &[Departure] = &[
             None,
         ),
         "Its prefix is the product, as the design names it: no single clause is departed from",
+    ),
+    noted(
+        d(
+            "ptp.leap-flags",
+            "(none)",
+            Kind::G,
+            STREAM.with(ROUTE),
+            &[cl(St::Ptp, PTP, "9.4", Shall)],
+            "on its own time a clock says leap59 and leap61 FALSE; a leap second the system's time \
+         service knows of is not read",
+            "a leap second that is known is announced ahead",
+            "Not built",
+            None,
+        ),
+        "Stream from 0.1.0-beta.10 announces the leap second of a master it has lost while it \
+         carries that master's time on; before, none in any case",
+    ),
+    d(
+        "ptp.priority2-fixed",
+        "(none)",
+        Kind::G,
+        STREAM.with(ROUTE),
+        &[cl(St::Ptp, PTP, "7.6.2.4", Shall)],
+        "priority2 is 128 when serving, and cannot be set",
+        "any value from 0 to 255",
+        "Not built",
+        None,
+    ),
+    d(
+        "st2059-2.fixed-values",
+        "(none)",
+        Kind::G,
+        STREAM,
+        &[cl(St::St2059_2, ST2059, "6.5.2", Shall)],
+        "logAnnounceInterval and logSyncInterval cannot be set under the profile",
+        "each can be set within its range",
+        "Not built: the flags are refused, as this clock only follows there",
+        None,
+    ),
+    noted(
+        d(
+            "st2059-2.pdelay-interval",
+            "(none)",
+            Kind::G,
+            STREAM,
+            &[cl(St::St2059_2, ST2059, "6.5.2", Shall)],
+            "with peer delay, a Pdelay_Req every second unless set, and no faster",
+            "at the Sync interval unless set, up to 32 times slower",
+            "Not built",
+            None,
+        ),
+        "Peer delay is itself an option under the profile (6.4)",
+    ),
+    d(
+        "nmos.second-leg",
+        "(none)",
+        Kind::G,
+        ROUTE,
+        &[row(St::Nmos, IS05, "RTP Transport", "5-RTP-f", Shall)],
+        "a Receiver's second leg is shown, and accepted when set, and nothing is received on it",
+        "every parameter shown is used",
+        "Not built",
+        None,
+    ),
+    d(
+        "nmos.source-port",
+        "(none)",
+        Kind::G,
+        ROUTE,
+        &[row(St::Nmos, IS05, "RTP Transport", "5-RTP-a", Shall)],
+        "a Sender's source_port is accepted and shown, and the system picks the port",
+        "the port asked for",
+        "Not built",
+        None,
+    ),
+    d(
+        "nmos.unicast-dns-sd",
+        "(none)",
+        Kind::G,
+        ROUTE,
+        &[row(St::Nmos, IS04, "Discovery", "4-RO-b", Should)],
+        "registries are looked for by multicast DNS only, or given by hand",
+        "unicast DNS-SD first",
+        "Not built",
+        None,
     ),
     // --- Choices (S): recorded, not departures ---
     d(

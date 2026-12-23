@@ -55,12 +55,14 @@ and the two values must be equal.
 | `ptp` | `ptp::parse` | `ptp::write` (not `Message::Other`) |
 | `rtsp` | `rtsp::Response::parse` | none (no writer) |
 | `pcm_decode` | `pcm::Encoding::whole_frames` and `decode_f32_counted`, any encoding, channel count and payload | `encode_f32_counted` |
+| `analyzer` | `anyway_analyzer::analyze_capture` on a capture file's bytes (pcap, pcapng), and `Analyzer::frame` of frames of any link type at any times, with and without a session description; then `report` and its text. Also records through a `live::tap` into a `LiveAnalyzer` | none; every frame given is counted once (the capture's counts add up); every record is measured or counted as missed |
 | `dns_wire` | `dns::Message::parse_counting_skipped` (anyway-dns `wire`) | `Message::write` |
 | `dns_message` | `anyway_dns::Message::parse` | `Message::write` |
 | `link` | what a link between sites takes from its port: `anyway_link_core::wire::Message::read` and `rtcp::read_nacks`; two ends of `session::Link`, brought up first, given lost, repeated, changed and made-up datagrams from several ports at any times; `timeline::Timeline`, `repair::Repair` and `history::History` under any headers, gaps and requests | `Message::write`; no answer is longer than a hello, the path moves only to an address that answered, only sent packets are sent again and never more than twice as many |
 | `http_head` | `anyway_http::head::parse_head` | `encode` of an answer that echoes the `Origin`: one head, no control character |
 | `http_host` | `anyway_http::authority::authority` and `host_allowed`, and `guard::check` with the text as `Host` and `Origin` | a served host's text reads again as the same host |
 | `http_page` | `anyway_http::page::serve`: one connection of a page listener on an in-memory stream | none: one whole answer, or an upgrade handed over unanswered |
+| `http_token` | `anyway_http::auth::Unverified::parse` (the text as a token, and as the claims of one) and `KeySet::parse`, then `good_at`, `is_for` and `allows` | none: no made-up token verifies, and what may be written at an API's base path is nothing |
 | `pairing_line` | `anyway_trust::Invite::from_line`, a pasted pairing line | `to_line` |
 | `pairing_messages` | the four messages of a pairing, and typed digits | each message's `encode` |
 | `pairing_limits` | `Approver` under any order of requests, codes, refusals and waiting | none: its bounds hold, and only digits revealed in their own channel, in time, approve |

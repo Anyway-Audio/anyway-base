@@ -12,6 +12,301 @@ repository and are in
 
 ## Unreleased
 
+## 0.1.0-beta.11
+
+Nine crates. Eight are published with this release: `anyway-dns`,
+`anyway-stream-proto`, `anyway-ptp-servo`, `anyway-conformance`,
+`anyway-clock-discipline`, `anyway-link-core`, `anyway-http` and
+`anyway-trust`. `anyway-dns`, `anyway-ptp-servo`,
+`anyway-clock-discipline`, `anyway-link-core` and `anyway-trust` are as
+they were in 0.1.0-beta.10, under the new number.
+
+The ninth, `anyway-analyzer`, is new. A new name on crates.io is
+published by hand, so its first version may appear some days after the
+other eight, at this version and from this tag. No crate here depends
+on it.
+
+Moving from 0.1.0-beta.10:
+
+- **Breaking** `anyway-http`: an upgrade is handed over on a
+  `conn::Conn`, which may be under TLS, not on a `TcpStream`
+  (`api::Upgrade`, `page::Upgraded`), and `UncheckedRequest` has a new
+  field, `authorization`.
+- `anyway-http`, limits a program may now meet, each with a setting: an
+  API's `Service` is called on the runtime's blocking threads, at most
+  16 calls at once, and while all 16 are slow a request is answered 503
+  (`Server::handlers`); with every seat taken the connection that has
+  waited longest for a request may be closed for a newcomer
+  (`Server::evictions`); at most half of a listener's seats are
+  WebSockets, 16 of one address (`Server::websockets`); an IPv6 /64 is
+  weighed as 16 addresses for seats, waiting places, turns and
+  handlers, and may hold 384 seats; two `Authorization` headers are 400. The
+  plain-text body of a refusal is now its reason, not the status's
+  name.
+- **Breaking** `anyway-conformance`, for code that builds `Facts` or
+  `ProductFacts` itself: each has a new field.
+- `anyway-conformance` has 17 new departures and one changed. Of the
+  new ones 16 have no switch and show as residual, and
+  `nmos.cors-listed` is on by default. `ptp.sync-required` now has a
+  switch: a product that takes this version must carry it out (turn it
+  off under strict) or show it as residual, and so for
+  `aes67.late-burst` of 0.1.0-beta.10 where that is not done yet. A
+  product's statement for AES67, IEEE 1588, ST 2059-2 or NMOS fails its
+  check until it names the new rows against its standard.
+- `anyway-conformance`, the statement check is stricter in three ways
+  that can fail a statement which passed: a CI step counts only in a
+  job whose every key is known; a step name that is in two workflow
+  files is refused; and every setting and line a statement prints is
+  tried.
+- `anyway-conformance`: `ptp.foreign-window-floor` switches by itself.
+  A product that turned it off together with
+  `aes67.announce-interval` and `aes67.announce-timeout` must switch it
+  on its own.
+- `anyway-stream-proto` (frozen) has one addition and no change.
+
+### `anyway-conformance`
+
+- `anyway-conformance`: `ptp.sync-required` has a switch,
+  `--conformance`: off under strict in Anyway Stream from 0.1.0-beta.10.
+  A product that takes this version must carry the row out, or show it as
+  residual.
+- `anyway-conformance`, statements: `strict_with` in a standard's facts,
+  the flags that strict for it needs besides the setting
+  (`--ptp-profile st2059-2`), is said in the line that says how strict is
+  given. The check now tries a whole printed line: a flag that departs is
+  refused as the command refuses it, and where `flags` in `product.toml`
+  names the document that lists the command's flags (`strict_with` needs
+  it), a flag that is not there fails. `statement::printed_lines` gives
+  the lines, for a product to try with its own command. **Breaking** for
+  code that builds `Facts` or `ProductFacts` itself: each has a new field.
+- `anyway-conformance`: `ptp.follower-priority` is retired for Anyway
+  Stream from 0.1.0-beta.10: a clock that only follows reports priority1
+  and priority2 128.
+- `anyway-conformance`: overrides may stand alone (`aes67=strict`). They
+  have no global then, so they are over what the lower sources give, or
+  the built-in `anyway`: over a file that says `strict`,
+  `ptp.serve-hold=on` is strict with that one departure. They were
+  refused, though the statements print them. A global after an override
+  has a reason of its own, `ParseErrorKind::GlobalNotFirst`.
+- `anyway-conformance`: `st2059-2.fixed-values` names only the two
+  intervals: Anyway Stream takes `--ptp-announce-timeout` under ST 2059-2
+  from 0.1.0-beta.10.
+- `anyway-conformance`, feature `statement`: the check fails when a
+  statement or the page prints a setting that the parser or the resolver
+  refuses, in the product's own notes too. `statement::printed_settings`
+  gives the settings a text prints, for a product to try with its own
+  command.
+- `anyway-conformance`: `ptp.leap-flags` is about a clock on its own time:
+  Anyway Stream from 0.1.0-beta.10 announces the leap second of a master
+  it has lost while it carries that one's time on.
+- `anyway-conformance`: `ptp.foreign-window-floor` switches by itself; it
+  no longer goes with `aes67.announce-interval` and
+  `aes67.announce-timeout`, which go with `aes67.priority1`.
+- `anyway-conformance`, statements: a CI step in a job with one
+  condition now counts as evidence, the one that keeps a job from running
+  for a draft pull request or one of dependabot's:
+  `if: ${{ github.event_name != 'pull_request' || (!github.event.pull_request.draft && github.event.pull_request.user.login != 'dependabot[bot]') }}`,
+  word for word. Every other condition on a job, and any on a step but
+  `${{ !cancelled() }}`, still fails the check. A statement that rests
+  on such a step says so in its head, in a new line "When the evidence
+  runs", so a product whose workflows take the condition makes its
+  statements again. The generator does not read `on:`: when the
+  workflow runs outside pull requests is not in the statement. The line
+  also says that a change merged from one of dependabot's own pull
+  requests was not tested by such a step before the merge.
+- `anyway-conformance`, statements, stricter: a CI step counts only in
+  a job whose every key is known not to keep the job from running:
+  `name`, `runs-on`, `permissions`, `timeout-minutes`, `env`,
+  `container`, `defaults` that only set `shell: bash`, and a `strategy`
+  of `fail-fast` and a `matrix` of plain lists (`name: [a, b]`). Until
+  now only `if` and `continue-on-error` were judged, so a step in a job
+  with `needs:`, a job-level `uses:`, or a matrix with everything
+  excluded counted as evidence. A workflow's own `defaults:` are judged
+  the same way. No statement made so far rested on such a job.
+- `anyway-conformance`, statements, stricter: a step name that is in
+  more than one workflow file is refused as evidence. Evidence names a
+  step without its workflow, so a namesake in a workflow that runs at
+  other times, or never, could stand in for the one meant. The same
+  name in two jobs of one workflow is as before.
+- `anyway-conformance`: 17 new rows in the departure registry, each for
+  something Anyway Stream or Anyway Route does today that no row said.
+  For PTP: `ptp.sync-required`, `ptp.records-kept`,
+  `ptp.stated-interval`, `ptp.listen-floor`, `ptp.first-delay-req`,
+  `ptp.follower-priority`, `ptp.management-read-only`, `ptp.leap-flags`
+  and `ptp.priority2-fixed`; for ST 2059-2, `st2059-2.fixed-values` and
+  `st2059-2.pdelay-interval`; for NMOS, `nmos.no-reapply`,
+  `nmos.sends-left-out`, `nmos.second-leg`, `nmos.source-port` and
+  `nmos.unicast-dns-sd`. None of those has a switch, so strict shows
+  them as residual and no product has to carry them out. One has:
+  `nmos.cors-listed`, that Anyway Route answers a web page only if its
+  origin is listed, with `--nmos-allow-origin '*'`, which lets any web
+  page change the node. It is on by default. A statement for AES67,
+  IEEE 1588, ST 2059-2 or NMOS has to name the rows against its standard
+  before it can be made again. `nmos.second-leg` and
+  `nmos.no-reapply` describe faults that Anyway Route is fixing: they
+  stay, as Route's released versions have them, and Route retires them
+  when its fix is released.
+
+### `anyway-http`
+
+- **Breaking** `anyway-http`: an upgrade is handed over on a `conn::Conn`,
+  which may be under TLS, where it was a `TcpStream`: in `api::Upgrade`
+  (`Pieces<Conn>`) and `page::Upgraded`. `UncheckedRequest` has a new
+  field, `authorization`; its `Debug` shows neither that nor an
+  `access_token` in the target. Two `Authorization` headers are 400.
+- `anyway-http`: HTTPS as AMWA BCP-003-01 asks (feature `tls`:
+  `api::Server::tls`, `page::Pool::with_tls`), certificates changed with
+  no restart (`Tls::replace`), and a device's own certificate (feature
+  `self-signed`). A connection holds no seat before its handshake is
+  done, and so many handshakes begin in a second (`Tls::with_limit`): the
+  others wait, addresses in turn. Off by default.
+- `anyway-http`: access tokens, the resource server's side of AMWA IS-10
+  (feature `auth`: `auth::Authorizer`, `api::Server::tls_and_tokens`).
+  Over HTTPS only. Off by default. A token's `iat` and `nbf` may be 5 s
+  ahead of the device's clock, where IS-10 allows nothing
+  (`Authorizer::leeway`).
+- `anyway-http`: an API's `Service` is called on the runtime's blocking
+  threads, at most 16 calls at once (`Server::handlers`), so it may wait
+  for a lock or write a file; one that panics is a 500. It was called on
+  the connection's task, and a slow one held up every other connection of
+  a small device. One that runs for 5 s is counted; while all 16 do, the
+  program is told once (`Server::slow_handlers`) and requests are answered
+  503 at once.
+- `anyway-http`: with every seat of an API listener taken, the connection
+  that has waited longest for a request is closed for a newcomer, where
+  the newcomer was told 503: not before it has waited 1 s, only of an
+  address that holds two more than the newcomer's, and within a budget
+  where that holds only a few (`Server::evictions`). A request that has
+  begun gives way after those that wait, when it stops or takes over two
+  seconds. A few seats are loopback's alone
+  (`Server::loopback_seats`).
+- `anyway-http`: at most half of an API listener's seats are WebSockets,
+  16 of one address, and half of all of one IPv6 /64
+  (`Server::websockets`); one more is told 503 and the program is told for
+  its log (`Server::websocket_refusals`). The
+  plain-text body of a refusal is now its reason, not the status's name.
+- `anyway-http`: `Server::counters` counts what a listener turned away:
+  peers, connections, requests, handshakes, and connections closed for
+  newcomers; and the service's slow answers.
+
+### `anyway-stream-proto`
+
+- `anyway-stream-proto`: `Sdp::exclude_sources` gives the sources an
+  exclude-mode source filter shuts out for a group, as
+  `Sdp::include_sources` gives the ones an include filter names.
+  `StreamInfo::source` says in its description that it is not for
+  deciding who may send.
+
+### `anyway-analyzer` (new)
+
+- New crate `anyway-analyzer`: measures AES67 and ST 2110-30/-31 audio
+  streams and the PTP beside them from packets (or, with the `pcap`
+  feature, a pcap or pcapng file's bytes), and reports each check as a
+  verdict that names its clause. Written in Anyway Stream's repository
+  (its pull request 158) and moved here before its first release,
+  because Anyway Route uses it too. `no_std` with `alloc` without the
+  `pcap` feature. Settling: the report's types may still change. The
+  `anyway analyze` command stays in Anyway Stream. Design:
+  `docs/design/analyzer.md`.
+  From its second review, before any release: an outage of about one
+  cycle of sequence numbers or more is counted as its loss, by the RTP
+  timestamp and the time gone; a step of the capture clock that the
+  PTP leader's Syncs show is not held against a stream or the leader's
+  intervals; RTP timestamps are held against the leader's time as each
+  packet comes, so a capture clock that drifts does not move them; a
+  flow to a described address is a stream from its second packet, not
+  its first, silent streams give way when 4096 are followed, and a
+  report gives 256 streams at most one by one; a report that leaves a
+  stream out is never a pass; and every level a bound of the tool's
+  own gives is marked (`OWN_BOUNDS_IN_PART`).
+  From its fourth review: a verdict says whether the whole can be
+  good without its check (`Verdict::required`), and the report lists
+  what was not judged (`not_judged`) and, beside "good", the checks
+  that were not made (`checks_not_made`); a stream seen for less than
+  a whole second is not judged; a described stream that is absent
+  fails (`described_absent`), and one that ends over 1 s before the
+  capture does (`ended_early`); every packet is held against the
+  description, so one packet of another payload type, length or
+  timestamp step fails with its count and time (`format_constant`
+  with no description); two addresses described as one stream sent
+  twice that do not carry the same packets fail (`described_pair`);
+  a frame cut short within its payload is read to its RTP header
+  (`Datagram::cut`) and any frame cut short leaves the whole not
+  judged (`frames_truncated`). From its fifth review: a stream that
+  begins over 1 s after the capture did is said as one that ends early
+  is (`began_late`); another source "took over" only when it began
+  within 1 s after the first stopped, which warns (`source_changed`);
+  IP fragments leave the whole not judged (`frames_not_read`); the
+  source a description names (its source filter, read by
+  `Sdp::include_sources` and `Sdp::exclude_sources`, or its `o=` line
+  when a source heard there matches it) is the described stream, so
+  its absence, late start or early end fails whatever else sends to
+  the address; and a leg of a found pair is expected whole whatever
+  else sends to its address.
+  From its third review: a flow is a stream when its packets go
+  further on in one numbering, not when each is the next, so a stream
+  that loses every other packet from its first is reported with its
+  loss; packets to a described address that belong to no stream that
+  was followed are a verdict of the capture (`described_traffic`), as
+  are a second source there (`described_sources`) and streams left out
+  (`streams_left_out`); every stream is judged and the 256 listed are
+  the worst, not the ones with the most packets; and a report has an
+  `outcome` (`good`, `warn`, `fail`, `not_judged`) made in one place,
+  `Judgement`, which is good only by evidence: a capture with nothing
+  to judge is "not judged". With no PTP in the capture a break's text
+  says that a clock step and a stall cannot be told apart.
+- `anyway-analyzer`: `live`, measuring a stream as a program receives
+  it: a lock-free tap of packet records (`tap`, `TapWriter`,
+  `TapReader`) and `LiveAnalyzer`, which gives a rolling report in
+  windows and says what this way does not see. Windows run on the
+  caller's clock (`poll(now)`), so they close when no packet comes and
+  when the packets' clock steps; a leg with no packet for 1 s fails
+  (`live_arrival`), and so does a window a leg had no packet in; a
+  window the tap dropped records in is said to be not judged
+  (`last_closed`); sequence state is carried between windows, so a
+  packet late across a window's end is not a loss; a report gives 4
+  streams a leg at most. From its third review: a leg is judged
+  by the packets of a stream on it, so packets that make no stream
+  fail it; each window and the totals keep every leg's longest
+  silence and its changes of source, and a silence of over 1 s
+  anywhere in a window fails it (`live_silence`,
+  `live_source_changed`); a poll that comes over 1 s late, or a
+  caller's clock that goes back, leaves its window not judged and is
+  counted (`late_polls`, `caller_clock_back`), and windows go on; and
+  `LiveReport::outcome` is the whole, made by `Judgement`: one window
+  not judged keeps it from being good. From its fourth review: the
+  outcome never turns back (one `Judgement` for the run, shown every
+  judged window, every window that will not be judged, a silence and
+  a change of source when they happen, and what stands for half a
+  second in the windows not yet judged), so a run that ends just
+  after a fault is not good; two legs that do not carry the same
+  packets fail when described as a pair and are otherwise not judged
+  (`live_pair`); `LiveReport` has `not_judged` and `checks_not_made`;
+  `LiveAnalyzer::outcome` gives the outcome without the report; and
+  every report says beside "good" that a stop in its last second is
+  not seen (`LAST_SECOND`, `LIVE_LAST_SECOND`, and the outcome line).
+  From its fifth review: a pair is found within a few packets of a
+  window's start, so a good pair of long packets no longer fails or
+  goes "not judged" there; a window the caller's clock left unjudged
+  still fails for the packets lost in it; a window not judged for a
+  receiver clock that changed says so.
+  PTP path delay is kept
+  as a series for each requester, with a new verdict,
+  `ptp_path_delay_jumps`. A measurement of senders that send 2 or 4
+  packets a wake (`tests/burst_capture.rs`; the answer is in the
+  design document, "Packets sent in bursts").
+
+### The repository
+
+- The gates: `scripts/check-doc-links.py` fails when a Markdown file
+  links to a file that is not in the repository. It does not check
+  headings (`#...`) or addresses outside the repository. The same file
+  as Anyway Stream's.
+- Releasing: `publish.yml` has a new input, `ref`, for a dry run before
+  the tag exists: the full id of a commit on main, checked in place of
+  the tag's code. A run that publishes refuses it.
+  `scripts/check-release-tag.sh` takes the commit as a second argument.
+
 ## 0.1.0-beta.10
 
 Eight crates. Two are new: `anyway-http` and `anyway-trust`.

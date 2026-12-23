@@ -2053,11 +2053,15 @@ async fn a_narrow_page_listener_and_the_connections_own_address() {
     // the connection came to (no interface here has one, so the router
     // is asked directly).
     let head = b"GET / HTTP/1.1\r\nHost: 203.0.113.5:65080\r\n\r\n";
-    let status =
-        |local: Option<&str>| match route(head, &options(), local.map(|l| l.parse().unwrap())) {
-            Route::Answer(a) => a.status,
-            Route::Upgrade { .. } => 101,
-        };
+    let status = |local: Option<&str>| match route(
+        head,
+        &options(),
+        &Scheme::HTTP,
+        local.map(|l| l.parse().unwrap()),
+    ) {
+        Route::Answer(a) => a.status,
+        Route::Upgrade { .. } => 101,
+    };
     assert_eq!(status(None), 403);
     assert_eq!(status(Some("203.0.113.6")), 403);
     assert_eq!(status(Some("203.0.113.5")), 200);
@@ -2298,7 +2302,7 @@ fn both_readers_take_and_refuse_the_same_heads() {
             .ok()
             .and_then(|(r, _)| crate::guard::admit(r, &policy, None).ok())
             .is_some();
-        let page = match route(head.as_bytes(), &options, None) {
+        let page = match route(head.as_bytes(), &options, &Scheme::HTTP, None) {
             Route::Answer(a) => a.status < 400,
             Route::Upgrade { .. } => true,
         };
@@ -2353,11 +2357,11 @@ impl AsyncWrite for Greedy {
 async fn a_file_and_an_upgraded_stream_are_written_in_pieces() {
     let o = WebOptions::new(BIG_FILES);
     let mut out = Greedy::default();
-    let a = match route(GET_BIG, &o, None) {
+    let a = match route(GET_BIG, &o, &Scheme::HTTP, None) {
         Route::Answer(a) => a,
         Route::Upgrade { .. } => panic!("a file"),
     };
-    answer(&mut out, &o, a).await;
+    answer(&mut out, &o, &Scheme::HTTP, a).await;
     assert!(out.taken > BIG.len());
     assert!(out.largest <= MAX_WRITE_BYTES, "{}", out.largest);
 

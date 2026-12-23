@@ -46,13 +46,18 @@ step "Tests"
 cargo test --workspace -- "${skips[@]}"
 cargo test -p anyway-conformance --features statement
 cargo test -p anyway-http --all-features
-# As a dependant builds it: the `tokio` feature alone, and none of what
-# the tests turn on in tokio.
-cargo build -p anyway-http --features tokio
+# As a dependant builds it: each feature alone, and none of what the
+# tests turn on in tokio.
+for feature in tokio tls self-signed auth; do
+  cargo build -p anyway-http --features "$feature"
+done
 cargo test -p anyway-stream-proto --release --lib -- --ignored --exact pcm::tests::f32_every_pattern
 
 step "mDNS drivers on loopback"
 ANYWAY_STREAM_MDNS_TESTS=1 cargo test -p anyway-dns --features test-hooks --test driver_loopback -- --include-ignored
+
+step "The analyzer without its features"
+cargo test -p anyway-analyzer --no-default-features
 
 step "No standard library, and WebAssembly"
 cargo build --workspace --lib --no-default-features --target thumbv7em-none-eabihf
@@ -67,6 +72,8 @@ scripts/test-privacy-scan.sh
 scripts/test-fuzz-quiet.sh
 scripts/privacy-scan.sh
 scripts/check-licence-notice.sh
+python3 -I scripts/check-doc-links.py --self-test
+python3 -I scripts/check-doc-links.py
 scripts/check-cla.sh --self-test
 scripts/check-packages.sh
 scripts/check-deprecations.sh

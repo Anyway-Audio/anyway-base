@@ -193,6 +193,11 @@ pub struct Authority {
 /// Reads an authority strictly (see the module); `None` when it is not
 /// plainly one of the forms.
 pub fn authority(text: &str) -> Option<Authority> {
+    authority_or(text, 80)
+}
+
+/// [`authority`], with `port` when none is written: 443 for `https`.
+pub(crate) fn authority_or(text: &str, default: u16) -> Option<Authority> {
     let lower = text.to_ascii_lowercase();
     let (host, port) = host_of(&lower)?;
     let host = match host {
@@ -203,7 +208,7 @@ pub fn authority(text: &str) -> Option<Authority> {
     Some(Authority {
         text: authority_host(&lower).to_string(),
         host,
-        port: port.unwrap_or(80),
+        port: port.unwrap_or(default),
     })
 }
 

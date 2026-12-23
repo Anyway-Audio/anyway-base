@@ -65,6 +65,13 @@ pub(super) fn closure(standard: Standard, product: Product) -> Vec<Id> {
         .collect()
 }
 
+/// The setting that makes one standard strict, as the statement prints it
+/// and as [`in_force`] resolves it: one text, so that what is printed is
+/// what was looked at.
+fn strict_alone(standard: Standard) -> String {
+    format!("{}=strict", standard.key())
+}
+
 /// The rows of [`closure`] in force in a mode with no departing flag
 /// given; or why the mode cannot be had.
 pub(super) fn in_force(
@@ -74,7 +81,7 @@ pub(super) fn in_force(
 ) -> Result<DepartureSet, String> {
     let mut setting = Setting::new();
     if mode == Mode::Strict {
-        let text = format!("anyway,{}=strict", standard.key());
+        let text = strict_alone(standard);
         let spec = Spec::parse(&text)
             .map_err(|_| String::from("strict is not offered for this edition"))?;
         setting = Setting::from_spec(Source::CommandLine, &spec);
@@ -503,8 +510,15 @@ fn mark(out: &mut String, from: &str) {
     );
 }
 
-/// One standard's statement.
+/// One standard's statement. It says nothing of when CI evidence runs:
+/// that is known with the workflows, which [`super::Job`] reads.
 pub fn render(product: &ProductFacts, facts: &Facts) -> String {
+    render_for(product, facts, 0)
+}
+
+/// [`render`], where `when_ready` of the CI steps named are in jobs that
+/// run for a pull request only once it is ready to merge.
+pub(super) fn render_for(product: &ProductFacts, facts: &Facts, when_ready: usize) -> String {
     let who = product.name.as_str();
     let std = facts.standard;
     let mut out = String::new();
@@ -531,8 +545,13 @@ pub fn render(product: &ProductFacts, facts: &Facts) -> String {
         Ok(setting) => {
             let _ = writeln!(
                 out,
-                "- **Under `{setting} {}=strict`:** {}",
-                std.key(),
+                "- **Under `{setting} {}{}`:** {}",
+                strict_alone(std),
+                facts
+                    .strict_with
+                    .as_ref()
+                    .map(|flags| format!(" {flags}"))
+                    .unwrap_or_default(),
                 Claim::of(facts, product.product, Mode::Strict).sentence(who, std)
             );
         }
@@ -587,6 +606,18 @@ pub fn render(product: &ProductFacts, facts: &Facts) -> String {
         count(rests.pieces.len(), "distinct piece"),
         rests.alone.values().max().unwrap_or(&0)
     );
+    if when_ready > 0 {
+        let _ = writeln!(
+            out,
+            "- **When the evidence runs:** {when_ready} of the CI steps named here {} in a job \
+             that runs for a pull request only once it is ready to merge: not for a draft, and \
+             not for one of dependabot's. So a change merged from one of dependabot's own pull \
+             requests was not tested by {} before the merge, only by a later run. Outside pull \
+             requests the job runs whenever its workflow does; when that is, is not read here.",
+            if when_ready == 1 { "is" } else { "are" },
+            if when_ready == 1 { "it" } else { "them" }
+        );
+    }
     if let Some(missing) = facts.unanswered().filter(|m| !m.is_empty()) {
         let _ = writeln!(out, "- **Not answered here:** {}.", missing.join(", "));
     }
@@ -661,6 +692,7 @@ pub fn registry_only(product: Product) -> String {
         name: product.name().to_string(),
         version: "the registry only".to_string(),
         setting: None,
+        flags: None,
     };
     index(&mut out, &nameless, &[]);
     out

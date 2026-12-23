@@ -2,7 +2,10 @@
 // Copyright (C) 2026 Chase Fiore
 
 use super::*;
+use std::sync::Mutex;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
+use tokio::time::timeout;
 
 /// A service that counts what reaches it, and has a WebSocket at `/ws`.
 #[derive(Default)]
@@ -230,4 +233,546 @@ async fn a_wildcard_listener_is_narrow_for_a_connection_on_loopback() {
     assert_eq!(status(&ask(at, &get("localhost")).await), "200");
     assert_eq!(service.asked.load(Ordering::Relaxed), 1);
     task.abort();
+}
+
+/// A server of `service`, its address and its counts.
+async fn run<S: Service>(
+    service: S,
+    make: impl FnOnce(Server<S>) -> Server<S>,
+    options: ApiOptions,
+) -> (SocketAddr, Counters, tokio::task::JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let at = listener.local_addr().unwrap();
+    let server = make(Server::new(options, Arc::new(service)));
+    let counters = server.counters();
+    (at, counters, tokio::spawn(server.serve(listener)))
+}
+
+/// A connection from `source`, where the system has that address (127.0.0.2
+/// and on are there on Linux and Windows, not on macOS).
+async fn from(source: &str, to: SocketAddr) -> Option<TcpStream> {
+    let socket = tokio::net::TcpSocket::new_v4().unwrap();
+    socket.bind(format!("{source}:0").parse().unwrap()).ok()?;
+    socket.connect(to).await.ok()
+}
+
+const GET: &str = "GET /x HTTP/1.1\r\nHost: localhost\r\n\r\n";
+const LAST: &str = "GET /x HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
+
+/// The status of the next answer, or none when the connection is closed.
+async fn next(c: &mut TcpStream, head: &str) -> Option<String> {
+    c.write_all(head.as_bytes()).await.ok()?;
+    let mut buf = [0u8; 1024];
+    let n = c.read(&mut buf).await.ok().filter(|&n| n > 0)?;
+    Some(status(&String::from_utf8_lossy(&buf[..n])).to_string())
+}
+
+/// With every seat taken, a newcomer of another address gets the seat of
+/// the connection that has waited longest, once that has waited its time.
+#[tokio::test]
+async fn an_idle_connection_makes_room_for_a_newcomer() {
+    // Longer than a loaded machine takes to come to the first check.
+    let after = Duration::from_millis(1500);
+    let mut options = ApiOptions::default();
+    options.seats.total = 3;
+    let (at, counters, task) = run(Counting::default(), |s| s.evictions(after, 8), options).await;
+    let mut old = TcpStream::connect(at).await.unwrap();
+    assert_eq!(next(&mut old, GET).await.as_deref(), Some("200"));
+    let mut young = TcpStream::connect(at).await.unwrap();
+    assert_eq!(next(&mut young, GET).await.as_deref(), Some("200"));
+    let mut third = TcpStream::connect(at).await.unwrap();
+    assert_eq!(next(&mut third, GET).await.as_deref(), Some("200"));
+    let Some(mut early) = from("127.0.0.2", at).await else {
+        return;
+    };
+    assert_eq!(next(&mut early, LAST).await.as_deref(), Some("503"));
+    tokio::time::sleep(after).await;
+    let mut late = from("127.0.0.2", at).await.unwrap();
+    assert_eq!(next(&mut late, GET).await.as_deref(), Some("200"));
+    // The oldest is closed; the others go on.
+    assert_eq!(next(&mut old, GET).await, None);
+    assert_eq!(next(&mut young, GET).await.as_deref(), Some("200"));
+    assert_eq!(next(&mut third, GET).await.as_deref(), Some("200"));
+    let counts = counters.read();
+    assert_eq!((counts.seats, counts.evicted), (1, 1));
+    task.abort();
+}
+
+/// Strangers of many addresses that flood a full listener do not throw out
+/// a client with one connection, and one that asks in time is answered.
+#[tokio::test]
+async fn a_flood_of_newcomers_throws_no_honest_client_out() {
+    let mut options = ApiOptions::default();
+    options.seats.total = 8;
+    options.seats.per_address = 4;
+    let rule = Duration::from_millis(100);
+    let (at, _, task) = run(Counting::default(), |s| s.evictions(rule, 8), options).await;
+    let Some(mut honest) = from("127.0.0.9", at).await else {
+        return;
+    };
+    assert_eq!(next(&mut honest, GET).await.as_deref(), Some("200"));
+    let mut held = Vec::new();
+    for round in 0..60 {
+        // It has waited longer than anybody each time.
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        for host in 2..8 {
+            held.extend(from(&format!("127.0.0.{host}"), at).await);
+        }
+        if round % 10 == 9 {
+            assert_eq!(
+                next(&mut honest, GET).await.as_deref(),
+                Some("200"),
+                "{round}"
+            );
+        }
+    }
+    task.abort();
+}
+
+/// Answers `/wait` only once `/go` was asked for, which is on the one
+/// thread there is.
+struct Waits {
+    go: Mutex<std::sync::mpsc::Receiver<()>>,
+    tell: Mutex<std::sync::mpsc::Sender<()>>,
+    now: AtomicUsize,
+    most: AtomicUsize,
+}
+
+impl Service for Waits {
+    fn answer(&self, request: &Request, _: SocketAddr) -> Response {
+        let now = self.now.fetch_add(1, Ordering::SeqCst) + 1;
+        self.most.fetch_max(now, Ordering::SeqCst);
+        match request.target().split('?').next().unwrap() {
+            "/wait" => {
+                let go = self.go.lock().unwrap();
+                go.recv_timeout(Duration::from_secs(10)).expect("/go");
+            }
+            "/go" => self.tell.lock().unwrap().send(()).unwrap(),
+            "/panic" => {
+                self.now.fetch_sub(1, Ordering::SeqCst);
+                std::panic!("on purpose");
+            }
+            _ => std::thread::sleep(Duration::from_millis(30)),
+        }
+        self.now.fetch_sub(1, Ordering::SeqCst);
+        Response::new(200)
+    }
+}
+
+impl Waits {
+    fn new() -> Waits {
+        let (tell, go) = std::sync::mpsc::channel();
+        Waits {
+            go: Mutex::new(go),
+            tell: Mutex::new(tell),
+            now: AtomicUsize::new(0),
+            most: AtomicUsize::new(0),
+        }
+    }
+}
+
+fn get(target: &str) -> String {
+    format!("GET {target} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+}
+
+/// A service that waits holds up no other connection, on a runtime of one
+/// thread.
+#[tokio::test]
+async fn a_service_may_block() {
+    let (at, _, task) = run(Waits::new(), |s| s, ApiOptions::default()).await;
+    let waiting = tokio::spawn(async move { ask(at, &get("/wait")).await });
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(status(&ask(at, &get("/go")).await), "200");
+    assert_eq!(status(&waiting.await.unwrap()), "200");
+    task.abort();
+}
+
+#[tokio::test]
+async fn a_panic_is_a_500_and_so_many_answers_run_at_once() {
+    let service = Arc::new(Waits::new());
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let at = listener.local_addr().unwrap();
+    let server = Server::new(ApiOptions::default(), service.clone()).handlers(2);
+    let task = tokio::spawn(server.serve(listener));
+    // More than there are turns: each gives its turn back.
+    for _ in 0..3 {
+        assert_eq!(status(&ask(at, &get("/panic")).await), "500");
+    }
+    let all: Vec<_> = (0..8)
+        .map(|_| tokio::spawn(async move { ask(at, &get("/x")).await }))
+        .collect();
+    for one in all {
+        assert_eq!(status(&one.await.unwrap()), "200");
+    }
+    assert_eq!(service.most.load(Ordering::SeqCst), 2);
+    task.abort();
+}
+
+#[tokio::test]
+async fn what_is_turned_away_is_counted() {
+    let mut options = ApiOptions::default();
+    options.seats.per_address = 1;
+    let (at, counters, task) = run(Counting::default(), |s| s, options).await;
+    assert_eq!(counters.read(), Counts::default());
+    let held = TcpStream::connect(at).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(status(&ask(at, LAST).await), "503");
+    drop(held);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    // The reader's refusal and the guard's.
+    assert_eq!(status(&ask(at, "GET /x HTTP/1.1\r\n\r\n").await), "400");
+    let evil = "GET /x HTTP/1.1\r\nHost: evil.example\r\n\r\n";
+    assert_eq!(status(&ask(at, evil).await), "403");
+    // An answer is not a refusal.
+    assert_eq!(status(&ask(at, LAST).await), "200");
+    let counts = counters.read();
+    let wanted = Counts {
+        seats: 1,
+        requests: 2,
+        ..Counts::default()
+    };
+    assert_eq!((counts, counts.refused()), (wanted, 3));
+    task.abort();
+}
+
+/// A peer the filter does not admit: this machine by an address that is not
+/// loopback, where it has one.
+#[tokio::test]
+async fn a_peer_not_admitted_is_counted() {
+    let own = if_addrs::get_if_addrs().unwrap_or_default();
+    let own = own
+        .iter()
+        .map(|i| i.ip())
+        .find(|ip| ip.is_ipv4() && !ip.is_loopback());
+    let Some(own) = own else {
+        return;
+    };
+    let listener = TcpListener::bind((own, 0)).await.unwrap();
+    let at = listener.local_addr().unwrap();
+    let options = ApiOptions {
+        peers: PeerFilter::loopback(),
+        ..ApiOptions::default()
+    };
+    let server = Server::new(options, Arc::new(Counting::default()));
+    let counters = server.counters();
+    let task = tokio::spawn(server.serve(listener));
+    let mut c = TcpStream::connect(at).await.unwrap();
+    assert_eq!(next(&mut c, GET).await, None);
+    assert_eq!(counters.read().peers, 1);
+    task.abort();
+}
+
+/// A service that hangs is reported once and answered for with 503 at once,
+/// and serves again when it is back.
+#[tokio::test]
+async fn a_service_that_hangs_is_seen() {
+    let said = Arc::new(Mutex::new(Vec::new()));
+    let log = said.clone();
+    let make = |s: Server<Waits>| {
+        s.handlers(1)
+            .slow_handlers(Duration::from_millis(400), move |slow| {
+                let slow = slow.iter().map(|s| format!("{} {}", s.method, s.path));
+                log.lock().unwrap().extend(slow);
+            })
+    };
+    let service = Waits::new();
+    let go = service.tell.lock().unwrap().clone();
+    let (at, counters, task) = run(service, make, ApiOptions::default()).await;
+    let hangs = tokio::spawn(async move { ask(at, &get("/wait?a=secret")).await });
+    while counters.read().slow_now == 0 {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    // (One that waits for its turn before that: `handlers`' own tests.)
+    for _ in 0..3 {
+        let answer = ask(at, &get("/x")).await;
+        assert_eq!(status(&answer), "503");
+        assert!(answer.contains("\r\nRetry-After: 5\r\n"), "{answer}");
+    }
+    let counts = counters.read();
+    assert_eq!((counts.slow_now, counts.slow, counts.requests), (1, 1, 3));
+    assert_eq!(*said.lock().unwrap(), ["GET /wait"]);
+    go.send(()).unwrap();
+    assert_eq!(status(&hangs.await.unwrap()), "200");
+    assert_eq!(status(&ask(at, &get("/x")).await), "200");
+    let counts = counters.read();
+    assert_eq!((counts.slow_now, counts.slow), (0, 1));
+    task.abort();
+}
+
+/// A listener of three seats, all taken by one address: two wait, the
+/// third as `begun` leaves it. After `wait` a newcomer comes, twice.
+async fn one_begun(begun: &str) -> Option<(TcpStream, Vec<Option<String>>)> {
+    let after = Duration::from_millis(200);
+    let mut options = ApiOptions::default();
+    options.seats.total = 3;
+    let (at, _, task) = run(Counting::default(), |s| s.evictions(after, 100), options).await;
+    let mut slow = TcpStream::connect(at).await.unwrap();
+    slow.write_all(begun.as_bytes()).await.unwrap();
+    let mut others = Vec::new();
+    for _ in 0..2 {
+        let mut c = TcpStream::connect(at).await.unwrap();
+        assert_eq!(next(&mut c, GET).await.as_deref(), Some("200"));
+        others.push(c);
+    }
+    tokio::time::sleep(after * 3).await;
+    let mut newcomer = from("127.0.0.2", at).await?;
+    assert_eq!(next(&mut newcomer, GET).await.as_deref(), Some("200"));
+    let mut still = Vec::new();
+    for c in &mut others {
+        still.push(next(c, GET).await);
+    }
+    // The listener goes on until the test's runtime ends.
+    drop(task);
+    Some((slow, still))
+}
+
+/// A request that is still arriving is not cut for a newcomer: one that
+/// waits is, though it has not waited as long.
+#[tokio::test]
+async fn a_request_that_arrives_slowly_is_answered() {
+    let head = "POST /x HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: 4\r\n\r\n12";
+    let Some((mut slow, others)) = one_begun(head).await else {
+        return;
+    };
+    assert_eq!(next(&mut slow, "34").await.as_deref(), Some("200"));
+    assert_eq!(others.iter().filter(|o| o.is_none()).count(), 1);
+}
+
+/// Who gives way among the connections that wait for their handshake.
+#[cfg(feature = "tls")]
+#[test]
+fn room_among_the_handshakes() {
+    use std::net::IpAddr;
+    let ip = |n: usize| IpAddr::from([198, 18, (n >> 8) as u8, n as u8]);
+    let one = |n: usize| Held {
+        ip: ip(n),
+        known: false,
+        silent: false,
+        turned: false,
+        slow: false,
+    };
+    let known = |n: usize| Held {
+        known: true,
+        ..one(n)
+    };
+    // An address at its share: its own oldest slow one, else nobody.
+    let mut held = vec![one(1); MAX_HANDSHAKES_PER_ADDRESS];
+    assert_eq!(room(&held, ip(2), false), Room::Free);
+    assert_eq!(room(&held, ip(1), false), Room::None);
+    held[3].silent = true;
+    held[5].slow = true;
+    assert_eq!(room(&held, ip(1), false), Room::Of(3));
+
+    // The review's case: four addresses that were served once, and then
+    // fill every place. Whoever comes, they give way, the latest first.
+    let crowd: Vec<_> = (0..MAX_HANDSHAKES).map(|n| known(n % 4)).collect();
+    for newcomer in [true, false] {
+        assert_eq!(room(&crowd, ip(9), newcomer), Room::Of(MAX_HANDSHAKES - 1));
+    }
+    // Among equal crowds strangers do first.
+    let mut mixed = crowd.clone();
+    mixed
+        .iter_mut()
+        .filter(|h| h.ip == ip(1))
+        .for_each(|h| h.known = false);
+    assert_eq!(room(&mixed, ip(9), false), Room::Of(MAX_HANDSHAKES - 3));
+    // The shape: as many addresses as there are places keep a new client
+    // out; one fewer, and it gets in.
+    for (addresses, wanted) in [
+        (MAX_HANDSHAKES, Room::None),
+        (MAX_HANDSHAKES - 1, Room::Of(MAX_HANDSHAKES - 1)),
+    ] {
+        let held: Vec<_> = (0..MAX_HANDSHAKES).map(|n| known(n % addresses)).collect();
+        assert_eq!(room(&held, ip(1000), false), wanted, "{addresses}");
+    }
+    // Not for one that has nearly as many.
+    let mut even: Vec<_> = (0..MAX_HANDSHAKES).map(|n| known(n / 2)).collect();
+    assert_eq!(room(&even, ip(0), true), Room::None);
+    even[7].slow = true;
+    assert_eq!(room(&even, ip(0), false), Room::Of(7));
+
+    // Everybody has one: only a known newcomer gets a place, a stranger's.
+    let mut held: Vec<_> = (0..MAX_HANDSHAKES).map(one).collect();
+    let last = MAX_HANDSHAKES - 1;
+    assert_eq!(room(&held, ip(1000), false), Room::None);
+    held[last].known = true;
+    assert_eq!(room(&held, ip(1000), true), Room::Of(last - 1));
+    // But not for one that holds a place already: known addresses would
+    // else take every stranger's, one after the other.
+    held[5].known = true;
+    assert_eq!(room(&held, ip(5), true), Room::None);
+    held[5].known = false;
+    let all_known: Vec<_> = (0..MAX_HANDSHAKES).map(known).collect();
+    assert_eq!(room(&all_known, ip(1000), true), Room::None);
+    // Slow ones go first, strangers' before.
+    held[last].slow = true;
+    assert_eq!(room(&held, ip(1000), false), Room::Of(last));
+    held[9].slow = true;
+    assert_eq!(room(&held, ip(1000), false), Room::Of(9));
+
+    // One that has had its turn is left to end, unless it is slow.
+    let mut turned = crowd.clone();
+    turned[last].turned = true;
+    assert_eq!(room(&turned, ip(9), true), Room::Of(last - 1));
+    turned.iter_mut().for_each(|h| h.turned = true);
+    assert_eq!(room(&turned, ip(9), true), Room::None);
+    turned[8].slow = true;
+    assert_eq!(room(&turned, ip(9), false), Room::Of(8));
+
+    // Loopback has its own, whatever the others hold, and they not its.
+    let local = IpAddr::from([127, 0, 0, 1]);
+    assert_eq!(room(&all_known, local, true), Room::Free);
+    let here = Held {
+        ip: local,
+        ..known(0)
+    };
+    let mut held = vec![here; LOOPBACK_HANDSHAKES];
+    assert_eq!(room(&held, ip(1), false), Room::Free);
+    assert_eq!(
+        room(&held, IpAddr::from([127, 0, 0, 2]), true),
+        Room::Of(LOOPBACK_HANDSHAKES - 1)
+    );
+    held.extend(&all_known);
+    assert_eq!(room(&held, ip(1000), true), Room::None);
+
+    // An IPv6 /64 has half, and gives way among itself.
+    let six = |net: u16, n: usize| IpAddr::from([0x2001, 0xdb8, 0, net, 0, 0, 0, n as u16]);
+    let mut held: Vec<_> = (0..MAX_HANDSHAKES / 2).map(one).collect();
+    held.iter_mut()
+        .enumerate()
+        .for_each(|(n, h)| h.ip = six(1, n));
+    assert_eq!(room(&held, six(1, 999), false), Room::None);
+    assert_eq!(room(&held, six(2, 1), false), Room::Free);
+    assert_eq!(room(&held, ip(1), false), Room::Free);
+    // The shape: one machine with two prefixes fills both halves, and gives
+    // way to every client of another; not to new ones of the same /64.
+    let mut held: Vec<_> = (0..MAX_HANDSHAKES).map(one).collect();
+    let of = |n: usize| six(1 + (n % 2) as u16, n);
+    held.iter_mut().enumerate().for_each(|(n, h)| h.ip = of(n));
+    assert_eq!(room(&held, ip(1), false), Room::Of(MAX_HANDSHAKES - 1));
+    assert!(matches!(room(&held, six(3, 1), false), Room::Of(_)));
+    assert_eq!(room(&held, six(1, 9999), false), Room::None);
+}
+
+/// One byte and then silence: closed for a newcomer, and told why.
+#[tokio::test]
+async fn a_request_that_stops_gives_way() {
+    let after = Duration::from_millis(200);
+    let mut options = ApiOptions::default();
+    options.seats.total = 3;
+    let (at, _, task) = run(Counting::default(), |s| s.evictions(after, 100), options).await;
+    let mut held = Vec::new();
+    for _ in 0..3 {
+        let mut c = TcpStream::connect(at).await.unwrap();
+        c.write_all(b"G").await.unwrap();
+        held.push(c);
+    }
+    tokio::time::sleep(after * 3).await;
+    let Some(mut newcomer) = from("127.0.0.2", at).await else {
+        return;
+    };
+    assert_eq!(next(&mut newcomer, GET).await.as_deref(), Some("200"));
+    let mut said = String::new();
+    held[0].read_to_string(&mut said).await.unwrap();
+    assert_eq!(status(&said), "503", "{said}");
+    // The others go on: told nothing, until their own time is up.
+    let more = timeout(after, held[1].read_u8()).await;
+    assert!(more.is_err(), "{more:?}");
+    task.abort();
+}
+
+/// So many WebSockets and no more: the next is told why, plain requests go
+/// on, and one that ends makes room.
+#[tokio::test]
+async fn websockets_are_bounded() {
+    /// Keeps each WebSocket until its client goes.
+    struct Keeps;
+    impl Service for Keeps {
+        fn answer(&self, _: &Request, _: SocketAddr) -> Response {
+            Response::new(200)
+        }
+        fn upgrade(&self, _: &Request, _: SocketAddr) -> Option<Upgrade> {
+            Some(Box::new(|_, mut stream, _| {
+                Box::pin(async move {
+                    let head = b"HTTP/1.1 101 Switching Protocols\r\n\r\n";
+                    let _ = stream.write_all(head).await;
+                    let _ = stream.read_u8().await;
+                })
+            }))
+        }
+    }
+    let said = Arc::new(Mutex::new(Vec::new()));
+    let log = said.clone();
+    let make = |s: Server<Keeps>| {
+        s.websockets(3, 2)
+            .websocket_refusals(move |r| log.lock().unwrap().push(r.to_string()))
+    };
+    let (at, counters, task) = run(Keeps, make, ApiOptions::default()).await;
+    let ws = format!("GET /ws HTTP/1.1\r\nHost: 127.0.0.1\r\n{UPGRADE}\r\n");
+    let mut open = Vec::new();
+    for _ in 0..2 {
+        let mut c = TcpStream::connect(at).await.unwrap();
+        assert_eq!(next(&mut c, &ws).await.as_deref(), Some("101"));
+        open.push(c);
+    }
+    let refused = ask(at, &ws).await;
+    assert_eq!(status(&refused), "503");
+    assert!(refused.contains("\r\nRetry-After: 5\r\n"), "{refused}");
+    assert!(
+        refused.ends_with("too many WebSockets are open from this address"),
+        "{refused}"
+    );
+    assert_eq!(status(&ask(at, LAST).await), "200");
+    let counts = counters.read();
+    assert_eq!((counts.websockets, counts.refused()), (1, 1));
+    // Once in the log, with who and why, however often it tries.
+    assert_eq!(status(&ask(at, &ws).await), "503");
+    let lines = said.lock().unwrap().clone();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    let start = "WebSocket refused: too many WebSockets are open from this address; 127.0.0.1:";
+    assert!(
+        lines[0].starts_with(start) && lines[0].ends_with(", 1 since last said"),
+        "{lines:?}"
+    );
+    // Another address has room for one: three in all.
+    if let Some(mut c) = from("127.0.0.2", at).await {
+        assert_eq!(next(&mut c, &ws).await.as_deref(), Some("101"));
+        let mut one_more = from("127.0.0.2", at).await.unwrap();
+        assert_eq!(next(&mut one_more, &ws).await.as_deref(), Some("503"));
+    }
+    open.clear();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let mut c = TcpStream::connect(at).await.unwrap();
+    assert_eq!(next(&mut c, &ws).await.as_deref(), Some("101"));
+    task.abort();
+}
+
+/// An honest site: fifty clients in one /64 that open six connections each
+/// at once. Every one of them has a place, whoever came first.
+#[cfg(feature = "tls")]
+#[test]
+fn an_honest_site_has_waiting_places() {
+    let six = |n: u16| std::net::IpAddr::from([0x2001, 0xdb8, 0, 1, 0, 0, 0, n]);
+    let mut held: Vec<Held> = Vec::new();
+    for client in 1..=50 {
+        for _ in 0..6 {
+            let of = match room(&held, six(client), false) {
+                Room::Free => None,
+                Room::Of(i) => Some(i),
+                Room::None => continue,
+            };
+            of.map(|i| held.remove(i));
+            held.push(Held {
+                ip: six(client),
+                known: false,
+                silent: true,
+                turned: false,
+                slow: false,
+            });
+        }
+    }
+    let least = (1..=50)
+        .map(|c| held.iter().filter(|h| h.ip == six(c)).count())
+        .min();
+    assert!(least >= Some(2), "{least:?} of {}", held.len());
 }

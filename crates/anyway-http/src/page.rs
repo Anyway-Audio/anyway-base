@@ -75,8 +75,9 @@
 //! whose host passes the `Host` rule (wider: see there). `Origin: null` (a
 //! sandboxed frame, a file opened from disk) is refused unless
 //! [`WebOptions::allow_null_origin`]. An `https` origin is refused: a page
-//! from `https` cannot open a `ws://` socket anyway (mixed content), and
-//! this listener has no TLS.
+//! from `https` cannot open a `ws://` socket anyway (mixed content). An
+//! HTTPS listener (`Pool::with_tls`, feature `tls`) takes `https` origins
+//! and no others.
 //!
 //! Hosts are read strictly, after lower-casing (host names are
 //! case-insensitive); anything that is not plainly one of the forms above
@@ -147,7 +148,8 @@
 //! `location.host`; that a page keeping to the rules of the default
 //! [`CONTENT_SECURITY_POLICY`] loads under it, its WebAssembly included.
 
-use crate::authority::{Authority, HostRule, Key, Reach, authority, host_allowed};
+use crate::authority::{Authority, HostRule, Key, Reach, authority, authority_or, host_allowed};
+use crate::conn::Conn;
 use crate::hosts::HostList;
 use crate::io::MAX_WRITE_BYTES;
 use std::collections::HashMap;
@@ -233,6 +235,16 @@ pub const MAX_UPGRADING_PER_ADDRESS: usize = 2;
 /// other devices as well; nothing from anywhere else, no plugins, and no
 /// framing by another page.
 pub const CONTENT_SECURITY_POLICY: &str = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self' ws:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+
+/// [`CONTENT_SECURITY_POLICY`] on an HTTPS listener: WebSocket connections
+/// under TLS only (`wss:`), the only ones a browser lets such a page open.
+pub const CONTENT_SECURITY_POLICY_TLS: &str = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self' wss:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+
+/// Of an HTTPS listener, the least [`WebOptions::headless_grace`]: 1 s. A
+/// browser's connections spend some round trips on their handshakes
+/// before any of their heads can come.
+#[cfg(feature = "tls")]
+pub const TLS_HEADLESS_GRACE: Duration = Duration::from_secs(1);
 
 /// Bytes the linger reads at most before it gives up waiting.
 const LINGER_BYTES: usize = 64 * 1024;
@@ -1014,7 +1026,31 @@ where
         handed: None,
         source: None,
     };
-    serve_until(stream, options, deadline, mark, None).await
+    serve_until(stream, options, &Scheme::HTTP, deadline, mark, None).await
+}
+
+/// What a listener speaks, HTTP or HTTPS, and what follows from it.
+#[derive(Clone)]
+struct Scheme {
+    /// How an origin of the same scheme begins.
+    origin: &'static str,
+    /// Its port when none is written.
+    port: u16,
+    /// `Strict-Transport-Security`, when it is sent.
+    hsts: Option<String>,
+    /// Told of who was served, on an HTTPS listener.
+    #[cfg(feature = "tls")]
+    turns: Option<crate::turns::Turns>,
+}
+
+impl Scheme {
+    const HTTP: Scheme = Scheme {
+        origin: "http://",
+        port: 80,
+        hsts: None,
+        #[cfg(feature = "tls")]
+        turns: None,
+    };
 }
 
 /// What a connection tells its pool: whether its whole head has come, and
@@ -1069,6 +1105,7 @@ impl Drop for Mark {
 async fn serve_until<S>(
     mut stream: S,
     options: &WebOptions,
+    scheme: &Scheme,
     deadline: Instant,
     mut mark: Mark,
     local: Option<IpAddr>,
@@ -1089,32 +1126,38 @@ where
                 let mut a = Answer::error(503, head_only);
                 a.extra = "Retry-After: 1";
                 mark.refusing();
-                answer(&mut stream, options, a).await;
+                answer(&mut stream, options, scheme, a).await;
                 return None;
             }
             len
         }
         Ok(Err(HeadEnd::TooLarge)) => {
             mark.refusing();
-            answer(&mut stream, options, Answer::error(431, false)).await;
+            answer(&mut stream, options, scheme, Answer::error(431, false)).await;
             return None;
         }
         // The client closed or failed before a whole head: nobody to answer.
         Ok(Err(HeadEnd::Closed)) => return None,
         Err(_) => {
             mark.refusing();
-            answer(&mut stream, options, Answer::error(408, false)).await;
+            answer(&mut stream, options, scheme, Answer::error(408, false)).await;
             return None;
         }
     };
     head.truncate(len);
-    let route = route(&head, options, local);
+    let route = route(&head, options, scheme, local);
+    #[cfg(feature = "tls")]
+    if let (Some(turns), Some(ip)) = (&scheme.turns, mark.source)
+        && !matches!(&route, Route::Answer(a) if a.status >= 400)
+    {
+        turns.served(ip);
+    }
     match route {
         Route::Answer(a) => {
             if a.status >= 400 {
                 mark.refusing();
             }
-            answer(&mut stream, options, a).await;
+            answer(&mut stream, options, scheme, a).await;
             None
         }
         Route::Upgrade { protocol, origin } => {
@@ -1138,7 +1181,7 @@ where
                 let mut a = Answer::error(503, false);
                 a.extra = "Retry-After: 1";
                 mark.refusing();
-                answer(&mut stream, options, a).await;
+                answer(&mut stream, options, scheme, a).await;
                 return None;
             }
             let inner = Arc::new(PlaceInner {
@@ -1168,8 +1211,8 @@ where
     }
 }
 
-/// An upgrade on a listener's TCP connection.
-pub type Upgraded = Upgrade<TcpStream>;
+/// An upgrade on a listener's connection, plain or under TLS.
+pub type Upgraded = Upgrade<Conn>;
 
 type Served = Option<Upgraded>;
 
@@ -1190,6 +1233,9 @@ struct Slot {
 /// module says.
 pub struct Pool {
     options: Arc<WebOptions>,
+    scheme: Arc<Scheme>,
+    #[cfg(feature = "tls")]
+    tls: Option<crate::tls::Tls>,
     /// Oldest first.
     slots: Vec<Slot>,
     /// A connection accepted while every place was held by one with a
@@ -1209,11 +1255,39 @@ impl Pool {
     pub fn new(options: WebOptions) -> Pool {
         Pool {
             options: Arc::new(options),
+            scheme: Arc::new(Scheme::HTTP),
+            #[cfg(feature = "tls")]
+            tls: None,
             slots: Vec::new(),
             waiting: None,
             answering: HashMap::new(),
             handed: Arc::default(),
             place_timer: None,
+        }
+    }
+
+    /// An empty pool of an HTTPS listener: it speaks no plain HTTP.
+    ///
+    /// A connection is without a head until its handshake is done and its
+    /// head has come, both within [`WebOptions::head_timeout`] of the
+    /// accept, and so gives way as a silent one does. The WebSocket takes
+    /// pages of `https` origins only: under [`OriginPolicy::SameHost`] the
+    /// device's own; under [`OriginPolicy::Listed`] those whose host and
+    /// port are listed, so list `host:443` for an `https` page on its
+    /// usual port.
+    #[cfg(feature = "tls")]
+    pub fn with_tls(mut options: WebOptions, tls: crate::tls::Tls) -> Pool {
+        options.headless_grace = options.headless_grace.max(TLS_HEADLESS_GRACE);
+        let scheme = Scheme {
+            origin: "https://",
+            port: 443,
+            hsts: tls.hsts().value(),
+            turns: Some(tls.turns().clone()),
+        };
+        Pool {
+            scheme: Arc::new(scheme),
+            tls: Some(tls),
+            ..Pool::new(options)
         }
     }
 
@@ -1290,6 +1364,9 @@ impl Pool {
             source: Some(source),
         };
         let options = Arc::clone(&self.options);
+        let scheme = Arc::clone(&self.scheme);
+        #[cfg(feature = "tls")]
+        let tls = self.tls.clone();
         let deadline = accepted + options.head_timeout;
         self.slots.push(Slot {
             source,
@@ -1298,7 +1375,14 @@ impl Pool {
             headed,
             serving: Box::pin(async move {
                 let local = stream.local_addr().ok().map(|a| canonical_ip(a.ip()));
-                serve_until(stream, &options, deadline, mark, local).await
+                #[cfg(feature = "tls")]
+                let stream = match tls {
+                    None => Conn::from(stream),
+                    Some(tls) => timeout_at(deadline, tls.accept(stream)).await.ok()?.ok()?,
+                };
+                #[cfg(not(feature = "tls"))]
+                let stream = Conn::from(stream);
+                serve_until(stream, &options, &scheme, deadline, mark, local).await
             }),
         });
     }
@@ -1516,6 +1600,7 @@ fn reason(status: u16) -> &'static str {
 async fn answer<S: AsyncRead + AsyncWrite + Unpin>(
     stream: &mut S,
     options: &WebOptions,
+    scheme: &Scheme,
     a: Answer,
 ) {
     let mut head = String::with_capacity(512);
@@ -1535,11 +1620,13 @@ async fn answer<S: AsyncRead + AsyncWrite + Unpin>(
             if a.vary {
                 head.push_str("Vary: Accept-Encoding\r\n");
             }
-            let _ = write!(
-                head,
-                "Content-Security-Policy: {}\r\n",
-                options.content_security_policy
-            );
+            let policy = options.content_security_policy;
+            let policy = if scheme.port == 443 && policy == CONTENT_SECURITY_POLICY {
+                CONTENT_SECURITY_POLICY_TLS
+            } else {
+                policy
+            };
+            let _ = write!(head, "Content-Security-Policy: {policy}\r\n");
         }
         None if a.made.is_some() => {
             body = a.made.as_deref().unwrap_or_default();
@@ -1560,6 +1647,9 @@ async fn answer<S: AsyncRead + AsyncWrite + Unpin>(
     }
     if !a.extra.is_empty() {
         let _ = write!(head, "{}\r\n", a.extra);
+    }
+    if let Some(hsts) = &scheme.hsts {
+        let _ = write!(head, "Strict-Transport-Security: {hsts}\r\n");
     }
     head.push_str(
         "Cache-Control: no-cache\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nCross-Origin-Resource-Policy: same-origin\r\nConnection: close\r\n\r\n",
@@ -1759,7 +1849,7 @@ fn single_raw<'h>(
 }
 
 /// Decides what a whole request head is answered with.
-fn route(head: &[u8], options: &WebOptions, local: Option<IpAddr>) -> Route {
+fn route(head: &[u8], options: &WebOptions, scheme: &Scheme, local: Option<IpAddr>) -> Route {
     let mut fields = [httparse::EMPTY_HEADER; MAX_HEADERS];
     let mut req = httparse::Request::new(&mut fields);
     match req.parse(head) {
@@ -1821,7 +1911,7 @@ fn route(head: &[u8], options: &WebOptions, local: Option<IpAddr>) -> Route {
         let origin = match single(headers, "origin") {
             Err(()) => return refuse(400),
             Ok(None) => None,
-            Ok(Some(origin)) if !origin_allowed_by(origin, host, options, &rule) => {
+            Ok(Some(origin)) if !origin_allowed_by(origin, host, options, scheme, &rule) => {
                 return refuse(403);
             }
             Ok(Some(origin)) => Some(origin.to_string()),
@@ -1937,21 +2027,28 @@ fn origin_allowed(origin: &str, host: &str, options: &WebOptions) -> bool {
         listed: &options.allowed_hosts,
         local: None,
     };
-    origin_allowed_by(origin, host, options, &rule)
+    origin_allowed_by(origin, host, options, &Scheme::HTTP, &rule)
 }
 
 /// As the doc above, with the request's own Host rule.
-fn origin_allowed_by(origin: &str, host: &str, options: &WebOptions, rule: &HostRule<'_>) -> bool {
+fn origin_allowed_by(
+    origin: &str,
+    host: &str,
+    options: &WebOptions,
+    scheme: &Scheme,
+    rule: &HostRule<'_>,
+) -> bool {
     if origin == "null" {
         return options.allow_null_origin;
     }
-    let Some(rest) = origin.strip_prefix("http://") else {
+    let Some(rest) = origin.strip_prefix(scheme.origin) else {
         return false;
     };
-    let Some(o) = authority(rest) else {
+    let Some(o) = authority_or(rest, scheme.port) else {
         return false;
     };
-    let same = authority(host).is_some_and(|h| h.host == o.host && h.port == o.port);
+    let same =
+        authority_or(host, scheme.port).is_some_and(|h| h.host == o.host && h.port == o.port);
     match options.origin_policy {
         OriginPolicy::SameHost => same,
         OriginPolicy::Listed => {

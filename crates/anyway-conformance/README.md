@@ -44,7 +44,9 @@ cargo run --features statement -- statement \
 - The facts are `conformance/product.toml` and a `<standard>.toml` each:
   the standard's numbered statements, in our own words, each with an
   answer as delivered and under strict, its evidence and the departures
-  it touches. `tests/statement/facts` is an example.
+  it touches. `tests/statement/facts` is an example. `strict_with` holds
+  the flags that strict needs besides the setting; the check looks each
+  up in the document that `flags` in `product.toml` names.
 - The wording is the generator's. "Implements ..., with these departures"
   unless no departure, residual or shortfall is in force, every
   statement of the standard's own form is answered, and every
@@ -58,7 +60,11 @@ cargo run --features statement -- statement \
   no reason or where the form takes none, a level that is not the form's.
 - Evidence has to be there to look at: `test:` is a `#[test]` that is not
   ignored; `ci-test:NAME in STEP` an ignored one that a plain `cargo
-  test` in the step runs, with no condition on it that could leave it out;
+  test` in the step runs, with no condition on it that could leave it out
+  (one is known on a job: not for a draft pull request, and the statement
+  then says so), in a job with no key that could keep it from running
+  (`needs`, a matrix that can be empty and every key not known are
+  refused), under a name that is in one workflow only;
   `base:CRATE NAME` a test of a crate of this repository; `hardware:` the
   heading of a record in the product's documents. `doc:` shows only a
   statement that asks for a document, and `code:` shows nothing. That a
