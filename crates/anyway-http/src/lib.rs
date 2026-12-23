@@ -22,6 +22,8 @@ pub mod authority;
 pub mod client;
 #[cfg(feature = "tokio")]
 pub mod conn;
+#[cfg(feature = "tokio")]
+pub mod goodbye;
 pub mod guard;
 #[cfg(feature = "tokio")]
 mod handlers;

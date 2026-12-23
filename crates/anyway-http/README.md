@@ -59,6 +59,10 @@ The `tokio` feature adds the I/O, on tokio:
   a `guard::Request`, which only the guard makes, so a host that forgets
   a check does not compile. It runs off the runtime's own threads, so it
   may block. What was turned away is counted (`Server::counters`).
+- `goodbye`: the end of a connection, so that what was written last
+  arrives: `Goodbye`, one connection's, polled, and `Goodbyes`, a
+  server's, which bounds how many wait at once. For a program's own
+  WebSockets too (feature `tokio`).
 - `io`: `read_unchecked`, requests read one after another from a stream,
   each head and each body under a deadline, with `100 Continue`. What it
   returns is an `UncheckedRequest`: for a program that must put the

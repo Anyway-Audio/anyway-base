@@ -150,6 +150,7 @@
 
 use crate::authority::{Authority, HostRule, Key, Reach, authority, authority_or, host_allowed};
 use crate::conn::Conn;
+use crate::goodbye::Goodbye;
 use crate::hosts::HostList;
 use crate::io::MAX_WRITE_BYTES;
 use std::collections::HashMap;
@@ -1704,17 +1705,8 @@ async fn answer<S: AsyncRead + AsyncWrite + Unpin>(
         .await;
         return;
     }
-    let linger = async {
-        let mut sink = [0u8; 512];
-        let mut read = 0;
-        while read < LINGER_BYTES {
-            match stream.read(&mut sink).await {
-                Ok(0) | Err(_) => return,
-                Ok(n) => read += n,
-            }
-        }
-    };
-    let _ = timeout(LINGER, linger).await;
+    let mut goodbye = Goodbye::new(LINGER, LINGER_BYTES);
+    std::future::poll_fn(|cx| goodbye.poll(stream, cx)).await;
 }
 
 /// The values of every header field named `name`, as text (a value that is
