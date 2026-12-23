@@ -12,6 +12,14 @@ repository and are in
 
 ## Unreleased
 
+- `anyway-conformance`: five rows for what Anyway Route does differently in
+  NMOS channel mapping (IS-08) and status monitoring (IS-12, BCP-008), from
+  its release that has them: `nmos.map-sends-routed`,
+  `nmos.map-answered-early`, `nmos.monitor-new-start`,
+  `nmos.monitor-not-measured` and `nmos.changes-told-once`; none has a
+  switch. A shortfall, `nmos.leap-seconds-built-in`: on Windows and macOS the
+  offset between TAI and UTC is built in. `nmos.labels-refused` records a choice MS-05-02 leaves open.
+  `nmos.cors-listed` names IS-08 too, and `nmos.unicast-dns-sd` IS-09.
 - **Added** `anyway-http`: `goodbye` (feature `tokio`), the end of a
   connection, so that what was written last arrives. A socket closed with
   bytes of its peer unread is reset, and on Windows the peer then loses what

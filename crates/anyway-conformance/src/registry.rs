@@ -358,6 +358,11 @@ const ST2110_31: &str = "ST 2110-31:2022";
 const RFC2974: &str = "RFC 2974";
 const IS04: &str = "AMWA IS-04 v1.3";
 const IS05: &str = "AMWA IS-05 v1.1, v1.2";
+const IS08: &str = "AMWA IS-08 v1.0";
+const IS09: &str = "AMWA IS-09 v1.0";
+const MS05: &str = "AMWA MS-05-02 v1.0";
+const BCP008_1: &str = "AMWA BCP-008-01 v1.0";
+const BCP008_2: &str = "AMWA BCP-008-02 v1.0";
 const AES70_1: &str = "AES70-1-2024";
 const AES70_2: &str = "AES70-2-2024";
 const AES70_3: &str = "AES70-3-2024";
@@ -439,14 +444,17 @@ const fn default_on(mut row: Departure, products: Products) -> Departure {
 /// Anyway Stream alone, from the release after 0.1.0-beta.10.
 const STREAM_GAPS: &[(Product, &str)] = &[(Product::Stream, "0.1.0-beta.11")];
 
+/// The rows of NMOS channel mapping and status monitoring.
+const NMOS_NEXT: &str = "From the Anyway Route release that has IS-08 and IS-12";
+
 /// How many rows the registry has.
 pub const DEPARTURE_COUNT: usize = DEPARTURES.len();
 
-/// The registry. Design 2.2: 36 D, 9 O and 2 X rows against the current
-/// editions (the 47 departures), 5 E rows, 18 G rows, and the S rows that
+/// The registry. Design 2.2: 41 D, 9 O and 2 X rows against the current
+/// editions (the 52 departures), 5 E rows, 19 G rows, and the S rows that
 /// have IDs.
 pub const DEPARTURES: &[Departure] = &[
-    // --- On by default (D): 35 ---
+    // --- On by default (D): 41 ---
     d(
         "aes67.priority1",
         "S1, K2",
@@ -915,6 +923,7 @@ pub const DEPARTURES: &[Departure] = &[
                 row(St::Nmos, IS04, "APIs", "4-API-d", Shall),
                 row(St::Nmos, IS04, "APIs", "4-API-f", Shall),
                 row(St::Nmos, IS05, "APIs", "5-API-d", Shall),
+                row(St::Nmos, IS08, "APIs", "8-API-d", Shall),
             ],
             "a web page is answered, with CORS headers, only if its origin is listed; any other gets 403",
             "every answer has CORS headers, for any page",
@@ -926,6 +935,94 @@ pub const DEPARTURES: &[Departure] = &[
          default and report this row as residual, unless the operator gives the flag. Route \
          does not read the conformance setting yet, and resolve() does not list a row that has a \
          switch as residual: Route has to add it",
+    ),
+    noted(
+        d(
+            "nmos.map-sends-routed",
+            "(none)",
+            Kind::D,
+            ROUTE,
+            &[row(St::Nmos, IS08, "Behaviour", "8-BE-a", Should)],
+            "each channel of a new send carries one of the card's inputs, always; a map that asks for \
+             none there is answered 400",
+            "the channels of a new Output are not routed",
+            "A send is made of the inputs a person or controller picks, 1 to 8 of them; the patch has no \
+             empty channel, and one would change the patch file, AES70 and the page",
+            None,
+        ),
+        NMOS_NEXT,
+    ),
+    noted(
+        d(
+            "nmos.map-answered-early",
+            "(none)",
+            Kind::D,
+            ROUTE,
+            &[row(St::Nmos, IS08, "Behaviour", "8-BE-b", Should)],
+            "an immediate change of the channel map is answered once it is taken and saved; the sound \
+             follows",
+            "it is answered once it is applied to the audio",
+            "A 200 says that the change is saved, not that it is heard yet: the sound may have to wait \
+             for a stream to be joined",
+            None,
+        ),
+        NMOS_NEXT,
+    ),
+    noted(
+        d(
+            "nmos.monitor-new-start",
+            "(none)",
+            Kind::D,
+            ROUTE,
+            &[
+                row(St::Nmos, BCP008_1, "Overview", "008-1-a", Shall),
+                row(St::Nmos, BCP008_2, "Overview", "008-2-a", Shall),
+            ],
+            "an activation that changes nothing of what is received or sent holds back no fault and \
+             resets no counter or message; one that does, while the stream is on, holds faults back \
+             only if a packet came since the last",
+            "every activation reads healthy for the reporting delay, and resets them",
+            "NMOS has no login here: a controller that activates again and again kept a dead stream \
+             healthy for as long as it liked",
+            None,
+        ),
+        NMOS_NEXT,
+    ),
+    noted(
+        d(
+            "nmos.monitor-not-measured",
+            "(none)",
+            Kind::D,
+            ROUTE,
+            &[
+                row(St::Nmos, BCP008_1, "Overview", "008-1-b", Shall),
+                row(St::Nmos, BCP008_1, "Overview", "008-1-c", Shall),
+                row(St::Nmos, BCP008_2, "Overview", "008-2-b", Shall),
+                row(St::Nmos, BCP008_2, "Overview", "008-2-c", Shall),
+            ],
+            "a status that cannot be told reads partially healthy (for the link: some down), with a \
+             message that starts \"Not measured:\"",
+            "those values stand for something seen, and there is none for \"not known\"",
+            "Healthy would be a claim nobody checked; the message says what it is",
+            None,
+        ),
+        "From the Anyway Route release that has IS-12. The link is read on Linux; on macOS and \
+         Windows only from packets that come in, or an address that has gone",
+    ),
+    noted(
+        d(
+            "nmos.changes-told-once",
+            "(none)",
+            Kind::D,
+            ROUTE,
+            &[row(St::Nmos, MS05, "NcObject", "12-NC-a", Shall)],
+            "a property that one message of a controller changes several times is told once, with its \
+             last value",
+            "the event is triggered each time a property changes",
+            "Told each time, 256 changes in one message of 28 kB took 100 MB of memory",
+            None,
+        ),
+        NMOS_NEXT,
     ),
     // --- Opt-in (O): 9 ---
     d(
@@ -1141,7 +1238,7 @@ pub const DEPARTURES: &[Departure] = &[
          the row is against the 2018 edition only",
         None,
     ),
-    // --- Shortfalls (G): 18, one of them retired for Stream ---
+    // --- Shortfalls (G): 19, one of them retired for Stream ---
     retired(d(
         "aes67.master-ranges",
         "S8",
@@ -1381,11 +1478,30 @@ pub const DEPARTURES: &[Departure] = &[
         "(none)",
         Kind::G,
         ROUTE,
-        &[row(St::Nmos, IS04, "Discovery", "4-RO-b", Should)],
+        &[
+            row(St::Nmos, IS04, "Discovery", "4-RO-b", Should),
+            row(St::Nmos, IS09, "Discovery", "9-DI-a", Should),
+        ],
         "registries are looked for by multicast DNS only, or given by hand",
         "unicast DNS-SD first",
         "Not built",
         None,
+    ),
+    noted(
+        d(
+            "nmos.leap-seconds-built-in",
+            "(none)",
+            Kind::G,
+            ROUTE,
+            &[row(St::Nmos, IS08, "Behaviour", "8-BE-c", Shall)],
+            "the offset between TAI and UTC is built into the program on Windows, and mostly on macOS: \
+             37 s, right today, renewed with a release. On Linux it comes from the kernel or the \
+             system's leap second list, and is the built-in one where neither has it",
+            "a device that takes its time from UTC keeps an up-to-date knowledge of leap seconds",
+            "Not built for those systems",
+            None,
+        ),
+        NMOS_NEXT,
     ),
     // --- Choices (S): recorded, not departures ---
     d(
@@ -1451,5 +1567,21 @@ pub const DEPARTURES: &[Departure] = &[
             Some("Clock: degraded_class"),
         ),
         "The design named it clock.degraded-class; renamed so that its prefix is a standard key",
+    ),
+    noted(
+        d(
+            "nmos.labels-refused",
+            "(none)",
+            Kind::S,
+            ROUTE,
+            &[row(St::Nmos, MS05, "NcObject", "12-NC-b", Definition)],
+            "a controller cannot set an object's user label over IS-12: 401",
+            "a property that is not marked read-only may still be refused, with an error",
+            "An NMOS controller has an operator's rights, and over AES70 a label needs an \
+             administrator",
+            None,
+        ),
+        "Not a departure: the clause leaves it to the device. Strict changes nothing here. AMWA's \
+         nmos-testing sets labels in its suite IS-12-01, and gives 26 fails for this one refusal",
     ),
 ];
