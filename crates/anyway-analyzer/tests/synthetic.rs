@@ -3058,3 +3058,321 @@ fn a_leg_of_a_pair_that_dies_fails_though_another_source_sends_there() {
         }
     }
 }
+
+/// Every form of source filter (RFC 4570), who sends, and what the
+/// report comes to. A filter is read as a receiver reads it
+/// (`Sdp::include_sources`, `Sdp::exclude_sources`): only a source it
+/// lets send can be the described stream; a filter that cannot be
+/// followed names nobody; and a good stream is good under each.
+#[test]
+fn every_form_of_source_filter_is_read_as_a_receiver_reads_it() {
+    const OURS: &str = "192.0.2.10";
+    const OTHER: &str = "192.0.2.77";
+    let ours = Rtp::default();
+    let other = intruder();
+    let leg = second_leg();
+    assert_eq!(
+        (ours.source.to_string(), other.source.to_string()),
+        (OURS.into(), OTHER.into())
+    );
+    // The o= line is an address nobody sends from: it names nothing.
+    let media = |group: &str, lines: &str| {
+        format!(
+            "m=audio 5004 RTP/AVP 97\r\nc=IN IP4 {group}/32\r\n{lines}a=rtpmap:97 L24/48000/2\r\na=ptime:1\r\n\
+             a=ts-refclk:ptp=IEEE1588-2008:02-00-00-FF-FE-00-00-01:110\r\na=mediaclk:direct=0\r\n"
+        )
+    };
+    let one = |session: &str, lines: &str| {
+        format!(
+            "v=0\r\no=- 1 1 IN IP4 192.0.2.200\r\ns=Filter\r\nt=0 0\r\n{session}{}",
+            media("239.69.1.1", lines)
+        )
+    };
+    let two = |session: &str, first: &str, second: &str| {
+        format!(
+            "v=0\r\no=- 1 1 IN IP4 192.0.2.200\r\ns=Filter\r\nt=0 0\r\n{session}{}{}",
+            media("239.69.1.1", first),
+            media("239.70.1.1", second)
+        )
+    };
+    let f = |words: &str| format!("a=source-filter: {words}\r\n");
+    #[derive(Clone, Copy, PartialEq, Debug)]
+    enum Sends {
+        Ours,
+        Other,
+        Both,
+        /// Ours stops at 2.5 s and the other goes on from there.
+        OursThenOther,
+        /// Ours and its second leg.
+        Pair,
+    }
+    use Sends::*;
+    // The form, the description, who sends, the outcome, and a check
+    // that must be at a level (with words its text must hold).
+    type Row<'a> = (
+        &'a str,
+        String,
+        Sends,
+        Outcome,
+        Option<(&'a str, Level, &'a str)>,
+    );
+    let absent = "described_absent";
+    let table: Vec<Row> = vec![
+        (
+            "incl of ours",
+            one("", &f("incl IN IP4 239.69.1.1 192.0.2.10")),
+            Ours,
+            Outcome::Good,
+            Some(("sdp_source", Level::Pass, "names 192.0.2.10")),
+        ),
+        (
+            "incl of another",
+            one("", &f("incl IN IP4 239.69.1.1 192.0.2.10")),
+            Other,
+            Outcome::Fail,
+            Some((
+                absent,
+                Level::Fail,
+                "the filter names 192.0.2.10; 192.0.2.77 is sending there: is the filter out of date?",
+            )),
+        ),
+        (
+            "incl, another beside ours",
+            one("", &f("incl IN IP4 239.69.1.1 192.0.2.10")),
+            Both,
+            Outcome::Warn,
+            Some(("sdp_source", Level::Warn, "not the described stream")),
+        ),
+        (
+            "excl of another",
+            one("", &f("excl IN IP4 239.69.1.1 192.0.2.77")),
+            Ours,
+            Outcome::Good,
+            Some(("sdp_source", Level::Pass, "shuts out 192.0.2.77")),
+        ),
+        (
+            "excl of the only sender",
+            one("", &f("excl IN IP4 239.69.1.1 192.0.2.10")),
+            Ours,
+            Outcome::Fail,
+            Some((
+                absent,
+                Level::Fail,
+                "the filter shuts out 192.0.2.10, the only one sending there",
+            )),
+        ),
+        (
+            "excl beside a right one",
+            one("", &f("excl IN IP4 239.69.1.1 192.0.2.77")),
+            Both,
+            Outcome::Warn,
+            Some(("sdp_source", Level::Warn, "shuts out 192.0.2.77")),
+        ),
+        (
+            "two included, ours first",
+            one("", &f("incl IN IP4 239.69.1.1 192.0.2.10 192.0.2.77")),
+            Ours,
+            Outcome::Good,
+            None,
+        ),
+        (
+            "two included, ours second",
+            one("", &f("incl IN IP4 239.69.1.1 192.0.2.77 192.0.2.10")),
+            Ours,
+            Outcome::Good,
+            None,
+        ),
+        (
+            "two included, the other alone",
+            one("", &f("incl IN IP4 239.69.1.1 192.0.2.10 192.0.2.77")),
+            Other,
+            Outcome::Good,
+            None,
+        ),
+        (
+            "two included, one takes over from the other",
+            one("", &f("incl IN IP4 239.69.1.1 192.0.2.10 192.0.2.77")),
+            OursThenOther,
+            Outcome::Warn,
+            Some(("source_changed", Level::Warn, "")),
+        ),
+        (
+            "only ours included, another takes over",
+            one("", &f("incl IN IP4 239.69.1.1 192.0.2.10")),
+            OursThenOther,
+            Outcome::Fail,
+            Some(("ended_early", Level::Fail, "by its source filter")),
+        ),
+        (
+            "ours on a second line",
+            one(
+                "",
+                &format!(
+                    "{}{}",
+                    f("incl IN IP4 239.69.1.1 192.0.2.77"),
+                    f("incl IN IP4 239.69.1.1 192.0.2.10")
+                ),
+            ),
+            Ours,
+            Outcome::Good,
+            None,
+        ),
+        (
+            "a filter for another group",
+            one("", &f("incl IN IP4 239.9.9.9 192.0.2.77")),
+            Ours,
+            Outcome::Good,
+            None,
+        ),
+        (
+            "a session-level filter for another group",
+            one(&f("incl IN IP4 239.9.9.9 192.0.2.77"), ""),
+            Ours,
+            Outcome::Good,
+            None,
+        ),
+        (
+            "session-level filters for each leg of a pair",
+            two(
+                &format!(
+                    "{}{}",
+                    f("incl IN IP4 239.69.1.1 192.0.2.10"),
+                    f("incl IN IP4 239.70.1.1 198.51.100.10")
+                ),
+                "",
+                "",
+            ),
+            Pair,
+            Outcome::Good,
+            None,
+        ),
+        (
+            "a media-level filter for each leg of a pair",
+            two(
+                "",
+                &f("incl IN IP4 239.69.1.1 192.0.2.10"),
+                &f("incl IN IP4 239.70.1.1 198.51.100.10"),
+            ),
+            Pair,
+            Outcome::Good,
+            None,
+        ),
+        (
+            "a media-level filter on one leg only",
+            two("", &f("incl IN IP4 239.69.1.1 192.0.2.10"), ""),
+            Pair,
+            Outcome::Good,
+            None,
+        ),
+        (
+            "a media-level filter over a session-level one",
+            one(
+                &f("incl IN IP4 239.69.1.1 192.0.2.77"),
+                &f("incl IN IP4 239.69.1.1 192.0.2.10"),
+            ),
+            Ours,
+            Outcome::Good,
+            None,
+        ),
+        (
+            "a host name",
+            one("", &f("incl IN IP4 239.69.1.1 sender.example.com")),
+            Ours,
+            Outcome::Good,
+            None,
+        ),
+        (
+            "a host name, another sender",
+            one("", &f("incl IN IP4 239.69.1.1 sender.example.com")),
+            Other,
+            Outcome::Good,
+            None,
+        ),
+        (
+            "IN IP6",
+            one("", &f("incl IN IP6 ff3e::4501:2 2001:db8::10")),
+            Ours,
+            Outcome::Good,
+            None,
+        ),
+        (
+            "* for the destination",
+            one("", &f("incl IN IP4 * 192.0.2.10")),
+            Ours,
+            Outcome::Good,
+            Some(("sdp_source", Level::Pass, "")),
+        ),
+        (
+            "* for the destination, another sender",
+            one("", &f("incl IN IP4 * 192.0.2.10")),
+            Other,
+            Outcome::Fail,
+            Some((absent, Level::Fail, "is the filter out of date?")),
+        ),
+        (
+            "* for the address type",
+            one("", &f("incl IN * 239.69.1.1 192.0.2.10")),
+            Ours,
+            Outcome::Good,
+            None,
+        ),
+        (
+            "both modes on one group",
+            one(
+                "",
+                &format!(
+                    "{}{}",
+                    f("incl IN IP4 239.69.1.1 192.0.2.77"),
+                    f("excl IN IP4 239.69.1.1 192.0.2.10")
+                ),
+            ),
+            Ours,
+            Outcome::Good,
+            None,
+        ),
+        ("no filter", one("", ""), Other, Outcome::Good, None),
+    ];
+    for (form, sdp, sends, expected, check) in table {
+        let mut capture = Capture::default();
+        match sends {
+            Ours => ours.run(&mut capture, START, 6000, |_| Some(0)),
+            Other => other.run(&mut capture, START, 6000, |_| Some(0)),
+            Both => {
+                ours.run(&mut capture, START, 6000, |_| Some(0));
+                other.run(&mut capture, START + MS / 3, 6000, |_| Some(0));
+            }
+            OursThenOther => {
+                ours.run(&mut capture, START, 2500, |_| Some(0));
+                other.run(&mut capture, START + 2520 * MS, 3480, |_| Some(0));
+            }
+            Pair => {
+                ours.run(&mut capture, START, 6000, |_| Some(0));
+                leg.run(&mut capture, START + MS / 2, 6000, |_| Some(0));
+            }
+        }
+        let report = analyze(&capture, &[&sdp]);
+        assert_eq!(report.outcome, expected, "{form}:\n{sdp}\n{report}");
+        assert_eq!(report.redundant.len(), usize::from(sends == Pair), "{form}");
+        if let Some((name, level, words)) = check {
+            let found = report
+                .verdicts()
+                .into_iter()
+                .map(|(_, v)| v)
+                .find(|v| v.check == name && v.level == level && v.text.contains(words));
+            assert!(
+                found.is_some(),
+                "{form}: no {name} at {level:?} with {words:?}:\n{report}"
+            );
+        }
+        // A stream that is good under its filter has no finding of an
+        // absence or of its source.
+        if expected == Outcome::Good {
+            assert!(
+                !report.verdicts().iter().any(|(_, v)| {
+                    v.check == absent || (v.check == "sdp_source" && v.level != Level::Pass)
+                }),
+                "{form}:\n{report}"
+            );
+        }
+    }
+}

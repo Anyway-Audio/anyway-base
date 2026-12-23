@@ -44,6 +44,52 @@ pub(crate) struct Described {
     pub(crate) from: &'static str,
     pub(crate) media_clock: Option<String>,
     pub(crate) max_udp: u16,
+    /// Whom its source filter lets send to the stream's address.
+    pub(crate) filter: Filter,
+}
+
+/// What a description's source filter (RFC 4570) says of a stream's
+/// address, read by [`Sdp::include_sources`] and
+/// [`Sdp::exclude_sources`] (never by `StreamInfo::source`, which does
+/// not tell the two apart).
+///
+/// [`Sdp::include_sources`]: anyway_stream_proto::sdp::Sdp::include_sources
+/// [`Sdp::exclude_sources`]: anyway_stream_proto::sdp::Sdp::exclude_sources
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Filter {
+    /// No filter that can be followed: none, both modes, a host name,
+    /// a line that does not read. It names nobody.
+    None,
+    /// Only these send the described stream.
+    Include(Vec<core::net::Ipv4Addr>),
+    /// These never do: a receiver that follows the filter takes no
+    /// packet of theirs.
+    Exclude(Vec<core::net::Ipv4Addr>),
+}
+
+impl Filter {
+    /// Whether a stream from `source` can be the described one.
+    pub(crate) fn lets(&self, source: core::net::IpAddr) -> bool {
+        let among =
+            |list: &[core::net::Ipv4Addr]| list.iter().any(|a| core::net::IpAddr::V4(*a) == source);
+        match self {
+            Filter::None => true,
+            Filter::Include(list) => among(list),
+            Filter::Exclude(list) => !among(list),
+        }
+    }
+
+    /// The addresses it lists, in words.
+    pub(crate) fn listed(&self) -> String {
+        match self {
+            Filter::None => String::new(),
+            Filter::Include(list) | Filter::Exclude(list) => list
+                .iter()
+                .map(|a| a.to_string())
+                .collect::<Vec<_>>()
+                .join(", "),
+        }
+    }
 }
 
 fn mode(values: &[Counted]) -> Option<u32> {
@@ -876,15 +922,20 @@ pub(crate) fn stream_report(
             ),
         });
 
-        if let Some(source) = i.source {
+        if d.filter != Filter::None {
+            let lets = d.filter.lets(m.source);
+            let says = match &d.filter {
+                Filter::Exclude(_) => format!("The source filter shuts out {}", d.filter.listed()),
+                _ => format!("The source filter names {}", d.filter.listed()),
+            };
             v.push(Verdict::new(
                 "sdp_source",
-                if source == m.source { Level::Pass } else { Level::Warn },
+                if lets { Level::Pass } else { Level::Warn },
                 &["SMPTE ST 2110-10:2022 8.4", "RFC 4570 3"],
-                match source == m.source {
-                    true => format!("The source filter names {source}; the packets come from {}.", m.source),
+                match lets {
+                    true => format!("{says}; the packets come from {}.", m.source),
                     false => format!(
-                        "The source filter names {source}; the packets come from {}. This is not the described stream: it is compared with the description all the same, and the stream of {source} is expected whether this one is there or not.",
+                        "{says}; the packets come from {}. A receiver that follows the filter does not take them, so this is not the described stream: it is compared with the description all the same, and the described stream is expected whether this one is there or not.",
                         m.source
                     ),
                 },

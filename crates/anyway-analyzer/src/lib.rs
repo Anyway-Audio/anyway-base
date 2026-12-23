@@ -654,6 +654,14 @@ impl Analyzer {
             let described = Described {
                 media_clock: parsed.attribute_of(info, "mediaclk").map(str::to_string),
                 max_udp: parsed.format_parameters(info).max_udp_or_default(),
+                filter: match (
+                    parsed.include_sources(info.destination),
+                    parsed.exclude_sources(info.destination),
+                ) {
+                    (Some(only), _) => checks::Filter::Include(only),
+                    (None, Some(never)) => checks::Filter::Exclude(never),
+                    (None, None) => checks::Filter::None,
+                },
                 info: info.clone(),
                 from,
             };
@@ -711,7 +719,39 @@ impl Analyzer {
         // Described, and no stream at the address. A receiver's own
         // legs are judged by their silence ([`live`]), and the other
         // streams of its description are not taken by it.
-        let at_of = |d: &Described| format!("{}:{}", d.info.destination, d.info.port);
+        // Where it is, and, when streams are at its address that its
+        // source filter does not let be it, whose they are.
+        let at_of = |d: &Described| {
+            let at = (IpAddr::V4(d.info.destination), d.info.port);
+            let mut senders: Vec<IpAddr> = Vec::new();
+            for (k, s) in &self.streams {
+                if (k.destination, k.port) == at
+                    && s.confirmed
+                    && s.packets > 0
+                    && !senders.contains(&k.source)
+                {
+                    senders.push(k.source);
+                }
+            }
+            let senders = senders
+                .iter()
+                .take(4)
+                .map(|a| a.to_string())
+                .collect::<Vec<_>>()
+                .join(", ");
+            let place = format!("{}:{}", d.info.destination, d.info.port);
+            match (&d.filter, senders.is_empty()) {
+                (checks::Filter::Include(_), false) => format!(
+                    "{place} (the filter names {}; {senders} is sending there: is the filter out of date?)",
+                    d.filter.listed()
+                ),
+                (checks::Filter::Exclude(_), false) => format!(
+                    "{place} (the filter shuts out {}, the only one sending there)",
+                    d.filter.listed()
+                ),
+                _ => place,
+            }
+        };
         let absent = |from: &str| -> Vec<String> {
             self.descriptions
                 .iter()
@@ -949,38 +989,49 @@ impl Analyzer {
         let follows = |ended: i64, began: i64| {
             began >= ended && began.saturating_sub(ended) <= checks::ENDED_EARLY_NS
         };
-        // The source each description names: by its source filter
-        // (RFC 4570), or, with none, by its `o=` line when a source
-        // heard at the address is that one (it is often a management
-        // address, so one that matches nothing says nothing). A
-        // receiver's own socket chose its sources: not asked there.
-        let names: Vec<Option<(IpAddr, &'static str)>> = self
+        // With no source filter that can be followed, a description's
+        // `o=` line names its source when a source heard at the address
+        // is that one (it is often a management address, so one that
+        // matches nothing says nothing). A receiver's own socket chose
+        // its sources: not asked there.
+        let origins: Vec<Option<IpAddr>> = self
             .descriptions
             .iter()
             .map(|d| {
-                if !self.expected.is_empty() {
-                    return None;
-                }
                 let at = (IpAddr::V4(d.info.destination), d.info.port);
                 let origin = IpAddr::V4(d.info.origin);
-                match d.info.source {
-                    Some(source) => Some((IpAddr::V4(source), "its source filter")),
-                    None => spans
+                (self.expected.is_empty()
+                    && d.filter == checks::Filter::None
+                    && spans
                         .get(&at)
-                        .is_some_and(|all| all.iter().any(|(k, _, _)| k.source == origin))
-                        .then_some((origin, "the o= line")),
-                }
+                        .is_some_and(|all| all.iter().any(|(k, _, _)| k.source == origin)))
+                .then_some(origin)
             })
             .collect();
+        // Whether a stream from `source` can be the stream description
+        // `i` is of: one its source filter lets send (RFC 4570), or
+        // the one its `o=` line names.
+        let lets = |i: usize, source: IpAddr| {
+            self.descriptions[i].filter.lets(source) && origins[i].is_none_or(|o| o == source)
+        };
         let most = self.options.streams_reported.min(STREAMS_REPORTED_MAX);
         for key in &self.order {
             let stream = &self.streams[key];
             capture.rtp += stream.packets;
             let index = self.described.get(&(key.destination, key.port)).copied();
-            let source = match index.and_then(|i| names[i]) {
+            let live = !self.expected.is_empty();
+            let source = match index {
                 None => checks::Source::Unnamed,
-                Some((named, by)) if named == key.source => checks::Source::Named(by),
-                Some(_) => checks::Source::Other,
+                Some(_) if live => checks::Source::Unnamed,
+                Some(i) if !lets(i, key.source) => checks::Source::Other,
+                Some(i) => match (&self.descriptions[i].filter, origins[i]) {
+                    (checks::Filter::Include(_), _) => checks::Source::Named("its source filter"),
+                    (_, Some(_)) => checks::Source::Named("the o= line"),
+                    // No source named, or only some shut out: any
+                    // source the filter lets send may be the described
+                    // one.
+                    _ => checks::Source::Unnamed,
+                },
             };
             // A source the description does not name is not its stream:
             // it is compared with the description, and does not make
@@ -989,9 +1040,10 @@ impl Analyzer {
                 matched[i] |= source != checks::Source::Other;
                 &self.descriptions[i]
             });
-            // Beside the source a description names, only that source's
-            // other streams count (it began again): another source
-            // there does not stand in for it.
+            // Beside a stream that can be the described one, only the
+            // others that can be count: any source the filter names may
+            // take over from another, and one it does not name, or
+            // shuts out, does not stand in for it.
             let others = || {
                 spans
                     .get(&(key.destination, key.port))
@@ -999,8 +1051,9 @@ impl Analyzer {
                     .flatten()
                     .filter(move |(whose, _, _)| {
                         whose != key
-                            && (!matches!(source, checks::Source::Named(_))
-                                || whose.source == key.source)
+                            && (live
+                                || source == checks::Source::Other
+                                || index.is_none_or(|i| lets(i, whose.source)))
                     })
             };
             let replaced = others().any(|(_, began, _)| follows(stream.last_ns, *began));

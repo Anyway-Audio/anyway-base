@@ -240,16 +240,26 @@ What a judgement is told, and was not before the fourth review:
   beside the one that died did not take over, and neither did one
   that came after a longer silence. A stream carried into a live
   window from the window before began before it.
-- Which source is the described stream. Where the description names
-  its source with `a=source-filter` (RFC 4570), that source is the
-  described stream: missing it fails (`described_absent`), and so do
-  its late start and its early end, whatever else sends to the
-  address. Only that source's own streams count as beside it or as
-  taking over from it (it began again with a new identifier). A
-  stream there from another source is compared with the description
-  all the same and warns (`sdp_source`); it does not make the
-  described stream present, and nothing says it should itself be
-  there. With no source filter the `o=` line's address names the
+- Which source is the described stream. A source filter (RFC 4570) is
+  read as a receiver reads it, by `Sdp::include_sources` and
+  `Sdp::exclude_sources` for the stream's address: a media-level
+  filter over a session-level one, every line and every source of a
+  line, only lines for this address (or `*`), `IN IP4` or `*`. It is
+  never read from `StreamInfo::source`, which is the last address of
+  the first line and does not tell `incl` from `excl`. An include
+  filter names the described stream's sources: any of them is the
+  described stream, one may take over from another, and with none of
+  them there the stream is absent and fails (`described_absent`, which
+  names the filter's addresses and who is sending), as do the late
+  start and the early end of one of them, whatever else sends to the
+  address. An exclude filter shuts sources out: a stream of theirs is
+  never the described one (a receiver that follows the filter does not
+  get it), so one of them sending alone is an absence, and beside a
+  right one a warning. A stream the filter does not let be the
+  described one is compared with the description all the same and
+  warns (`sdp_source`). A filter that cannot be followed (both modes
+  for one address, a host name, `IN IP6`, a line that does not read)
+  names nobody. With no filter the `o=` line's address names the
   source only when a source heard at the stream's address is that
   one, and the verdict then says "by the o= line"; an `o=` address
   nothing was heard from (a management address, often) names nothing

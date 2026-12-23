@@ -23,6 +23,11 @@ repository and are in
   use of the best method), `pps::PpsReader` a kernel PPS source, and
   `linux::SystemClock::set_errors` tells the kernel how good the clock
   is, or that it has no time.
+- `anyway-stream-proto`: `Sdp::exclude_sources` gives the sources an
+  exclude-mode source filter shuts out for a group, as
+  `Sdp::include_sources` gives the ones an include filter names.
+  `StreamInfo::source` says in its description that it is not for
+  deciding who may send.
 
 ### `anyway-analyzer`
 
@@ -64,7 +69,8 @@ repository and are in
   is (`began_late`); another source "took over" only when it began
   within 1 s after the first stopped, which warns (`source_changed`);
   IP fragments leave the whole not judged (`frames_not_read`); the
-  source a description names (its source filter, or its `o=` line
+  source a description names (its source filter, read by
+  `Sdp::include_sources` and `Sdp::exclude_sources`, or its `o=` line
   when a source heard there matches it) is the described stream, so
   its absence, late start or early end fails whatever else sends to
   the address; and a leg of a found pair is expected whole whatever

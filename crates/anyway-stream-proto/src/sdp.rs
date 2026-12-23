@@ -494,6 +494,26 @@ impl Sdp {
     /// network or address type other than `IN IP4` (or `*`), is not one
     /// that applies. [`StreamInfo::source`] does not tell these apart.
     pub fn include_sources(&self, group: Ipv4Addr) -> Option<Vec<Ipv4Addr>> {
+        self.filter_sources(group, "incl")
+    }
+
+    /// The sources an exclude-mode source filter (RFC 4570,
+    /// `a=source-filter: excl IN IP4 <group> <sources>`) shuts out for
+    /// `group`, in the order given and without repeats: a receiver that
+    /// follows the filter takes no packet of theirs.
+    ///
+    /// As [`Sdp::include_sources`], with `excl` for `incl`: `Some` only
+    /// when every filter line that applies to `group` is an exclude
+    /// filter naming IPv4 addresses, and the same lines apply (a
+    /// media-level filter that covers `group` overrides the
+    /// session-level ones). At most one of the two is `Some`.
+    pub fn exclude_sources(&self, group: Ipv4Addr) -> Option<Vec<Ipv4Addr>> {
+        self.filter_sources(group, "excl")
+    }
+
+    /// The sources of the filter lines that apply to `group`, when all
+    /// of them are of `mode` (`incl` or `excl`) and name addresses.
+    fn filter_sources(&self, group: Ipv4Addr, mode: &str) -> Option<Vec<Ipv4Addr>> {
         let covers = |a: &&Attribute| {
             let mut words = a.value.as_deref().unwrap_or("").split_whitespace();
             let (_, net, kind, destination) =
@@ -523,7 +543,7 @@ impl Sdp {
         let mut sources: Vec<Ipv4Addr> = Vec::new();
         for line in lines {
             let mut words = line.value.as_deref().unwrap_or("").split_whitespace();
-            if words.next() != Some("incl") {
+            if words.next() != Some(mode) {
                 return None;
             }
             // Past the network type, address type and destination.
@@ -818,6 +838,14 @@ pub struct StreamInfo {
     /// an address, and does not tell an include filter from an exclude
     /// filter, nor give more than one source: [`Sdp::include_sources`] is
     /// the reader to use to join a group for its sources.
+    ///
+    /// Not to be used to decide who may send, or whose stream one is:
+    /// with an `excl` filter it is the address that is shut out, with
+    /// two sources it is the last, and a line for another group or a
+    /// second line is not looked at. For that,
+    /// [`Sdp::include_sources`] and [`Sdp::exclude_sources`]. It is
+    /// here for what writes a description of one sender
+    /// ([`StreamInfo::to_sdp`]).
     pub source: Option<Ipv4Addr>,
 }
 
@@ -1909,6 +1937,54 @@ mod tests {
         );
         assert_eq!(s.media_clock_offset, Some(142_410_716));
         assert_eq!(s.source, None);
+    }
+
+    #[test]
+    fn exclude_sources_are_given_only_for_an_exclude_filter_of_addresses() {
+        let group = Ipv4Addr::new(239, 1, 2, 3);
+        let (a, b) = (
+            Ipv4Addr::new(198, 51, 100, 9),
+            Ipv4Addr::new(198, 51, 100, 10),
+        );
+        let read = |session: &str, media: &str| {
+            let text = format!(
+                "v=0\no=- 5 7 IN IP4 198.51.100.9\ns=S\nt=0 0\n{session}\
+                 m=audio 5004 RTP/AVP 98\nc=IN IP4 239.1.2.3/15\n{media}\
+                 a=rtpmap:98 L24/48000/2\n"
+            );
+            let sdp = Sdp::parse(&text).unwrap();
+            (sdp.include_sources(group), sdp.exclude_sources(group))
+        };
+        let excl = "a=source-filter: excl IN IP4 239.1.2.3 198.51.100.9\n";
+        let incl = "a=source-filter: incl IN IP4 239.1.2.3 198.51.100.10\n";
+        assert_eq!(read("", excl), (None, Some(vec![a])));
+        assert_eq!(read(excl, ""), (None, Some(vec![a])));
+        assert_eq!(
+            read(
+                "",
+                "a=source-filter: excl IN IP4 * 198.51.100.9 198.51.100.10\n"
+            ),
+            (None, Some(vec![a, b]))
+        );
+        // An include filter, both modes on one group, a host name, a
+        // line for another group, or none: nobody is shut out.
+        assert_eq!(read("", incl), (Some(vec![b]), None));
+        assert_eq!(read("", &format!("{excl}{incl}")), (None, None));
+        assert_eq!(
+            read(
+                "",
+                "a=source-filter: excl IN IP4 239.1.2.3 sender.example.com\n"
+            ),
+            (None, None)
+        );
+        assert_eq!(
+            read("", "a=source-filter: excl IN IP4 239.9.9.9 198.51.100.9\n"),
+            (None, None)
+        );
+        assert_eq!(read("", ""), (None, None));
+        // The media-level filter overrides the session-level one.
+        assert_eq!(read(incl, excl), (None, Some(vec![a])));
+        assert_eq!(read(excl, incl), (Some(vec![b]), None));
     }
 
     #[test]
