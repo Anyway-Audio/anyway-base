@@ -12,6 +12,15 @@ repository and are in
 
 ## Unreleased
 
+## 0.1.0-beta.13
+
+Nine crates, at one number; the eight that are published are published
+with this release, by the "Publish" run. `anyway-analyzer` stays for the
+owner to publish by hand. Only `anyway-dns` and `anyway-http` carry a change
+of their own; the others change their number only.
+
+Moving from 0.1.0-beta.12: nothing **Breaking**. What is new is below.
+
 - `anyway-http` (`client`): before a `Session` uses its connection again it
   asks the system itself whether anything came on it. An answer nobody
   asked for, or a 408, that came while the caller worked without yielding

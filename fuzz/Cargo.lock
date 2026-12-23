@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "anyway-analyzer"
-version = "0.1.0-beta.12"
+version = "0.1.0-beta.13"
 dependencies = [
  "anyway-stream-proto",
  "pcap-file",
@@ -30,11 +30,11 @@ dependencies = [
 
 [[package]]
 name = "anyway-dns"
-version = "0.1.0-beta.12"
+version = "0.1.0-beta.13"
 
 [[package]]
 name = "anyway-http"
-version = "0.1.0-beta.12"
+version = "0.1.0-beta.13"
 dependencies = [
  "base64ct",
  "httparse",
@@ -49,18 +49,18 @@ dependencies = [
 
 [[package]]
 name = "anyway-link-core"
-version = "0.1.0-beta.12"
+version = "0.1.0-beta.13"
 
 [[package]]
 name = "anyway-stream-proto"
-version = "0.1.0-beta.12"
+version = "0.1.0-beta.13"
 dependencies = [
  "anyway-dns",
 ]
 
 [[package]]
 name = "anyway-trust"
-version = "0.1.0-beta.12"
+version = "0.1.0-beta.13"
 dependencies = [
  "base64ct",
  "hmac",
