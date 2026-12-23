@@ -149,10 +149,22 @@ impl Claim {
 
     /// The claim as a sentence. The only place the two verbs are
     /// written.
-    fn sentence(self, who: &str, standard: Standard, part: Option<&str>) -> String {
-        let what = match part {
+    fn sentence(self, who: &str, facts: &Facts, mode: Mode) -> String {
+        let (standard, part) = (facts.standard, facts.part.as_deref());
+        let named = match Documents::of(facts, mode) {
             None => standard.document().to_string(),
-            Some(part) => format!("one part of {} ({part})", standard.document()),
+            Some(d) if self != Claim::Unavailable && d.implemented.is_empty() => {
+                return format!(
+                    "{who} makes no claim: no requirement of {} is answered yes on evidence.",
+                    d.not.join(", ")
+                );
+            }
+            Some(_) if self == Claim::Unavailable => title(facts),
+            Some(d) => d.implemented.join(", "),
+        };
+        let what = match part {
+            None => named,
+            Some(part) => format!("one part of {named} ({part})"),
         };
         match self {
             Claim::Conforms { evidence } => format!(
@@ -188,7 +200,12 @@ impl Claim {
         }
     }
 
-    fn short(self, part: Option<&str>) -> String {
+    fn short(self, facts: &Facts, mode: Mode) -> String {
+        let part = facts.part.as_deref();
+        let documents = Documents::of(facts, mode).unwrap_or_default();
+        if !documents.not.is_empty() && documents.implemented.is_empty() {
+            return "no claim".to_string();
+        }
         match self {
             Claim::Conforms { evidence } => {
                 format!(
@@ -201,7 +218,11 @@ impl Claim {
                 open,
                 unanswered,
             } => format!(
-                "implements{}, with {} and {}",
+                "implements{}{}, with {} and {}",
+                match documents.not.as_slice() {
+                    [] => String::new(),
+                    not => format!(" all but {}", not.join(", ")),
+                },
                 part.map(|p| format!(
                     " one part ({p}; {} of what it asks not answered)",
                     unanswered.unwrap_or(0)
@@ -212,6 +233,49 @@ impl Claim {
             ),
             Claim::Unavailable => "no claim".to_string(),
         }
+    }
+}
+
+/// The documents of a family's facts, in one mode.
+#[derive(Default)]
+struct Documents<'a> {
+    /// Those of which at least one requirement that binds is answered yes
+    /// on evidence.
+    implemented: Vec<&'a str>,
+    /// The others.
+    not: Vec<&'a str>,
+}
+
+impl<'a> Documents<'a> {
+    /// `None` when the facts name no documents.
+    fn of(facts: &'a Facts, mode: Mode) -> Option<Documents<'a>> {
+        let open: BTreeSet<&str> = open(facts, mode).iter().map(|(s, _)| &*s.id).collect();
+        let met = |document: &str| {
+            facts
+                .sections
+                .iter()
+                .filter(|s| s.document.as_deref() == Some(document) && facts.applies(s, mode))
+                .flat_map(|s| &s.statements)
+                .any(|s| {
+                    s.level == Level::Shall
+                        && s.answer_in(mode) == super::Answer::Yes
+                        && !open.contains(&*s.id)
+                })
+        };
+        let all = facts.documents();
+        if all.is_empty() {
+            return None;
+        }
+        let (implemented, not) = all.into_iter().partition(|d| met(d));
+        Some(Documents { implemented, not })
+    }
+}
+
+/// What a page is about: every document it has rows of, or the standard.
+fn title(facts: &Facts) -> String {
+    match facts.documents().as_slice() {
+        [] => facts.standard.document().to_string(),
+        all => all.join(", "),
     }
 }
 
@@ -328,6 +392,24 @@ fn under_strict(id: Id, strict: &Result<DepartureSet, String>) -> &'static str {
 }
 
 const NO_SETTING: &str = "this product does not read the setting yet";
+
+/// The lines that name the documents with rows and nothing met, in each
+/// mode there is a claim for.
+fn not_implemented(out: &mut String, facts: &Facts, strict: bool) {
+    let not = |mode| Documents::of(facts, mode).map_or_else(Vec::new, |d| d.not);
+    let (delivered, under) = (not(Mode::Delivered), not(Mode::Strict));
+    let mut line = |when: &str, not: &[&str]| {
+        if !not.is_empty() {
+            let _ = writeln!(out, "- **Not implemented{when}:** {}.", not.join(", "));
+        }
+    };
+    if !strict || delivered == under {
+        line("", &delivered);
+    } else {
+        line(", as delivered", &delivered);
+        line(", under strict", &under);
+    }
+}
 
 /// The registry's rows for a standard, in groups. `strict` is whether
 /// the product reads the setting.
@@ -538,7 +620,7 @@ pub(super) fn render_for(product: &ProductFacts, facts: &Facts, when_ready: usiz
     let std = facts.standard;
     let mut out = String::new();
     mark(&mut out, &format!("`{}.toml`", std.key()));
-    let _ = writeln!(out, "# {who}: statement for {}\n", std.document());
+    let _ = writeln!(out, "# {who}: statement for {}\n", title(facts));
     let _ = writeln!(
         out,
         "Self-assessed: no outside body has tested or certified it. Clause numbers and \
@@ -549,11 +631,7 @@ pub(super) fn render_for(product: &ProductFacts, facts: &Facts, when_ready: usiz
     let _ = writeln!(
         out,
         "- **As delivered:** {}",
-        Claim::of(facts, product.product, Mode::Delivered).sentence(
-            who,
-            std,
-            facts.part.as_deref()
-        )
+        Claim::of(facts, product.product, Mode::Delivered).sentence(who, facts, Mode::Delivered)
     );
     let strict = product
         .setting
@@ -571,11 +649,7 @@ pub(super) fn render_for(product: &ProductFacts, facts: &Facts, when_ready: usiz
                     .as_ref()
                     .map(|flags| format!(" {flags}"))
                     .unwrap_or_default(),
-                Claim::of(facts, product.product, Mode::Strict).sentence(
-                    who,
-                    std,
-                    facts.part.as_deref()
-                )
+                Claim::of(facts, product.product, Mode::Strict).sentence(who, facts, Mode::Strict)
             );
         }
         Err(why) => {
@@ -583,6 +657,7 @@ pub(super) fn render_for(product: &ProductFacts, facts: &Facts, when_ready: usiz
         }
     }
     let strict = strict.is_ok();
+    not_implemented(&mut out, facts, strict);
     for o in &facts.optional {
         let claimed = |mode| {
             facts
@@ -759,14 +834,14 @@ fn index(out: &mut String, about: &ProductFacts, facts: &[Facts]) {
             Some(f) => row(
                 out,
                 &[
-                    s.document(),
-                    &Claim::of(f, product, Mode::Delivered).short(f.part.as_deref()),
+                    &title(f),
+                    &Claim::of(f, product, Mode::Delivered).short(f, Mode::Delivered),
                     &if strict {
                         Claim::of(f, product, Mode::Strict)
                     } else {
                         Claim::Unavailable
                     }
-                    .short(f.part.as_deref()),
+                    .short(f, Mode::Strict),
                     &format!("[{0}.md]({0}.md)", s.key()),
                 ],
             ),

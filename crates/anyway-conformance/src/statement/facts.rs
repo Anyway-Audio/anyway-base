@@ -232,11 +232,15 @@ pub struct Optional {
 
 /// A section of the form.
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub struct Section {
     /// Its clause number.
     pub clause: String,
     /// Its title, in our own words.
     pub title: String,
+    /// The document it is of, such as `IS-08 v1.0`, where the standard is
+    /// a family of them: the page's title and the claim are made of these.
+    pub document: Option<String>,
     /// The statement it depends on: when that one's answer is not yes,
     /// this section's requirements do not bind.
     pub applies_if: Option<String>,
@@ -474,6 +478,17 @@ fn live(id: Id, product: Product, at: &str, out: &mut Vec<String>) {
     }
 }
 
+/// What a document is known by: the first word with a digit, without an
+/// edition after a colon. `IS-08`, `AMWA IS-08 v1.0` and `is-08 v1.0` are
+/// one; `BCP-008-01` and `BCP-008-02` are two.
+fn designation(document: &str) -> String {
+    let number = document
+        .split_whitespace()
+        .find(|w| w.contains(|c: char| c.is_ascii_digit()));
+    let known_by = number.map_or(document, |w| w.split(':').next().unwrap_or(w));
+    known_by.to_lowercase()
+}
+
 impl Facts {
     /// Reads one standard's facts. `name` is the file's name, for
     /// messages. It checks the form only; [`Facts::problems`] checks what
@@ -515,6 +530,7 @@ impl Facts {
             s.at = format!("{name}: section {clause}");
             sections.push(Section {
                 title: s.text("title")?,
+                document: s.optional("document")?,
                 applies_if: s.optional("applies_if")?,
                 note: s.optional("note")?,
                 statements: s
@@ -540,6 +556,19 @@ impl Facts {
         };
         r.finish()?;
         Ok(facts)
+    }
+
+    /// The documents the sections are of, each once and in their order.
+    /// Empty when no section names one: the standard's own name stands
+    /// then.
+    pub fn documents(&self) -> Vec<&str> {
+        let mut out = Vec::new();
+        for d in self.sections.iter().filter_map(|s| s.document.as_deref()) {
+            if !out.contains(&d) {
+                out.push(d);
+            }
+        }
+        out
     }
 
     /// Every statement, in order.
@@ -609,6 +638,7 @@ impl Facts {
                 ));
             }
         }
+        self.documents_are_told(&mut out);
         self.against_the_form(&mut out);
         for s in self.statements() {
             let at = format!("{key} {}", s.id);
@@ -664,6 +694,38 @@ impl Facts {
                 .filter(|id| self.statement(id).is_none())
                 .collect(),
         )
+    }
+
+    /// Where one section names its document, every one that says more
+    /// than information does, one name for each document, and each has a
+    /// requirement: without one nothing says whether it is implemented.
+    fn documents_are_told(&self, out: &mut Vec<String>) {
+        let key = self.standard.key();
+        let all = self.documents();
+        if all.is_empty() {
+            return;
+        }
+        for s in &self.sections {
+            let binds = s.statements.iter().any(|s| s.level != Level::Information);
+            if binds && s.document.is_none() {
+                out.push(format!(
+                    "{key} {}: no `document`, and other sections name theirs",
+                    s.clause
+                ));
+            }
+        }
+        for (i, one) in all.iter().enumerate() {
+            if let Some(other) = all[..i].iter().find(|o| designation(o) == designation(one)) {
+                out.push(format!("{key}: `{other}` and `{one}` are one document"));
+            }
+            let asks = (self.sections.iter())
+                .filter(|s| s.document.as_deref() == Some(*one))
+                .flat_map(|s| &s.statements)
+                .any(|s| s.level == Level::Shall);
+            if !asks {
+                out.push(format!("{key}: `{one}` has no `shall` statement"));
+            }
+        }
     }
 
     /// Numbers, levels and "not applicable", against the form.

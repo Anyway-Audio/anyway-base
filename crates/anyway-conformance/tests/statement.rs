@@ -792,14 +792,120 @@ fn standards_without_a_statement_can_be_left_out() {
     assert!(why.contains("without_statement"), "{why}");
 }
 
-/// What a claim is made of names no document that no product has built.
+/// NMOS is a family: its own name lists no document, which a statement's rows
+/// do. TLS and authorization, which no product has built, are then named only
+/// where rows ask for them.
 #[test]
-fn the_nmos_claim_does_not_name_tls_or_authorization() {
-    let name = Standard::Nmos.document();
-    assert!(name.contains("BCP-002"), "{name}");
-    for not_built in ["BCP-003", "IS-10"] {
-        assert!(!name.contains(not_built), "{name}");
+fn the_family_of_nmos_lists_no_documents_by_itself() {
+    assert_eq!(Standard::Nmos.document(), "AMWA NMOS");
+}
+
+/// The title names every document with rows; the claim in each column only
+/// those of which that column has a requirement answered yes on evidence, and
+/// the others are said not to be implemented.
+#[test]
+fn a_family_is_claimed_document_by_document() {
+    let s = Scratch::new("documents");
+    let file = "facts/st2059-2.toml";
+    s.edit(
+        file,
+        "clause = \"6\"",
+        "clause = \"6\"\ndocument = \"DOC-1 v1\"",
+    );
+    s.edit(
+        file,
+        "clause = \"7\"",
+        "clause = \"7\"\ndocument = \"DOC-2\"",
+    );
+    let more = "[[section]]\nclause = \"8\"\ntitle = \"More\"\ndocument = \"DOC-3\"\n\
+                [[section.statement]]\nid = \"8-1\"\nlevel = \"shall\"\nfeature = \"Is there\"\n\
+                answer = \"yes\"\nevidence = [\"test:the_example_test\"]\n\n[[untied]]";
+    s.edit(file, "[[untied]]", more);
+    let out = |name: &str| {
+        s.job().write().unwrap();
+        fs::read_to_string(s.job().out.join(name)).unwrap()
+    };
+    let page = out("st2059-2.md");
+    let has = |text: &str| assert!(page.contains(text), "{text}\n{page}");
+    has("# Example Clock: statement for DOC-1 v1, DOC-2, DOC-3\n");
+    // DOC-1's one yes rests on code; under strict another is shown by a test.
+    has("- **As delivered:** Example Clock implements DOC-3, with");
+    has("=strict`:** Example Clock implements DOC-1 v1, DOC-3, with");
+    has("- **Not implemented, as delivered:** DOC-1 v1, DOC-2.\n");
+    has("- **Not implemented, under strict:** DOC-2.\n");
+    let index = out("README.md");
+    assert!(
+        index.contains(
+            "| DOC-1 v1, DOC-2, DOC-3 | implements all but DOC-1 v1, DOC-2, with 3 departures"
+        ),
+        "{index}"
+    );
+    assert!(index.contains("| implements all but DOC-2, with 2 departures"));
+
+    // Partial is not yes: with no yes at all there is no claim.
+    s.edit(
+        file,
+        "answer = \"yes\"\nevidence = [\"test:the_example_test\"]\n\n[[untied]]",
+        "answer = \"partial\"\nevidence = [\"test:the_example_test\"]\nnote = \"Half\"\n\n[[untied]]",
+    );
+    let page = out("st2059-2.md");
+    let none = "**As delivered:** Example Clock makes no claim: no requirement of DOC-1 v1, DOC-2, \
+                DOC-3 is answered yes on evidence.";
+    assert!(page.contains(none), "{page}");
+    assert!(out("README.md").contains("| DOC-1 v1, DOC-2, DOC-3 | no claim | implements all but"));
+}
+
+#[test]
+fn documents_named_by_halves_are_refused() {
+    let shall = "[[section.statement]]\nid = \"ID\"\nlevel = \"shall\"\nfeature = \"f\"\n\
+                 answer = \"unverified\"\n";
+    let section = |id: &str, document: &str, statement: &str| {
+        let document = match document {
+            "" => String::new(),
+            d => format!("document = \"{d}\"\n"),
+        };
+        let statement = statement.replace("ID", id);
+        format!("[[section]]\nclause = \"{id}\"\ntitle = \"t\"\n{document}{statement}")
+    };
+    let problems = |sections: &[String]| {
+        let text = format!("standard = \"nmos\"\nform = \"x\"\n{}", sections.concat());
+        let facts = Facts::parse("t.toml", &text).unwrap();
+        facts.problems(Product::Route).join("\n")
+    };
+    let info = shall.replace("shall", "information");
+    let fine = problems(&[
+        section("1", "BCP-008-01 v1.0", shall),
+        section("2", "BCP-008-02 v1.0", shall),
+        section("3", "BCP-008-01 v1.0", shall),
+        section("4", "", &info),
+    ]);
+    assert!(!fine.contains("document"), "{fine}");
+    assert!(!fine.contains("`shall`"), "{fine}");
+    for (other, why) in [
+        (section("2", "", shall), "nmos 2: no `document`"),
+        (
+            section("2", "IS-08", shall),
+            "`IS-08 v1.0` and `IS-08` are one document",
+        ),
+        (section("2", "AMWA is-08 v1.0", shall), "are one document"),
+        (section("2", "IS-08 v1.1", shall), "are one document"),
+        (
+            section("2", "IS-09", &info),
+            "`IS-09` has no `shall` statement",
+        ),
+    ] {
+        let told = problems(&[section("1", "IS-08 v1.0", shall), other]);
+        assert!(told.contains(why), "{why}: {told}");
     }
+    let empty = section("1", " ", shall);
+    let why = Facts::parse(
+        "t.toml",
+        &format!("standard = \"nmos\"\nform = \"x\"\n{empty}"),
+    );
+    assert!(
+        why.unwrap_err()
+            .contains("`document` must be a string with text")
+    );
 }
 
 /// Facts that answer every statement of AES67's form with a yes on a

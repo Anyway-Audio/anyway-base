@@ -12,6 +12,19 @@ repository and are in
 
 ## Unreleased
 
+- **Breaking** `anyway-conformance`, feature `statement`: `Section` has the
+  new public field `document` and is `#[non_exhaustive]`. **Change:** read
+  sections with `Facts::parse`; build none yourself.
+- `anyway-conformance` (`statement`): where a standard is a family of
+  documents, a section says with `document` which one it is of. The title
+  names every document with rows; the claim, as delivered and under strict,
+  those with at least one requirement answered yes on evidence there; a line
+  "Not implemented" the others. Pages of facts without `document` stay as
+  they were.
+- `anyway-conformance`: `Standard::Nmos.document()` is "AMWA NMOS", where it
+  was a list of documents that went stale. A statement for NMOS names its
+  documents in its facts.
+
 ## 0.1.0-beta.14
 
 Nine crates, at one number; the eight that are published are published

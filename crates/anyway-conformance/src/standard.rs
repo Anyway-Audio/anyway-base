@@ -132,7 +132,8 @@ impl Standard {
         Standard::ALL.into_iter().find(|st| st.key() == s)
     }
 
-    /// The documents and editions the key stands for.
+    /// The documents and editions the key stands for. NMOS is a family of
+    /// documents: a statement names those it has rows of.
     pub const fn document(self) -> &'static str {
         match self {
             Standard::Ptp => "IEEE 1588-2019 (with a-2023, b-2022, c-2024, d-2023, e-2024)",
@@ -143,7 +144,7 @@ impl Standard {
             Standard::St2110_31 => "SMPTE ST 2110-31:2022",
             Standard::St2022_7 => "SMPTE ST 2022-7:2019",
             Standard::Aes70 => "AES70-1, AES70-2 and AES70-3, 2024 editions",
-            Standard::Nmos => "AMWA IS-04 v1.3, IS-05 v1.1 and v1.2, BCP-002",
+            Standard::Nmos => "AMWA NMOS",
             Standard::Mdns => "RFC 6762, RFC 6763",
             Standard::Sap => "RFC 2974",
             Standard::Ieee802 => "IEEE 802-2024 8.4",
