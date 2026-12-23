@@ -23,7 +23,8 @@ let opened = client.websocket(Request::get(url)).await?;   // the stream, and by
 There is no hidden pool. A `Session` keeps one connection to one origin for
 a caller that asks many times (a walk of 100 pages against a listener that
 takes 10 TLS handshakes a second). It repeats a `GET` once if a kept
-connection turns out closed before a byte of the answer; anything that
+connection turns out closed before a byte of the answer (and uses none on
+which anything came unasked, which it asks the system itself); anything that
 changes something always gets a new connection, which is not used again,
 and is never sent twice.
 

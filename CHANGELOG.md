@@ -10,6 +10,13 @@ and `0.1.0-beta.4` (`anyway-dns`) were made from Anyway Stream's
 repository and are in
 [its CHANGELOG](https://github.com/Anyway-Audio/anyway-stream/blob/main/CHANGELOG.md).
 
+## Unreleased
+
+- `anyway-http` (`client`): before a `Session` uses its connection again it
+  asks the system itself whether anything came on it. An answer nobody
+  asked for, or a 408, that came while the caller worked without yielding
+  was taken for the next answer.
+
 ## 0.1.0-beta.12
 
 Nine crates, at one number. Eight are published with this release, by the

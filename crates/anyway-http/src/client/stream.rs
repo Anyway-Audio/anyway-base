@@ -50,13 +50,29 @@ impl Stream {
         !matches!(self.0, Inner::Plain(_))
     }
 
+    fn tcp(&self) -> &TcpStream {
+        match &self.0 {
+            Inner::Plain(s) => s,
+            #[cfg(feature = "tls")]
+            Inner::Tls(s) => s.get_ref().0,
+        }
+    }
+
+    /// Whether the system holds nothing that came on it, nor its end. The
+    /// system itself is asked: the runtime knows only what its loop has
+    /// seen, and that did not turn while the caller worked. (Under TLS a
+    /// ticket may wait there, which is no answer: that costs one new
+    /// connection.)
+    pub(super) fn nothing_came(&self) -> bool {
+        let mut byte = [std::mem::MaybeUninit::uninit()];
+        // (The socket does not block: tokio's never do.)
+        let seen = socket2::SockRef::from(self.tcp()).peek(&mut byte);
+        seen.is_err_and(|e| e.kind() == io::ErrorKind::WouldBlock)
+    }
+
     /// The address it goes to.
     pub fn peer_addr(&self) -> io::Result<SocketAddr> {
-        match &self.0 {
-            Inner::Plain(s) => s.peer_addr(),
-            #[cfg(feature = "tls")]
-            Inner::Tls(s) => s.get_ref().0.peer_addr(),
-        }
+        self.tcp().peer_addr()
     }
 
     /// Says goodbye, for no longer than [`CLOSE_TIMEOUT`] and not past the
