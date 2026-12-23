@@ -12,6 +12,33 @@ repository and are in
 
 ## Unreleased
 
+## 0.1.0-beta.14
+
+Nine crates, at one number; the eight that are published are published
+with this release, by the "Publish" run. `anyway-analyzer` stays for the
+owner to publish by hand. Only `anyway-conformance` and `anyway-http` carry a change of their own; the
+others change their number only.
+
+Moving from 0.1.0-beta.13, **Breaking** first:
+
+- `anyway-conformance`, feature `statement`: `Facts` has the new public
+  fields `part` and `part_asks` and is `#[non_exhaustive]` now, so that code
+  that builds it by a literal no longer compiles, and will not again when a
+  field comes. Build it from a file as the generator does, or read it. And
+  `Facts::unanswered` gives `Option<Vec<&str>>`, borrowed from the facts,
+  where it gave `&'static str`. The entry below says it again.
+- Nothing else breaks. `anyway-http` (`client`) has new things
+  (`Client::with_interfaces`, `Through`, `Interface`, `Error::Interface`,
+  the enum being `#[non_exhaustive]`), and asks `admits` a second time when
+  a connection stands and refuses this machine's own link-local addresses
+  unless `with_own_addresses`.
+
+What is in it: `anyway-http` `goodbye`, the end of a connection whose last
+words arrive; a client that goes out of a named interface; rows of the
+conformance registry for Anyway Control's DNS registry first (a switch) and
+for what Anyway Route does differently in NMOS channel mapping and status
+monitoring; and claims for a part of a standard.
+
 - **Breaking** `anyway-conformance`, feature `statement`, for code that
   builds `Facts` itself: it has the new public fields `part` and `part_asks`,
   and it is `#[non_exhaustive]` now, so that this is the last time a field
