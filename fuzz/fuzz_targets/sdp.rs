@@ -21,7 +21,11 @@ fuzz_target!(|data: &[u8]| {
     let _ = sdp.left_out();
     let _ = sdp.groups();
     let _ = sdp.duplicates();
-    let _ = sdp.include_sources(Ipv4Addr::new(239, 1, 2, 3));
+    let group = Ipv4Addr::new(239, 1, 2, 3);
+    let (only, never) = (sdp.include_sources(group), sdp.exclude_sources(group));
+    // One filter mode for a group, or neither; and never an empty list.
+    assert!(only.is_none() || never.is_none());
+    assert!(only.iter().chain(&never).all(|list| !list.is_empty()));
     for stream in sdp.streams() {
         let _ = stream.packet_time_us();
         let _ = stream.to_string();
