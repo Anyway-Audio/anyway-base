@@ -98,11 +98,13 @@ jobs:
       - name: anyway-http with tokio
         run: cargo test -p anyway-http --all-features
       # 169.254/16, which a computer gives itself on a network with no router:
-      # an everyday one for audio. Here on loopback.
+      # an everyday one for audio. Here on loopback, and taken away again:
+      # the drivers' tests after it choose loopback by its address.
       - name: anyway-http by an address of a network with no router
         env:
           ANYWAY_HTTP_LINK_LOCAL: 169.254.77.1
         run: |
+          trap 'sudo ip address del 169.254.77.1/32 dev lo' EXIT
           sudo ip address add 169.254.77.1/32 dev lo
           cargo test -p anyway-http --all-features --lib network_with_no_router
       # As a dependant builds it: the tests turn on more of tokio than
@@ -194,11 +196,13 @@ jobs:
       - name: anyway-http with tokio
         run: cargo test -p anyway-http --all-features
       # 169.254/16, which a computer gives itself on a network with no router:
-      # an everyday one for audio. Here on loopback.
+      # an everyday one for audio. Here on loopback, and taken away again:
+      # the drivers' tests after it choose loopback by its address.
       - name: anyway-http by an address of a network with no router
         env:
           ANYWAY_HTTP_LINK_LOCAL: 169.254.77.1
         run: |
+          trap 'sudo ifconfig lo0 -alias 169.254.77.1' EXIT
           sudo ifconfig lo0 alias 169.254.77.1 255.255.255.255
           cargo test -p anyway-http --all-features --lib network_with_no_router
       # XNU's IP_PKTINFO, joins and IP_MULTICAST_IF by address, on lo0 only.
@@ -242,11 +246,13 @@ jobs:
       - name: anyway-http with tokio
         run: cargo test -p anyway-http --all-features
       # 169.254/16, which a computer gives itself on a network with no router:
-      # an everyday one for audio. Here on loopback.
+      # an everyday one for audio. Here on loopback, and taken away again:
+      # the drivers' tests after it choose loopback by its address.
       - name: anyway-http by an address of a network with no router
         env:
           ANYWAY_HTTP_LINK_LOCAL: 169.254.77.1
         run: |
+          trap 'netsh interface ipv4 delete address 1 169.254.77.1' EXIT
           netsh interface ipv4 add address 1 169.254.77.1 255.255.255.255
           # (Until the system has looked whether somebody else has it.)
           sleep 5

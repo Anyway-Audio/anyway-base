@@ -42,8 +42,8 @@ impl Through {
 /// to be given to another one. Both are looked up at the moment of the call,
 /// and the connection is made from that address. What this cannot tell is
 /// that the same card with the same address is in another network by now: a
-/// caller for whom that counts watches the link, and answers with an
-/// interface that is not there.
+/// caller for whom that counts watches the link, and answers
+/// [`Through::Refuse`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Interface {
     index: NonZeroU32,
