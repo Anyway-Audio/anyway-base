@@ -354,6 +354,7 @@ const AES67: &str = "AES67-2023";
 const PTP: &str = "IEEE 1588-2019";
 const ST2059: &str = "ST 2059-2:2021";
 const ST2110_10: &str = "ST 2110-10:2022";
+const ST2110_31: &str = "ST 2110-31:2022";
 const RFC2974: &str = "RFC 2974";
 const IS04: &str = "AMWA IS-04 v1.3";
 const IS05: &str = "AMWA IS-05 v1.1, v1.2";
@@ -619,7 +620,10 @@ pub const DEPARTURES: &[Departure] = &[
         "S29",
         Kind::D,
         STREAM.with(ROUTE),
-        &[row(St::Aes67, AES67, "7.5", "7.5-5", Shall)],
+        &[
+            row(St::Aes67, AES67, "7.5", "7.5-5", Shall),
+            cl(St::St2110_31, ST2110_31, "5.6", Shall),
+        ],
         "a sender woken late sends every packet that is due, up to 100 ms late",
         "a packet later than 17 packet times, or 17 ms if less, is skipped",
         "A receiver whose buffer is deep enough loses nothing; a skip is a gap for every one",

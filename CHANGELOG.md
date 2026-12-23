@@ -19,6 +19,9 @@ repository and are in
   stream again, with a bound on how often.
 - `anyway-conformance`: `st2059-2.fixed-values` names priority1 and
   priority2 too: they are 128 under ST 2059-2 and cannot be set there.
+- `anyway-conformance`: `aes67.late-burst` is against ST 2110-31 5.6 too,
+  which asks for the sender timing of AES67 7.5. Strict for `st2110-31`
+  alone now turns it off, and a statement for ST 2110-31 has to name it.
 
 ## 0.1.0-beta.11
 
