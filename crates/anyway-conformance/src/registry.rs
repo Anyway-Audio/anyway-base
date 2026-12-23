@@ -409,6 +409,18 @@ const fn noted(mut row: Departure, note: &'static str) -> Departure {
 /// identity: each is added here then.
 const STREAM_PHASE_2: &[(Product, &str)] = &[(Product::Stream, "0.1.0-beta.8")];
 
+/// The same where Anyway Route has it too, from 0.1.0-beta.4: it runs
+/// Stream's PTP service, there of 0.1.0-beta.9 or later.
+const STREAM_PHASE_2_AND_ROUTE: &[(Product, &str)] = &[
+    (Product::Stream, "0.1.0-beta.8"),
+    (Product::Route, "0.1.0-beta.4"),
+];
+
+const fn retired_in_route_too(mut row: Departure) -> Departure {
+    row.retired = STREAM_PHASE_2_AND_ROUTE;
+    row
+}
+
 const fn retired(mut row: Departure) -> Departure {
     row.retired = STREAM_PHASE_2;
     row
@@ -526,7 +538,7 @@ pub const DEPARTURES: &[Departure] = &[
         "One bad Announce cannot move the network (ER 1009 5.11)",
         Some("--conformance (each election row on its own)"),
     ),
-    retired(noted(
+    retired_in_route_too(noted(
         d(
             "ptp.clock-identity",
             "S9, K6",
@@ -543,8 +555,8 @@ pub const DEPARTURES: &[Departure] = &[
             None,
         ),
         "Retired in Stream's phase 2: the local-plan identity applies in every mode \
-         there (owner, 2026-12-22, Q4). Route and Clock have the old form until they \
-         take it up; --clock-id gives one by hand, and nothing gives the standard form by \
+         there (owner, 2026-12-22, Q4), and in Route with it from 0.1.0-beta.4. Clock has \
+         the old form until it takes it up; --clock-id gives one by hand, and nothing gives the standard form by \
          itself",
     )),
     d(
@@ -559,7 +571,7 @@ pub const DEPARTURES: &[Departure] = &[
         None,
     ),
     // Retired in Stream's phase 2: 2019's in PTP 2.1, 2008's in 2.0.
-    retired(d(
+    retired_in_route_too(d(
         "ptp.profile-identifier",
         "S11a",
         Kind::D,
@@ -826,7 +838,10 @@ pub const DEPARTURES: &[Departure] = &[
         "Off under strict in Stream from 0.1.0-beta.11",
     ),
     Departure {
-        retired: &[(Product::Stream, "0.1.0-beta.10")],
+        retired: &[
+            (Product::Stream, "0.1.0-beta.10"),
+            (Product::Route, "0.1.0-beta.4"),
+        ],
         ..d(
             "ptp.follower-priority",
             "(none)",

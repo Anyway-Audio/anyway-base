@@ -88,7 +88,7 @@ repo (paradiso). Every other repo already depends on Stream's crates: Route on
 | `st2110-10`, `st2110-30`, `st2110-31` | ST 2110-10:2022, -30:2025, -31:2022 | |
 | `st2022-7` | ST 2022-7:2019 | |
 | `aes70` | AES70-1, -2, -3, 2024 editions | |
-| `nmos` | AMWA IS-04 v1.3, IS-05 v1.1 and v1.2, BCP-002, BCP-003-01, IS-10 | |
+| `nmos` | AMWA IS-04 v1.3, IS-05 v1.1 and v1.2, BCP-002 | BCP-003-01 (TLS) and IS-10 (authorization) are not built: their rows are under this key, and a claim does not name them |
 | `mdns` | RFC 6762, RFC 6763 | |
 | `sap` | RFC 2974 | |
 | `ieee802` | IEEE 802-2024 8.4 (local addresses) | Identity only |
@@ -230,9 +230,9 @@ Numbers in the "Was" column are the scorecard's 3.2 row labels.
 | `ptp.follow-then-take-over` | S5 | Stream, Route | 1588-2019 9.3.3 | A better clock follows the current master, then takes over | State decision applies at once | No time step when a clock joins | **none** |
 | `ptp.serve-hold` | S6 | Stream, Route | 1588-2019 9.2.6.12 | After a better master goes, waits four of its largest recent Announce gaps (each at most 16 s, 6 s at least, 48 s while fewer than two are known; about 6.5 s after the last Announce in the normal case) | Serve when the timeout expires | No two masters when a lost master comes back | **none** |
 | `ptp.two-worse-announces` | S7 | Stream, Route | 1588-2019 9.3.3 (the reason: ER 1009 5.11) | Takes over at the second worse Announce | At the first | One bad Announce cannot move the network | **none** |
-| `ptp.clock-identity` | S9, K6 | Stream, Clock, Route | 1588-2019 7.5.2.2.1, 7.5.2.2.2.2 | The 2008 EUI-64 form from the MAC (FF-FE in the middle); random with no MAC; on Clock, ptp4l's own | An NUI-48 from an OUI we own, or an NUI-64 | Old form. **Replaced by the local plan (2.3); retires then** | `--clock-id` |
+| `ptp.clock-identity` | S9, K6 | Stream, Clock, Route | 1588-2019 7.5.2.2.1, 7.5.2.2.2.2 | The 2008 EUI-64 form from the MAC (FF-FE in the middle); random with no MAC; on Clock, ptp4l's own | An NUI-48 from an OUI we own, or an NUI-64 | Old form. **Replaced by the local plan (2.3): retired for Stream from 0.1.0-beta.8 and for Route from 0.1.0-beta.4** | `--clock-id` |
 | `ptp.manufacturer-identity` | S11 | Stream, Route | 1588-2019 8.2.5.2 | 00-00-00 | An OUI or CID that the manufacturer owns | None is owned. An Administrator CID is not owned (802-2024 8.4.4.1) | none (stays residual) |
-| `ptp.profile-identifier` | S11a | Stream, Route | 1588-2019 I.3.1, I.4.1 | Reports the 2008 default profiles' identifiers (J.3.1, J.4.1) in CLOCK_DESCRIPTION | The 2019 identifiers | Not changed yet; the fix is phase 2 (added after the #157 review) | none |
+| `ptp.profile-identifier` | S11a | Stream, Route | 1588-2019 I.3.1, I.4.1 | Reports the 2008 default profiles' identifiers (J.3.1, J.4.1) in CLOCK_DESCRIPTION | The 2019 identifiers | Added after the #157 review. **Retired for Stream from 0.1.0-beta.8 and for Route from 0.1.0-beta.4** | none |
 | `aes67.sync-fallback` | S13 | Stream, Route | AES67-2023 4.0 | Falls back to stream timing after 15 s without a lock | Time from PTP | Keeps playing | `--sync-failure` |
 | `aes67.domain-mismatch` | S14 | Stream, Route | AES67-2023 8.2 (row 8.2-4, should) | Joins the stream's domain | Does not connect | Works with no set-up | none |
 | `aes67.rtcp` | S17 | Stream, Route | AES67-2023 6.3 (6.3-11/12, should) | No RTCP | RTCP per RFC 3550 clause 6 | Not built | none |
@@ -252,7 +252,7 @@ Numbers in the "Was" column are the scorecard's 3.2 row labels.
 | `ptp.stated-interval` | (none) | Stream, Route | 1588-2019 I.3.3 (shall); 1588-2019 I.4.3 (shall); 1588-2019 9.2.6.12 (shall) | The receipt timeout and the foreign-master window are counted in the interval the master states: the option of 17.8, always on | The clock's own logAnnounceInterval, and the option off until asked for | A master at another rate is neither dropped early nor kept late | `--conformance` (Stream, from 0.1.0-beta.11) |
 | `ptp.listen-floor` | (none) | Stream, Route | 1588-2019 9.2.6.12 (shall) | A clock that starts listens for 6 s at least before it serves | It serves when its receipt timeout expires | One lost Announce is not enough to serve beside a real master | `--conformance` (Stream, from 0.1.0-beta.11) |
 | `ptp.first-delay-req` | (none) | Stream, Route | 1588-2019 9.5.11.2 (shall) | A Delay_Req every second until a first path delay is held, also to a master that allows fewer | No more often, on average, than the master allows | A lost first answer does not hold the lock up, for 32 s at the slowest | `--conformance` (Stream, from 0.1.0-beta.11) |
-| `ptp.follower-priority` | (none) | Stream, Route | 1588-2019 I.3.2 (shall); ST 2059-2:2021 6.5.2 (shall); AES67-2023 A.2.2 (shall) | A clock that only follows reports priority1 and priority2 255 | 128 unless set | The value of a clock of last resort; it weighs nothing while the clock does not serve. **Retired for Stream from 0.1.0-beta.10**: it reports 128 | none |
+| `ptp.follower-priority` | (none) | Stream, Route | 1588-2019 I.3.2 (shall); ST 2059-2:2021 6.5.2 (shall); AES67-2023 A.2.2 (shall) | A clock that only follows reports priority1 and priority2 255 | 128 unless set | The value of a clock of last resort; it weighs nothing while the clock does not serve. **Retired for Stream from 0.1.0-beta.10 and for Route from 0.1.0-beta.4**: it reports 128 | none |
 | `ptp.management-read-only` | (none) | Stream, Route | 1588-2019 8.1.4.4 (shall) | Management messages read the data sets and set none of them | What can be configured can be written | ER 1009 5.14 and 5.15: no host on the network changes a clock over PTP | none |
 | `st2110-10.fragments` | (none) | Stream, Route | ST 2110-10 6.3 (shall) | A stream whose packets are larger than its interface takes (a VPN's 1,420 bytes, say) is sent in fragments, with a warning | No fragment leaves a sender | Many receivers put fragments together, and such a stream plays today | `--conformance` (Stream, from 0.1.0-beta.11) |
 | `nmos.no-reapply` | (none) | Route | IS-05 Behaviour (shall), statement 5-BE-b | An activation that changes nothing starts the stream again, bounded: one in 30 s at most, and while it plays only the first of a run less than 30 s apart; one held back is answered 200 too | Every activation applies the settings again | A controller that repeats itself does not keep a stream down | none |
@@ -796,7 +796,7 @@ What landed in Anyway Stream, and where it differs from the plan above.
   TSDELAY, except with `--card`, whose delay is not known, where the row
   stays on and a line says so; `receive --sync-failure` defaults to
   `report`.
-- Retired, for Stream only (Route pins an older Stream and Clock runs ptp4l, so there
+- Retired, for Stream first (Route pinned an older Stream until its 0.1.0-beta.4 and Clock runs ptp4l, so there
   the rows stay live until each carries the change out):
   `ptp.clock-identity` (the local plan, 2.3, in every mode;
   **Breaking**), `aes67.master-ranges` (the interval flags under the AES67

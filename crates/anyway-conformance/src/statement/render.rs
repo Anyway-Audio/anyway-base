@@ -421,6 +421,7 @@ fn evidence(facts: &Facts, s: &Statement) -> String {
             Evidence::Ci(t) => format!("CI step \"{t}\""),
             Evidence::Base { krate, test } => format!("test `{test}` (Anyway Base, `{krate}`)"),
             Evidence::Hardware { record, what } => format!("hardware: {what} (`{record}`)"),
+            Evidence::Run { record, what } => format!("software run: {what} (`{record}`)"),
             Evidence::Doc(t) => format!("`{t}`"),
             Evidence::Code(t) => format!("code `{t}`"),
         })
@@ -693,6 +694,7 @@ pub fn registry_only(product: Product) -> String {
         version: "the registry only".to_string(),
         setting: None,
         flags: None,
+        leaves_out_unstated: false,
     };
     index(&mut out, &nameless, &[]);
     out
@@ -702,11 +704,17 @@ fn index(out: &mut String, about: &ProductFacts, facts: &[Facts]) {
     let (who, version, product) = (&about.name, &about.version, about.product);
     let strict = about.setting.is_some();
     let _ = writeln!(out, "# {who}: standards\n");
+    let rest = if about.leaves_out_unstated {
+        "nothing is claimed for it. The departures known for it are in Anyway Base's \
+         registry (docs/design/conformance.md there), and are not listed here."
+    } else {
+        "nothing is claimed for it, and a short list of departures there is not a sign \
+         that it is met."
+    };
     let _ = writeln!(
         out,
         "Self-assessed, for {version}. A standard without a statement has not been gone \
-         through row by row: nothing is claimed for it, and a short list of departures \
-         there is not a sign that it is met.\n"
+         through row by row: {rest}\n"
     );
     head(
         out,
@@ -742,6 +750,9 @@ fn index(out: &mut String, about: &ProductFacts, facts: &[Facts]) {
             ),
             None => row(out, &[s.document(), "no claim", "no claim", "none yet"]),
         }
+    }
+    if about.leaves_out_unstated {
+        return;
     }
     for &s in listed.iter().filter(|&&s| of(s).is_none()) {
         let _ = writeln!(out, "\n## {}\n\nNo claim. Known so far:", s.document());

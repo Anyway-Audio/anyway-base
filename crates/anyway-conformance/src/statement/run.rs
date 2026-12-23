@@ -167,7 +167,7 @@ impl Sources {
             }
             Evidence::Ci(t) => self.steps(t).err(),
             Evidence::Base { krate, test } => base_missing(krate, test),
-            Evidence::Hardware { record, .. } => {
+            Evidence::Hardware { record, .. } | Evidence::Run { record, .. } => {
                 let (file, heading) = record.split_once('#').unwrap_or((record, ""));
                 match text(&self.root.join(file)) {
                     Err(_) => Some(format!("no record `{file}`")),

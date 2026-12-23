@@ -111,6 +111,14 @@ pub enum Evidence {
         /// What was run.
         what: String,
     },
+    /// `run:path#heading what`: a run of software alone (a test tool, a
+    /// script), recorded under that heading (checked), and what it was.
+    Run {
+        /// The record: a document and a heading's anchor.
+        record: String,
+        /// What was run.
+        what: String,
+    },
     /// A document's path, in the product's repository (checked).
     Doc(String),
     /// A source file's path (checked): the code does it, and nothing
@@ -142,12 +150,14 @@ impl Evidence {
                     test: test.trim().to_string(),
                 }
             }
-            "hardware" => {
+            "hardware" | "run" => {
                 let (record, what) = rest.split_once(' ')?;
                 record.split_once('#')?;
-                Evidence::Hardware {
-                    record: record.to_string(),
-                    what: what.trim().to_string(),
+                let (record, what) = (record.to_string(), what.trim().to_string());
+                if kind == "run" {
+                    Evidence::Run { record, what }
+                } else {
+                    Evidence::Hardware { record, what }
                 }
             }
             "doc" => Evidence::Doc(rest),
@@ -166,7 +176,9 @@ impl Evidence {
             Evidence::CiTest { test, .. } => format!("test {}", last(test)),
             Evidence::Ci(step) => format!("step {step}"),
             Evidence::Base { krate, test } => format!("base {krate} {}", last(test)),
-            Evidence::Hardware { record, .. } => format!("record {record}"),
+            Evidence::Hardware { record, .. } | Evidence::Run { record, .. } => {
+                format!("record {record}")
+            }
             Evidence::Doc(path) => format!("document {path}"),
             Evidence::Code(_) => return None,
         })
@@ -250,6 +262,10 @@ pub struct ProductFacts {
     /// `docs/COMMAND.md`, from the repository's root. Every flag that a
     /// printed setting comes with has to be in it.
     pub flags: Option<String>,
+    /// Whether the page leaves out what the registry knows of the
+    /// standards that have no statement: for a product that has few of the
+    /// switches the registry names (`without_statement = "left out"`).
+    pub leaves_out_unstated: bool,
 }
 
 /// One standard's facts for one product.
@@ -360,6 +376,15 @@ impl ProductFacts {
             version: r.text("version")?,
             setting: r.optional("setting")?,
             flags: r.optional("flags")?,
+            leaves_out_unstated: match r.optional("without_statement")?.as_deref() {
+                None => false,
+                Some("left out") => true,
+                Some(_) => {
+                    return Err(format!(
+                        "{name}: `without_statement` is \"left out\", or not there"
+                    ));
+                }
+            },
         };
         r.finish()?;
         Ok(facts)

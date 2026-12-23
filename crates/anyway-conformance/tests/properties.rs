@@ -130,8 +130,6 @@ fn residual_snapshot(p: Product) -> DepartureSet {
         // release from before phase 2.
         Product::Route => ids(&[
             "ptp.manufacturer-identity",
-            "ptp.clock-identity",
-            "ptp.profile-identifier",
             "aes67.master-ranges",
             "aes67.gmid-eui64",
             "aes70.private-listener",
@@ -145,7 +143,6 @@ fn residual_snapshot(p: Product) -> DepartureSet {
             "nmos.unicast-dns-sd",
             "ptp.leap-flags",
             "ptp.priority2-fixed",
-            "ptp.follower-priority",
             "ptp.management-read-only",
             "aes67.domain-mismatch",
             "aes67.rtcp",
@@ -254,9 +251,6 @@ fn today_snapshot(p: Product) -> DepartureSet {
             // Stream's PTP service, and Control's AES70 server.
             names.extend(PTP_STREAM);
             names.extend([
-                "ptp.clock-identity",
-                "ptp.profile-identifier",
-                "ptp.follower-priority",
                 "st2110-10.ipv4-only",
                 "mdns.conflict-hold",
                 "aes70.lock-managers",
