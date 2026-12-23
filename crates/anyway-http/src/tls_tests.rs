@@ -24,9 +24,14 @@ pub(crate) struct Ca {
     root: Vec<u8>,
 }
 
+/// A new ECDSA P-256 key: rcgen's own choice would be P-384.
+fn p256() -> KeyPair {
+    KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap()
+}
+
 impl Ca {
     pub(crate) fn new() -> Ca {
-        let key = KeyPair::generate().unwrap();
+        let key = p256();
         let mut params = CertificateParams::default();
         params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
         params
@@ -45,7 +50,7 @@ impl Ca {
     }
 
     pub(crate) fn ecdsa(&self, name: &str) -> Identity {
-        let key = KeyPair::generate().unwrap();
+        let key = p256();
         let certificate = self.sign(&key, name).to_vec();
         Identity::from_der(vec![certificate], key.serialize_der()).unwrap()
     }
@@ -336,7 +341,7 @@ async fn certificates_change_with_no_restart() {
 #[test]
 fn a_key_is_shown_nowhere() {
     let ca = Ca::new();
-    let key = KeyPair::generate().unwrap();
+    let key = p256();
     let certificate = pem("CERTIFICATE", &ca.sign(&key, NAME));
     let secret = pem("PRIVATE KEY", &key.serialize_der());
     let line = secret.lines().nth(1).unwrap();
@@ -344,7 +349,7 @@ fn a_key_is_shown_nowhere() {
     let tls = Tls::new(vec![identity.clone()]).unwrap();
     let mut shown = format!("{identity:?} {tls:?} {:?}", Choice(vec![identity.clone()]));
     let from = |c: &str, k: &str| Identity::from_pem(c.as_bytes(), k.as_bytes()).err();
-    let other = pem("PRIVATE KEY", &KeyPair::generate().unwrap().serialize_der());
+    let other = pem("PRIVATE KEY", &p256().serialize_der());
     for (c, k, want) in [
         (certificate.as_str(), other.as_str(), TlsError::KeyMismatch),
         (&certificate, "", TlsError::BadKey),
@@ -392,7 +397,7 @@ fn a_key_is_shown_nowhere() {
 fn a_key_everybody_can_read_is_refused() {
     use std::os::unix::fs::PermissionsExt;
     let ca = Ca::new();
-    let key = KeyPair::generate().unwrap();
+    let key = p256();
     let dir = std::env::temp_dir().join(format!("anyway-http-tls-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let (c, k) = (dir.join("chain.pem"), dir.join("key.pem"));
