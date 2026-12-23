@@ -859,6 +859,11 @@ Built in the crate behind the feature `statement`, as section 5 plans, with thes
 - **Guard 5** is `--check`, or `statement::Job::check` from a product's own test.
 - **Strict** is left out of a statement until the product reads the setting (`setting` in
   `product.toml`).
+- **Flags strict needs.** A standard that needs a flag besides the setting (ST 2110's need
+  `--ptp-profile st2059-2` in Stream) has `strict_with` in its facts, and the line that says how
+  strict is given has it. The check tries each printed line whole: the setting, the flags that
+  depart (from the registry's switches), and every flag against the document `flags` names in
+  `product.toml`. The product's own test runs the line through its command.
 
 ## 12. Phase 4, Route: what to build (written 2026-12-22, not started)
 

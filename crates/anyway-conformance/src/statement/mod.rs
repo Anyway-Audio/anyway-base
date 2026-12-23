@@ -30,4 +30,4 @@ mod workflow;
 
 pub use facts::{Answer, Evidence, Facts, Level, Optional, ProductFacts, Section, Statement};
 pub use render::{Claim, Mode, registry_only, render, render_index};
-pub use run::{Job, Sources, printed_settings};
+pub use run::{Job, Sources, printed_lines, printed_settings};
