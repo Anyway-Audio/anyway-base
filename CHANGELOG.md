@@ -25,6 +25,32 @@ repository and are in
   was a list of documents that went stale. A statement for NMOS names its
   documents in its facts.
 
+- **Fixed** `anyway-dns`, `anyway-http` (Windows): a card whose address is
+  in 169.254/16 is listed: what a computer gives itself on a network with no
+  router, a switch and some devices. Multicast DNS did not use such a card at
+  all, so nothing was found there and nothing was announced. Linux and macOS
+  had it.
+  **For a program that uses `if-addrs` 0.16 itself:** both crates turn on its
+  feature `link-local`, for the whole build. `get_if_addrs` then lists
+  link-local IPv6 addresses on every system, and 169.254 ones on Windows:
+  look at what you do with an IPv6 address from it. A peer filter that takes
+  each address's subnet as local admits every link-local IPv6 peer from then
+  on. Of ours: Anyway Control (`anyway-control-nmos-net` and
+  `anyway-control-net`, `peer.rs`) and Anyway Clock (`http.rs`) have to leave
+  them out first; Anyway Route's phone app would take link-local IPv6
+  devices from an engine's list, which is to be decided there; Anyway Stream
+  lists such cards on Windows too, also one with nothing connected if the
+  system gives it (`net::interfaces`).
+- `anyway-dns` (Windows): an interface that the system calls down (nothing
+  plugged in) is not used. It was taken to be up.
+- **Fixed** `anyway-http` (`client`): this machine's link-local IPv6 address
+  on an interface that has no other address is known as its own, called
+  through another interface too. And of an `Interface` whose address is a
+  link-local one it is noticed that its link was lost while a connect waited.
+  A link-local IPv6 address with more than zeros between `fe80` and its last
+  64 bits (RFC 4291 §2.5.6) is not called: the BSD systems take an
+  interface's number from there.
+
 ## 0.1.0-beta.14
 
 Nine crates, at one number; the eight that are published are published
