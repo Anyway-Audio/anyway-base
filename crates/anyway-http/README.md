@@ -149,7 +149,8 @@ for on what is behind a path.
 | Connections closed for newcomers (`api`) | after 1 s without a request, only of an address that holds 2 more than the newcomer's; if it holds fewer than 8, 4 a second for one newcomer's address, 64 for all that hold no seat, 64 for the others | 503 |
 | Seats only loopback gets (`api`) | 4, at most one in eight | the others are told 503 |
 | Answers of a service worked out at once (`api`) | 16, on the runtime's blocking threads, with no limit on their time | the next waits; 503 at once while all 16 have run for 5 s |
-| TLS handshakes of an API listener | 64 at once, 16 an address, 5 s each | the oldest of the address with the most is closed; none holds a seat |
+| TLS handshakes begun (`tls`) | 10 a second and 20 at once for each `Tls`, settable; loopback has as many of its own | they wait: addresses in turn, those served in the last 10 minutes first |
+| Connections before the end of their handshake (`api`) | 256, 64 an address; 5 s for the first message, 10 s for the turn, 5 s for the handshake | one whose client is slow is closed for a newcomer, or the newcomer is; none holds a seat |
 | TLS handshake of a page listener | within the 5 s of its head | counts as a connection with no head |
 | Access token | what the request head holds (8 KiB) | 431 |
 | An authorization server's keys | 16 used, 64 KiB, 5 s a fetch; 8 servers | the rest is not used |
@@ -194,6 +195,25 @@ from a new address, that say nothing):
 | the same, but each sends one byte and stops | 0 of 40 | 0 of 20 |
 | 73 addresses, 7 each, and strangers | 0 of 40 | 0 of 20 |
 | 600 addresses, one each | 37 of 40 | 0 of 20 |
+
+How the limit on handshakes does (an RSA 2048 certificate, a server of
+one thread on a laptop; every hostile connection sends a real first
+message and stops; 40 tries of a client that was served before, of 40
+new ones, and of one on loopback):
+
+| Hostile connections | Limit | Served before: lost | New: lost | Loopback: lost |
+|---|---|---|---|---|
+| 800 a second from 1000 addresses | none | 0 | 0 | 0 |
+| the same | 10 a second | 0 | 39 | 0 |
+| 2000 a second from 1000 addresses | 10 a second | 0 | 40 | 0 |
+| 400 a second from 50 addresses | 10 a second | 0 | 0 | 0 |
+| 2000 a second from one address | 10 a second | 0 | 0 | 0 |
+
+The limit saves the processor (such a handshake takes 11 to 15 ms of a
+small ARM core, worked out and not measured) at the cost of new clients
+when hundreds of addresses ask at once. A machine that has the processor
+time, or many clients, should have a higher one (`Tls::with_limit`): a
+registry 100 a second, say.
 
 ## Two readers
 

@@ -536,3 +536,55 @@ async fn a_request_that_arrives_slowly_is_answered() {
     assert_eq!(next(&mut slow, "34").await.as_deref(), Some("200"));
     assert_eq!(others.iter().filter(|o| o.is_none()).count(), 1);
 }
+
+/// Who gives way among the connections that wait for their handshake.
+#[cfg(feature = "tls")]
+#[test]
+fn room_among_the_handshakes() {
+    let ip = |n: usize| std::net::IpAddr::from([198, 18, (n >> 8) as u8, n as u8]);
+    let one = |n: usize| Held {
+        ip: ip(n),
+        queued: true,
+        known: false,
+        new: false,
+    };
+    // An address at its share: its own oldest that waits for its client, else nobody.
+    let mut held = vec![one(1); MAX_HANDSHAKES_PER_ADDRESS];
+    assert_eq!(room(&held, ip(2), false), Room::Free);
+    assert_eq!(room(&held, ip(1), false), Room::None);
+    held[3].queued = false;
+    held[5].queued = false;
+    assert_eq!(room(&held, ip(1), false), Room::Of(3));
+
+    // Full, and all are queued, each its own address: who came first
+    // stays, but the latest stranger makes room for one that is known.
+    let full: Vec<_> = (0..MAX_HANDSHAKES).map(one).collect();
+    let last = MAX_HANDSHAKES - 1;
+    assert_eq!(room(&full, ip(1000), false), Room::None);
+    assert_eq!(room(&full, ip(1000), true), Room::Of(last));
+    let mut held = full.clone();
+    held[last].known = true;
+    assert_eq!(room(&held, ip(1000), true), Room::Of(last - 1));
+    // An address with two more than the newcomer's makes room too.
+    held[4].ip = ip(5);
+    assert_eq!(room(&held, ip(1000), false), Room::Of(5));
+
+    // One that waits for its client goes first, of the address that has the
+    // most, but not one that has just begun to, nor a known one for a stranger.
+    let mut held = full.clone();
+    held[7].queued = false;
+    held[9].queued = false;
+    assert_eq!(room(&held, ip(1000), false), Room::Of(7));
+    held[20].ip = ip(9);
+    assert_eq!(room(&held, ip(1000), false), Room::Of(9));
+    held[9].new = true;
+    held[7].known = true;
+    held[20].ip = ip(20);
+    assert_eq!(room(&held, ip(1000), false), Room::None);
+    assert_eq!(room(&held, ip(1000), true), Room::Of(7));
+
+    let mut known = one(1);
+    known.known = true;
+    let held = vec![known; MAX_HANDSHAKES];
+    assert_eq!(room(&held, ip(2), true), Room::None);
+}

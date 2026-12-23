@@ -310,6 +310,35 @@ async fn silent_clients_take_nobodys_seat() {
     task.abort();
 }
 
+/// Thirty connections at once from one address, more than begin at once:
+/// the rest wait for their turn, and none is lost.
+#[tokio::test]
+async fn past_the_limit_a_handshake_waits() {
+    let ca = Ca::new();
+    let tls = Tls::new(vec![ca.ecdsa(NAME)]).unwrap();
+    let (at, task) = listen(tls, ApiOptions::default()).await;
+    let started = Instant::now();
+    let all: Vec<_> = (0..30)
+        .map(|_| {
+            let client = ca.client();
+            tokio::spawn(async move { ask(connect(at, client).await.unwrap(), GET).await })
+        })
+        .collect();
+    for one in all {
+        assert!(one.await.unwrap().starts_with("HTTP/1.1 200 "));
+    }
+    let took = started.elapsed();
+    assert!(took >= Duration::from_millis(900), "{took:?}");
+    // What was never a handshake waits for no turn: refused at once.
+    let mut plain = TcpStream::connect(at).await.unwrap();
+    let started = Instant::now();
+    plain.write_all(GET.as_bytes()).await.unwrap();
+    let mut out = Vec::new();
+    let _ = plain.read_to_end(&mut out).await;
+    assert!(started.elapsed() < Duration::from_millis(90) && !out.starts_with(b"HTTP"));
+    task.abort();
+}
+
 #[tokio::test]
 async fn certificates_change_with_no_restart() {
     let (old, new) = (Ca::new(), Ca::new());

@@ -36,14 +36,21 @@ of 2026-11-20.
 ## A slow or flooding client
 
 An API connection holds a handshake place, not a seat, until its
-handshake is done: 64 places, 16 for an address, 5 s each. A newcomer that
-finds none closes the oldest of the address that has the most. On the
-page listener an unfinished handshake is a connection without a head and
-gives way by the rules that were there.
+handshake is done: 256 places, 64 for an address. The page listener has
+its own rules, and an unfinished handshake there is a connection without
+a head.
 
-Not bounded: the processor time of whole handshakes. Each costs the
-device a signature, and an address may begin them as fast as it can. The
-peer filter (local subnets) is what stands before it.
+One `Tls` begins 10 handshakes a second, 20 after a quiet time, for all
+its listeners. The turn is taken when the first message is there and
+before anything is computed, once for a connection, whether or not it is
+asked to begin again. Past it a connection waits. Known addresses go
+first, but for every fourth turn; then the address that has waited longest
+since its last turn. Loopback has a budget of its own.
+
+What it does not stop: with 10 turns a second, new clients are kept out
+when some hundreds of LAN addresses ask without end (0 of 40 lost at 50
+addresses, 39 of 40 at 1000; the README has the table). Clients served in
+the last 10 minutes are not.
 
 ## Size
 

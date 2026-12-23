@@ -48,7 +48,7 @@ std = ["httparse/std"]
 # upgrade.
 tokio = ["std", "dep:tokio", "dep:if-addrs"]
 # HTTPS (module tls; AMWA BCP-003-01) for the listeners of api and page.
-tls = ["tokio", "dep:rustls", "dep:tokio-rustls"]
+tls = ["tokio", "dep:rustls", "dep:tokio-rustls", "tokio/sync"]
 # A certificate a device makes for itself (module self_signed).
 self-signed = ["tls", "dep:rcgen", "dep:ring"]
 # Access tokens (module auth; AMWA IS-10, the resource server's side), with

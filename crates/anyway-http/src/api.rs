@@ -16,10 +16,12 @@
 //!    On an HTTPS listener ([`Server::tls`]) a connection has no seat until
 //!    its TLS handshake is done. Until then it holds one of
 //!    [`MAX_HANDSHAKES`] places, at most [`MAX_HANDSHAKES_PER_ADDRESS`] of
-//!    its address, for [`HANDSHAKE_TIMEOUT`] at
-//!    most, and a newcomer that finds none takes the oldest of the address
-//!    that has the most. So who opens connections and says nothing takes
-//!    nobody's seat, and closes its own connections first.
+//!    its address, while it sends its first message, waits for its turn
+//!    ([`crate::tls`]: so many handshakes begin in a second) and does the
+//!    handshake, each in its time. With none left, one whose
+//!    client has been waited for 250 ms is closed for the newcomer, else the newcomer is,
+//!    unless its address was served lately or has two fewer than another.
+//!    So who opens connections and says nothing takes nobody's seat.
 //! 3. **The reader** ([`read_unchecked`]): the head and the body under
 //!    their bounds and deadlines.
 //! 4. **The guard** ([`admit`]): `Host` (with the connection's own
@@ -106,6 +108,8 @@ use std::time::Duration;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
+#[cfg(feature = "tls")]
+use tokio::net::TcpStream;
 
 use crate::authority::Reach;
 use crate::conn::Conn;
@@ -120,7 +124,7 @@ use crate::places::{Eviction, Places, Seat};
 use crate::prefix::canonical;
 use crate::seats::SeatLimits;
 #[cfg(feature = "tls")]
-use crate::tls::{HANDSHAKE_TIMEOUT, Tls};
+use crate::tls::{HANDSHAKE_TIMEOUT, TURN_TIMEOUT, Tls, first_message};
 
 /// How long a connection refused for want of a seat is given to take its
 /// 503.
@@ -146,12 +150,17 @@ pub const MAX_HANDLERS: usize = 16;
 /// ([`Counts::slow`], [`Server::slow_handlers`]).
 pub const HANDLER_SLOW: Duration = Duration::from_secs(5);
 
-/// The most TLS handshakes of one listener at once.
+/// The most connections of one listener whose TLS handshake is not done,
+/// those that wait for their turn among them.
 #[cfg(feature = "tls")]
-pub const MAX_HANDSHAKES: usize = 64;
-/// The most TLS handshakes of one address at once.
+pub const MAX_HANDSHAKES: usize = 256;
+/// The most of them from one address: as many as it has seats by default.
 #[cfg(feature = "tls")]
-pub const MAX_HANDSHAKES_PER_ADDRESS: usize = 16;
+pub const MAX_HANDSHAKES_PER_ADDRESS: usize = 64;
+/// How long a client may be waited for before its connection's place goes to
+/// a stranger that finds none: some round trips of a LAN.
+#[cfg(feature = "tls")]
+const CLIENT_PROTECTED: Duration = Duration::from_millis(250);
 /// How long the end of a TLS connection may take to write.
 #[cfg(feature = "tls")]
 const GOODBYE_TIMEOUT: Duration = Duration::from_millis(250);
@@ -251,8 +260,8 @@ pub struct Counts {
     pub requests: u64,
     /// Connections waiting for a request that were closed for a newcomer.
     pub evicted: u64,
-    /// TLS handshakes that failed, took too long, or gave their place to
-    /// a newcomer's.
+    /// Connections whose TLS handshake failed or took too long, that found
+    /// no place to wait for one, or gave theirs to a newcomer.
     pub handshakes: u64,
     /// Answers of the service that took, or have by now taken, longer than
     /// [`HANDLER_SLOW`] (or as [`Server::slow_handlers`] says).
@@ -293,26 +302,88 @@ fn count(n: &AtomicU64) {
 #[cfg(feature = "tls")]
 #[derive(Default)]
 struct Handshakes {
-    places: Vec<(u64, std::net::IpAddr, tokio::task::AbortHandle)>,
+    places: Vec<Shaking>,
     next: u64,
 }
 
-/// Which place of `held` (oldest first) a newcomer from `ip` takes: none
-/// while there is room, its own address's oldest past its address's share,
-/// else the oldest of the address with the most (of equals, the one whose
-/// connection is the oldest).
 #[cfg(feature = "tls")]
-fn makes_room(held: &[std::net::IpAddr], ip: std::net::IpAddr) -> Option<usize> {
-    let of = |a: std::net::IpAddr| held.iter().filter(|&&h| h == a).count();
-    let crowd = if of(ip) >= MAX_HANDSHAKES_PER_ADDRESS {
-        ip
-    } else if held.len() >= MAX_HANDSHAKES {
-        // min_by_key keeps the first of equals.
-        *held.iter().min_by_key(|&&a| std::cmp::Reverse(of(a)))?
-    } else {
-        return None;
-    };
-    held.iter().position(|&a| a == crowd)
+struct Shaking {
+    id: u64,
+    ip: std::net::IpAddr,
+    /// Its first message is there, and it waits for its turn. Else it is the
+    /// client that is waited for: for that message, or, after its turn, for
+    /// the rest of the handshake.
+    queued: bool,
+    /// Since when it does the one or the other.
+    since: tokio::time::Instant,
+    /// Its address was served lately ([`crate::tls`]).
+    known: bool,
+    task: tokio::task::AbortHandle,
+}
+
+/// Where a newcomer among the [`Handshakes`] goes.
+#[cfg(feature = "tls")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Room {
+    Free,
+    /// The place of this one, which is closed.
+    Of(usize),
+    /// Nowhere: it is closed itself.
+    None,
+}
+
+/// What [`room`] looks at of one of the [`Handshakes`].
+#[cfg(feature = "tls")]
+#[derive(Clone, Copy)]
+struct Held {
+    ip: std::net::IpAddr,
+    queued: bool,
+    known: bool,
+    /// It has done what it does for less than [`CLIENT_PROTECTED`].
+    new: bool,
+}
+
+/// Room for a newcomer from `ip` among `held`, oldest first.
+///
+/// - Past its address's share: the place of the oldest there that waits for
+///   its client, else none. One in the queue is never closed for another of
+///   its own address: who asked first is before who asks now.
+/// - With every place taken: the place of one whose client has been waited
+///   for a while, the oldest of the address that has the most.
+/// - Else, for a known address, or from an address with two more than the
+///   newcomer's, the latest of the strangers' largest crowd.
+/// - Known ones give way to known ones only, and those whose client had no
+///   time yet to nobody else. (One that has just been accepted has said
+///   nothing: were it the first to go, a crowd in the queue would throw
+///   every newcomer out.)
+#[cfg(feature = "tls")]
+fn room(held: &[Held], ip: std::net::IpAddr, known: bool) -> Room {
+    let mut counts = std::collections::HashMap::new();
+    for h in held {
+        *counts.entry(h.ip).or_insert(0usize) += 1;
+    }
+    let of = |a: std::net::IpAddr| counts.get(&a).copied().unwrap_or(0);
+    let all = || held.iter().enumerate();
+    let mine = of(ip);
+    if mine >= MAX_HANDSHAKES_PER_ADDRESS {
+        let slow = all().find(|(_, h)| h.ip == ip && !h.queued);
+        return slow.map_or(Room::None, |(i, _)| Room::Of(i));
+    }
+    if held.len() < MAX_HANDSHAKES {
+        return Room::Free;
+    }
+    let slow = all().filter(|(_, h)| !h.queued && !h.new && (known || !h.known));
+    // min_by_key keeps the first of equals: the oldest.
+    let slow = slow.min_by_key(|(_, h)| (h.known, std::cmp::Reverse(of(h.ip))));
+    if let Some((i, _)) = slow {
+        return Room::Of(i);
+    }
+    // max_by_key keeps the last of equals: the latest.
+    let strangers = all().filter(|(_, h)| !h.known && (known || !h.new));
+    match strangers.max_by_key(|(_, h)| of(h.ip)) {
+        Some((i, h)) if known || of(h.ip) >= mine + 2 => Room::Of(i),
+        _ => Room::None,
+    }
 }
 
 /// Serves `listener`, plain HTTP, until the future is dropped; every
@@ -340,6 +411,9 @@ struct Ctx<S> {
     reach: Reach,
     /// `Strict-Transport-Security`, when it is sent.
     hsts: Option<String>,
+    /// Told of who was served, on an HTTPS listener.
+    #[cfg(feature = "tls")]
+    turns: Option<crate::turns::Turns>,
     #[cfg(feature = "auth")]
     authorizer: Option<crate::auth::Authorizer>,
     places: Places,
@@ -357,6 +431,8 @@ impl<S> Clone for Ctx<S> {
             service: self.service.clone(),
             reach: self.reach,
             hsts: self.hsts.clone(),
+            #[cfg(feature = "tls")]
+            turns: self.turns.clone(),
             #[cfg(feature = "auth")]
             authorizer: self.authorizer.clone(),
             places: self.places.clone(),
@@ -377,6 +453,8 @@ impl<S: Service> Server<S> {
                 service,
                 reach: Reach::Narrow,
                 hsts: None,
+                #[cfg(feature = "tls")]
+                turns: None,
                 #[cfg(feature = "auth")]
                 authorizer: None,
                 places: Places::default(),
@@ -454,6 +532,7 @@ impl<S: Service> Server<S> {
     #[cfg(feature = "tls")]
     pub fn tls(mut self, tls: Tls) -> Server<S> {
         self.ctx.hsts = tls.hsts().value();
+        self.ctx.turns = Some(tls.turns().clone());
         self.tls = Some(tls);
         self
     }
@@ -496,30 +575,58 @@ impl<S: Service> Server<S> {
             }
             #[cfg(feature = "tls")]
             if let Some(tls) = &self.tls {
-                let (ctx, tls, waiting) = (ctx.clone(), tls.clone(), handshakes.clone());
+                let known = tls.turns().knows(ip);
                 // Locked until the place is noted: the task gives it back
                 // under the same lock, so never before it was taken.
                 let mut held = handshakes.lock().unwrap_or_else(|e| e.into_inner());
-                let of: Vec<_> = held.places.iter().map(|p| p.1).collect();
-                if let Some(i) = makes_room(&of, ip) {
-                    held.places.remove(i).2.abort();
-                    count(&ctx.counters.handshakes);
+                let of = held.places.iter().map(|p| Held {
+                    ip: p.ip,
+                    queued: p.queued,
+                    known: p.known,
+                    new: p.since.elapsed() < CLIENT_PROTECTED,
+                });
+                let of: Vec<_> = of.collect();
+                match room(&of, ip, known) {
+                    Room::Free => {}
+                    Room::Of(i) => {
+                        held.places.remove(i).task.abort();
+                        count(&ctx.counters.handshakes);
+                    }
+                    Room::None => {
+                        count(&ctx.counters.handshakes);
+                        continue;
+                    }
                 }
                 let id = held.next;
                 held.next += 1;
+                let (ctx, tls, waiting) = (ctx.clone(), tls.clone(), handshakes.clone());
                 let task = tasks.spawn(async move {
-                    let shaken = tokio::time::timeout(HANDSHAKE_TIMEOUT, tls.accept(stream)).await;
+                    let shaken = shake(stream, ip, &tls, |queued| {
+                        let mut held = waiting.lock().unwrap_or_else(|e| e.into_inner());
+                        if let Some(p) = held.places.iter_mut().find(|p| p.id == id) {
+                            p.queued = queued;
+                            p.since = tokio::time::Instant::now();
+                        }
+                    });
+                    let shaken = shaken.await;
                     waiting
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
                         .places
-                        .retain(|p| p.0 != id);
+                        .retain(|p| p.id != id);
                     match shaken {
-                        Ok(Ok(stream)) => seated(stream, peer, ctx).await,
-                        _ => count(&ctx.counters.handshakes),
+                        Some(stream) => seated(stream, peer, ctx).await,
+                        None => count(&ctx.counters.handshakes),
                     }
                 });
-                held.places.push((id, ip, task));
+                held.places.push(Shaking {
+                    id,
+                    ip,
+                    queued: false,
+                    since: tokio::time::Instant::now(),
+                    known,
+                    task,
+                });
                 continue;
             }
             // A seat, or a place among the refusals, before there is a
@@ -533,6 +640,28 @@ impl<S: Service> Server<S> {
             }
         }
     }
+}
+
+/// A connection from its accept to the end of its handshake, each part in
+/// its time; `queued` is told when it begins to wait for its turn, and when
+/// it has it.
+#[cfg(feature = "tls")]
+async fn shake(
+    stream: TcpStream,
+    ip: std::net::IpAddr,
+    tls: &Tls,
+    queued: impl Fn(bool),
+) -> Option<Conn> {
+    use tokio::time::timeout;
+    let first = timeout(HANDSHAKE_TIMEOUT, first_message(&stream)).await;
+    // Refused by its first byte, if it cannot be one.
+    if first.ok()?.ok()? {
+        queued(true);
+        timeout(TURN_TIMEOUT, tls.turns().turn(ip)).await.ok()?;
+        queued(false);
+    }
+    let shaken = timeout(HANDSHAKE_TIMEOUT, tls.handshake(stream)).await;
+    shaken.ok()?.ok()
 }
 
 /// A connection past its handshake: seated and served, or told 503.
@@ -621,6 +750,16 @@ impl<S: Service> Ctx<S> {
         write_all(stream, &encode(&answer, close)).await
     }
 
+    /// A good request of `peer`'s was answered: under TLS its address goes
+    /// before strangers' ([`crate::tls`]).
+    fn served(&self, peer: SocketAddr) {
+        #[cfg(feature = "tls")]
+        if let Some(turns) = &self.turns {
+            turns.served(peer.ip());
+        }
+        let _ = peer;
+    }
+
     /// Writes the answer to a request the service was not asked about.
     async fn refuse(&self, stream: &mut Pieces<Conn>, answer: Response) {
         count(&self.counters.requests);
@@ -685,7 +824,10 @@ async fn connection<S: Service>(stream: Conn, peer: SocketAddr, seat: &Seat, ctx
         (request, upgrade)
     });
     match asked.await {
-        Ok((request, Some(upgrade))) => return upgrade(request, stream, carry).await,
+        Ok((request, Some(upgrade))) => {
+            ctx.served(peer);
+            return upgrade(request, stream, carry).await;
+        }
         Ok((_, None)) => {
             let answer = ctx.service.refusal(404, reason(404));
             ctx.send(&mut stream, answer, true).await;
@@ -785,6 +927,9 @@ async fn requests<S: Service>(
                 return None;
             }
         };
+        if answer.status < 400 {
+            ctx.served(peer);
+        }
         if !ctx.send(stream, answer, close).await || close {
             return None;
         }

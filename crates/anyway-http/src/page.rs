@@ -1030,7 +1030,7 @@ where
 }
 
 /// What a listener speaks, HTTP or HTTPS, and what follows from it.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 struct Scheme {
     /// How an origin of the same scheme begins.
     origin: &'static str,
@@ -1038,6 +1038,9 @@ struct Scheme {
     port: u16,
     /// `Strict-Transport-Security`, when it is sent.
     hsts: Option<String>,
+    /// Told of who was served, on an HTTPS listener.
+    #[cfg(feature = "tls")]
+    turns: Option<crate::turns::Turns>,
 }
 
 impl Scheme {
@@ -1045,6 +1048,8 @@ impl Scheme {
         origin: "http://",
         port: 80,
         hsts: None,
+        #[cfg(feature = "tls")]
+        turns: None,
     };
 }
 
@@ -1141,6 +1146,12 @@ where
     };
     head.truncate(len);
     let route = route(&head, options, scheme, local);
+    #[cfg(feature = "tls")]
+    if let (Some(turns), Some(ip)) = (&scheme.turns, mark.source)
+        && !matches!(&route, Route::Answer(a) if a.status >= 400)
+    {
+        turns.served(ip);
+    }
     match route {
         Route::Answer(a) => {
             if a.status >= 400 {
@@ -1271,6 +1282,7 @@ impl Pool {
             origin: "https://",
             port: 443,
             hsts: tls.hsts().value(),
+            turns: Some(tls.turns().clone()),
         };
         Pool {
             scheme: Arc::new(scheme),
