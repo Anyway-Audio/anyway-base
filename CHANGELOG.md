@@ -10,7 +10,28 @@ and `0.1.0-beta.4` (`anyway-dns`) were made from Anyway Stream's
 repository and are in
 [its CHANGELOG](https://github.com/Anyway-Audio/anyway-stream/blob/main/CHANGELOG.md).
 
-## Unreleased
+## 0.1.0-beta.12
+
+Nine crates, at one number. Eight are published with this release, by the
+"Publish" run. `anyway-analyzer` is a new name on crates.io and is not
+published yet: the owner publishes it by hand, so it may come some days
+after the others, from this tag.
+`anyway-clock-discipline`, `anyway-link-core`, `anyway-ptp-servo`,
+`anyway-trust` and `anyway-analyzer` carry no change of their own.
+
+Moving from 0.1.0-beta.11:
+
+- **Breaking** `anyway-conformance`, for code that matches on `Evidence`
+  or builds `ProductFacts`: statements can name a run as evidence (`run:`)
+  and a product may be without a statement (`without_statement`). The list
+  of changes is below, by crate.
+- `anyway-http` has a limit on memory (`Server::limits`) and, behind the
+  feature `client`, a client; a request that finds no room is answered 503
+  with `Retry-After`. A program that moves to this server reads the entry
+  "a program that moves to this server must" below.
+- `anyway-dns` can look up the addresses of one host name
+  (`Mdns::lookup`), and a browse that loses a device gives its place to a
+  new one.
 
 - `anyway-stream-proto`: a channel order reads and writes `AES3`, the
   symbol SMPTE ST 2110-31 adds for one AES3 signal (`ChannelGroup::Aes3`).
