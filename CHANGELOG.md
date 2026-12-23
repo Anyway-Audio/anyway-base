@@ -14,11 +14,12 @@ repository and are in
 
 - `anyway-dns`: the addresses of one host name can be looked up, for a
   program that was given a `.local` name and never browsed for the device:
-  `Mdns::lookup(host, within)`, and `lookup::Lookups`, its state machine
-  with no I/O. It asks for A and AAAA records together, gives each address
-  with its interface, answers from what a browse holds, and asks for at
-  most eight names at once. Two devices with one name are told
-  (`HostAddresses::conflict`), not chosen between.
+  `Mdns::lookup(host, purpose, within)`, `Mdns::start_lookup`, and
+  `lookup::Lookups`, the state machine with no I/O. It asks for A and AAAA
+  records together and gives every address it is told, with its interface;
+  more than one of a kind on one network is a `conflict`, not chosen
+  between. `LookupFor::Reading` is quick; `LookupFor::Changing` listens for
+  1.1 s, for a caller about to change something on the device.
 - `anyway-dns`, browsing: **devices that lose their power give their
   places to new ones.** An instance's SRV and address live two minutes,
   its PTR and TXT 75, and until those ran out it held its place in a full
