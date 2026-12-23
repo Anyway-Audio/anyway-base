@@ -20,7 +20,7 @@
 //!    most, and a newcomer that finds none takes the oldest of the address
 //!    that has the most. So who opens connections and says nothing takes
 //!    nobody's seat, and closes its own connections first.
-//! 3. **The reader** ([`read_unchecked`]): the head and the body under
+//! 3. **The reader** ([`crate::io::read_unchecked`]): the head and the body under
 //!    their bounds and deadlines.
 //! 4. **The guard** ([`admit`]): `Host` (with the connection's own
 //!    address), `Origin` for writes and for WebSocket upgrades,
