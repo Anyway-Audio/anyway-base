@@ -164,6 +164,9 @@ Moving from 0.1.0-beta.11:
   access token goes over TLS only. It never connects to this machine, by
   loopback or by one of its own addresses, unless the program opens that by
   name.
+  A connection that carried a request body is closed on our side after its
+  answer, whatever the server does: no request follows a body on it. Not
+  tried on Windows or under TLS.
 - **Changed** `anyway-http` (`auth`): an authorization server's answers are
   read by the client's reader. Refused now, and read before: an answer in a
   content coding (nobody asked for one), one whose status line comes after
