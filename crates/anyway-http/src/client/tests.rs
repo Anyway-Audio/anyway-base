@@ -484,6 +484,47 @@ async fn no_request_follows_a_body_on_its_connection() {
 }
 
 #[tokio::test]
+async fn what_waits_in_the_system_is_seen_before_a_connection_is_used_again() {
+    // An answer nobody asked for (or a 408 to a connection that was idle)
+    // comes while the caller works and does not yield: the runtime has not
+    // seen it, and the next answer would have been that one.
+    for more in [
+        "HTTP/1.1 200 OK\r\nContent-Length: 6\r\n\r\nforged",
+        "HTTP/1.1 408 x\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        // Its end alone.
+        "",
+    ] {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let at = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            let mut some = [0; 4096];
+            let (mut one, _) = listener.accept().unwrap();
+            let _ = one.read(&mut some).unwrap();
+            one.write_all(OK.as_bytes()).unwrap();
+            std::thread::sleep(ms(20));
+            one.write_all(more.as_bytes()).unwrap();
+            if more.is_empty() {
+                one.shutdown(std::net::Shutdown::Write).unwrap();
+            }
+            let (mut two, _) = listener.accept().unwrap();
+            let _ = two.read(&mut some).unwrap();
+            two.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\ntrue")
+                .unwrap();
+            let _ = two.read(&mut some);
+        });
+        let url = Url::at(Scheme::Http, at, "/").unwrap();
+        let mut s = Session::new(client(), url.clone());
+        s.send(Request::get(url.clone())).await.unwrap();
+        std::thread::sleep(ms(100));
+        let answer = s.send(Request::get(url).within(ms(2_000))).await.unwrap();
+        assert_eq!(answer.body, b"true", "{more}");
+        drop(s);
+        server.join().unwrap();
+    }
+}
+
+#[tokio::test]
 async fn nothing_secret_is_printed_and_no_size_is_too_much() {
     let moved = "HTTP/1.1 302 x\r\nLocation: https://a.example/?x=1;access_token=SECRET\r\n\
         Set-Cookie: a=SECRET\r\nX-Api-Key: SECRET\r\nContent-Length: 6\r\n\r\nSECRET";

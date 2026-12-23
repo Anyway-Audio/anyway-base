@@ -125,7 +125,14 @@ impl Session {
 
 /// Whether nothing has come on a connection since its last answer: neither
 /// its end, nor an answer to a question that was not asked yet.
+///
+/// What comes after this look cannot be told from an answer: nothing in
+/// HTTP/1.1 says which question an answer is for.
 async fn is_quiet(stream: &mut Stream) -> bool {
+    if !stream.nothing_came() {
+        return false;
+    }
+    // (And what is read already, under TLS.)
     poll_fn(|cx| {
         let mut byte = [0u8; 1];
         let read = Pin::new(&mut *stream).poll_read(cx, &mut ReadBuf::new(&mut byte));
