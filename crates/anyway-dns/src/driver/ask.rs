@@ -339,13 +339,7 @@ impl Run {
     }
 
     fn tell(&mut self) {
-        while let Some(event) = self.waiting.take().or_else(|| self.browser.poll_event()) {
-            // (Or nobody listens any more: it is being dropped.)
-            if let Err(TrySendError::Full(event)) = self.told.try_send(event) {
-                self.waiting = Some(event);
-                break;
-            }
-        }
+        // The state first: who is told of a service finds it there.
         let at = self.now();
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let domains = self.browser.domains();
@@ -355,6 +349,14 @@ impl Run {
         state.at = at;
         state.trouble = self.trouble.iter().flatten().next().cloned();
         state.dropped = self.browser.dropped();
+        drop(state);
+        while let Some(event) = self.waiting.take().or_else(|| self.browser.poll_event()) {
+            // (Or nobody listens any more: it is being dropped.)
+            if let Err(TrySendError::Full(event)) = self.told.try_send(event) {
+                self.waiting = Some(event);
+                break;
+            }
+        }
     }
 }
 

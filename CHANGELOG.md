@@ -41,6 +41,8 @@ repository and are in
   devices from an engine's list, which is to be decided there; Anyway Stream
   lists such cards on Windows too, also one with nothing connected if the
   system gives it (`net::interfaces`).
+- **Fixed** `anyway-dns` (`std`): `DnsBrowse::state` has a service by the time
+  its `Found` event arrives. For a moment it could still say `Asking`.
 - `anyway-dns` (Windows): an interface that the system calls down (nothing
   plugged in) is not used. It was taken to be up.
 - **Fixed** `anyway-http` (`client`): this machine's link-local IPv6 address
