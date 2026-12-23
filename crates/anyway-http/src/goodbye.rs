@@ -114,12 +114,14 @@ impl Goodbye {
 /// A connection that says goodbye needs no place among those that are
 /// served: give its place back first. So peers that never close keep nobody
 /// out, however many they are. They wait here, and when one more comes than
-/// may wait, one is dropped: the one that has waited longest of those that
-/// have sent nothing since their end was said, which loses nothing by it;
-/// only when all of them have sent something, the one that has waited longest
-/// of all. That one can lose its last words, as it would with no wait at
-/// all. So a flood of connections that never close cuts nobody else short,
-/// unless each of them sends as well.
+/// may wait, one of the others is dropped: the one that has waited longest
+/// of those that have sent nothing since their end was said, which loses
+/// nothing if it sends nothing afterwards either; only when all of them have
+/// sent something, the one that has waited longest of all. The one dropped
+/// can lose its last words if it still sends, as it would with no wait at
+/// all. So a flood of connections that never close and send nothing cuts
+/// short only who is slower to send than the flood is to come round. One
+/// whose connections send as well can cut anybody short, if it is fast.
 ///
 /// Clones are of the same server.
 #[derive(Clone, Debug)]
@@ -182,7 +184,10 @@ impl Goodbyes {
         list.push_back(waits.clone());
         while list.len() > self.most {
             let quiet = |w: &Arc<Waits>| !w.heard.load(Ordering::Relaxed);
-            let goes = list.iter().position(quiet).unwrap_or(0);
+            // Never the one that has just come, unless it is alone: what its
+            // peer sends may be on its way.
+            let others = list.len() - 1;
+            let goes = list.iter().take(others).position(quiet).unwrap_or(0);
             if let Some(waits) = list.remove(goes) {
                 waits.leave.notify_one();
             }
@@ -281,9 +286,10 @@ mod tests {
     }
 
     /// Forty peers one after another, each sending for 200 ms after its end
-    /// was said, and meanwhile `flood` connections a second that never
-    /// close: how many of the forty could send to their end.
-    async fn ended_well(flood: u64, floods_send: bool) -> usize {
+    /// was said, what it sends first `way` later, and meanwhile `flood`
+    /// connections a second that never close: how many of the forty could
+    /// send to their end.
+    async fn ended_well(flood: u64, floods_send: bool, way: u64) -> usize {
         let goodbyes = Goodbyes::new(8);
         let says = goodbyes.clone();
         let flooding = tokio::spawn(async move {
@@ -304,6 +310,7 @@ mod tests {
             let (mut peer, stream) = duplex(64);
             let says = goodbyes.clone();
             tokio::spawn(async move { says.say(stream, Goodbye::default()).await });
+            tokio::time::sleep(Duration::from_millis(way)).await;
             let mut sent = 0;
             while sent < 20 && peer.write_all(b"more").await.is_ok() {
                 tokio::time::sleep(Duration::from_millis(10)).await;
@@ -318,11 +325,20 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_flood_that_never_closes_cuts_nobody_short_that_still_sends() {
         for flood in [20, 50, 1_000] {
-            assert_eq!(ended_well(flood, false).await, 40, "{flood} a second");
+            for way in [0, 2] {
+                let well = ended_well(flood, false, way).await;
+                assert_eq!(well, 40, "{flood} a second, {way} ms");
+            }
         }
-        // One that sends as well does: only a limit for each address would
+        // A slow one that sends as well: the last to come is not taken for
+        // one that says nothing.
+        for (flood, way) in [(10, 2), (10, 20), (20, 2)] {
+            let well = ended_well(flood, true, way).await;
+            assert!(well >= 30, "{flood} a second, {way} ms: {well}");
+        }
+        // A fast one does cut them short: only a limit for each address would
         // hold it, and the listener has the addresses.
-        assert_eq!(ended_well(1_000, true).await, 0);
+        assert_eq!(ended_well(1_000, true, 0).await, 0);
     }
 
     /// Over sockets, with a peer that goes on sending before it reads: a
