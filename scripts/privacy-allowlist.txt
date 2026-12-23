@@ -146,6 +146,7 @@ match 192.168.1.1 crates/anyway-http/src/authority.rs 1 -- synthetic address in 
 match fd00::1 crates/anyway-http/src/authority.rs 2 -- synthetic address in the tests or docs of the Host, Origin and peer rules (the range or form is what is tested)
 match fe80::1 crates/anyway-http/src/authority.rs 2 -- synthetic address in the tests or docs of the Host, Origin and peer rules (the range or form is what is tested)
 match fe80::1%eth0 crates/anyway-http/src/authority.rs 1 -- synthetic address in the tests or docs of the Host, Origin and peer rules (the range or form is what is tested)
+match fe80::1%3 crates/anyway-http/src/client/reach.rs 1 -- synthetic link-local address in the test of where the client may connect (its range and zone are what is tested)
 match device-2.local crates/anyway-http/src/page.rs 3 -- synthetic host name in the tests or docs of the Host, Origin and peer rules (the range or form is what is tested)
 match fd00:0::7 crates/anyway-http/src/page.rs 1 -- synthetic address in the tests or docs of the Host, Origin and peer rules (the range or form is what is tested)
 match fd00::7 crates/anyway-http/src/page.rs 1 -- synthetic address in the tests or docs of the Host, Origin and peer rules (the range or form is what is tested)
