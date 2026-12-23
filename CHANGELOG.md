@@ -48,6 +48,9 @@ repository and are in
   refuses, in the product's own notes too. `statement::printed_settings`
   gives the settings a text prints, for a product to try with its own
   command.
+- `anyway-conformance`: `ptp.leap-flags` is about a clock on its own time:
+  Anyway Stream from 0.1.0-beta.10 announces the leap second of a master
+  it has lost while it carries that one's time on.
 - `anyway-conformance`: `ptp.foreign-window-floor` switches by itself; it
   no longer goes with `aes67.announce-interval` and
   `aes67.announce-timeout`, which go with `aes67.priority1`.

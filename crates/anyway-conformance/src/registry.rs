@@ -1236,17 +1236,21 @@ pub const DEPARTURES: &[Departure] = &[
         ),
         "Its prefix is the product, as the design names it: no single clause is departed from",
     ),
-    d(
-        "ptp.leap-flags",
-        "(none)",
-        Kind::G,
-        STREAM.with(ROUTE),
-        &[cl(St::Ptp, PTP, "9.4", Shall)],
-        "leap59 and leap61 are always FALSE; a leap second the system's time service knows of is \
-         not read",
-        "a leap second that is known is announced ahead",
-        "Not built",
-        None,
+    noted(
+        d(
+            "ptp.leap-flags",
+            "(none)",
+            Kind::G,
+            STREAM.with(ROUTE),
+            &[cl(St::Ptp, PTP, "9.4", Shall)],
+            "on its own time a clock says leap59 and leap61 FALSE; a leap second the system's time \
+         service knows of is not read",
+            "a leap second that is known is announced ahead",
+            "Not built",
+            None,
+        ),
+        "Stream from 0.1.0-beta.10 announces the leap second of a master it has lost while it \
+         carries that master's time on; before, none in any case",
     ),
     d(
         "ptp.priority2-fixed",

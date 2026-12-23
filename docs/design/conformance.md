@@ -305,7 +305,7 @@ are built.
 | `nmos.bcp-003-01` | Route | BCP-003-01 | No TLS |
 | `nmos.is-10` | Route | IS-10 | No authorization |
 | `stream.card-profile` | Stream `card` | (the strict profile is not offered) | `card` refuses `--aes67-defaults` and ST 2059-2 |
-| `ptp.leap-flags` | Stream, Route | 1588-2019 9.4 (shall) | leap59 and leap61 are always FALSE; a leap second the system's time service knows of is not read |
+| `ptp.leap-flags` | Stream, Route | 1588-2019 9.4 (shall) | On its own time a clock says leap59 and leap61 FALSE; a leap second the system's time service knows of is not read. Stream from 0.1.0-beta.10 announces that of a master it has lost while it carries its time on |
 | `ptp.priority2-fixed` | Stream, Route | 1588-2019 7.6.2.4 (shall) | priority2 is 128 when serving, and cannot be set |
 | `st2059-2.fixed-values` | Stream | ST 2059-2:2021 6.5.2 (shall) | logAnnounceInterval and logSyncInterval cannot be set under the profile (announceReceiptTimeout neither, before Stream 0.1.0-beta.10) |
 | `st2059-2.pdelay-interval` | Stream | ST 2059-2:2021 6.5.2 (shall) | With peer delay, a Pdelay_Req every second unless set, and no faster |
