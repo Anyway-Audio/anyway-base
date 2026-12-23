@@ -107,7 +107,7 @@ jobs:
           trap 'sudo ip address del 169.254.77.1/32 dev lo' EXIT
           sudo ip address add 169.254.77.1/32 dev lo
           cargo test -p anyway-http --all-features --lib network_with_no_router
-      # Two cards on one switch, the second with no address but fe80::.
+      # Two cards on one switch, the second with a link-local address only.
       - name: anyway-http with a second card that has only a link-local address
         run: |
           trap 'sudo ip link del card1' EXIT
