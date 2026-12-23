@@ -109,6 +109,8 @@ jobs:
           cargo test -p anyway-http --all-features --lib network_with_no_router
       # Two cards on one switch, the second with a link-local address only.
       - name: anyway-http with a second card that has only a link-local address
+        env:
+          ANYWAY_HTTP_HAS_FE80: "1"
         run: |
           trap 'sudo ip link del card1' EXIT
           sudo ip link add card1 type veth peer name card2

@@ -58,12 +58,19 @@ pub enum InterfaceChoice {
 /// index, one entry per interface with all its addresses, in index order.
 /// Up, multicast and loopback are read from `/sys/class/net/<name>/flags`
 /// on Linux and from `getifaddrs` on macOS (`IFF_UP`, `IFF_MULTICAST`,
-/// `IFF_LOOPBACK`); elsewhere up and multicast are assumed and loopback
-/// is judged by a 127/8 address.
+/// `IFF_LOOPBACK`); elsewhere an interface is up unless the system calls it
+/// down (Windows: one with nothing connected to it), multicast is assumed and
+/// loopback is judged by a 127/8 address.
 pub fn list_interfaces() -> io::Result<Vec<InterfaceInfo>> {
+    Ok(grouped(&if_addrs::get_if_addrs()?, flags))
+}
+
+/// One entry per interface, of the system's one per address; `flags` gives an
+/// interface's by its name.
+fn grouped(listed: &[if_addrs::Interface], flags: impl Fn(&str) -> Flags) -> Vec<InterfaceInfo> {
     let mut by_index: BTreeMap<IfIndex, InterfaceInfo> = BTreeMap::new();
     let mut flagged: BTreeMap<IfIndex, Option<bool>> = BTreeMap::new();
-    for interface in if_addrs::get_if_addrs()? {
+    for interface in listed {
         let (Some(index), if_addrs::IfAddr::V4(v4)) = (interface.index, &interface.addr) else {
             continue;
         };
@@ -76,7 +83,7 @@ pub fn list_interfaces() -> io::Result<Vec<InterfaceInfo>> {
                 name: interface.name.clone(),
                 addresses: Vec::new(),
                 loopback: false,
-                up: read.up,
+                up: read.up.unwrap_or_else(|| !is_down(&interface.oper_status)),
                 multicast: read.multicast,
             }
         });
@@ -88,7 +95,14 @@ pub fn list_interfaces() -> io::Result<Vec<InterfaceInfo>> {
         let flag = flagged.get(index).copied().flatten();
         entry.loopback = is_loopback(flag, &entry.addresses);
     }
-    Ok(by_index.into_values().collect())
+    by_index.into_values().collect()
+}
+
+/// Whether the system calls an interface down: Windows lists adapters with
+/// nothing connected to them too, and they may have a 169.254 address.
+fn is_down(status: &if_addrs::IfOperStatus) -> bool {
+    use if_addrs::IfOperStatus::{Down, LowerLayerDown, NotPresent};
+    matches!(status, Down | LowerLayerDown | NotPresent)
 }
 
 /// Loopback by the system's `IFF_LOOPBACK` flag where it was read, else
@@ -140,15 +154,16 @@ pub(crate) fn on_subnet(addresses: &[(Ipv4Addr, Ipv4Addr)], source: Ipv4Addr) ->
 
 /// An interface's flags, as far as they could be read.
 struct Flags {
-    up: bool,
+    /// `None`: not read.
+    up: Option<bool>,
     multicast: bool,
     /// `None`: not read.
     loopback: Option<bool>,
 }
 
-/// Flags not read: up and multicast assumed.
+/// Flags not read: multicast assumed.
 const UNREAD: Flags = Flags {
-    up: true,
+    up: None,
     multicast: true,
     loopback: None,
 };
@@ -169,7 +184,7 @@ fn flags(name: &str) -> Flags {
     });
     match read {
         Some(flags) => Flags {
-            up: flags & IFF_UP != 0,
+            up: Some(flags & IFF_UP != 0),
             multicast: flags & IFF_MULTICAST != 0,
             loopback: Some(flags & IFF_LOOPBACK != 0),
         },
@@ -208,7 +223,7 @@ fn flags(name: &str) -> Flags {
         if found {
             let flag = |bit: libc::c_int| flags & bit as libc::c_uint != 0;
             return Flags {
-                up: flag(libc::IFF_UP),
+                up: Some(flag(libc::IFF_UP)),
                 multicast: flag(libc::IFF_MULTICAST),
                 loopback: Some(flag(libc::IFF_LOOPBACK)),
             };
@@ -305,6 +320,49 @@ mod tests {
         let all = [lo, flagged, unflagged];
         let choice = InterfaceChoice::AllMulticast;
         assert_eq!(indexes(&select(&all, &choice, false, true)), [1]);
+    }
+
+    /// As Windows lists them: a card on a switch with no router, a port with
+    /// nothing plugged in that kept such an address, and one of a kind whose
+    /// state it does not know.
+    #[test]
+    fn a_card_with_nothing_connected_is_not_used() {
+        use if_addrs::{IfAddr, IfOperStatus, Ifv4Addr};
+        // (Made from one of this machine's: a row has other fields by system.)
+        let row = if_addrs::get_if_addrs().unwrap().remove(0);
+        let row = |index: u32, last: u8, status: IfOperStatus| {
+            let mut row = row.clone();
+            row.index = Some(index);
+            row.name = std::format!("card {index}");
+            row.addr = IfAddr::V4(Ifv4Addr {
+                ip: Ipv4Addr::new(169, 254, 77, last),
+                netmask: Ipv4Addr::new(255, 255, 0, 0),
+                prefixlen: 16,
+                broadcast: None,
+            });
+            row.oper_status = status;
+            row
+        };
+        let rows = [
+            row(3, 1, IfOperStatus::Up),
+            row(4, 2, IfOperStatus::Down),
+            row(5, 3, IfOperStatus::NotPresent),
+            row(6, 4, IfOperStatus::LowerLayerDown),
+            row(7, 5, IfOperStatus::Unknown),
+        ];
+        let used = |flags: fn(&str) -> Flags| {
+            let all = grouped(&rows, flags);
+            assert_eq!(all.len(), 5);
+            let used = select(&all, &InterfaceChoice::AllMulticast, false, false);
+            used.iter().map(|i| i.index.0).collect::<Vec<_>>()
+        };
+        assert_eq!(used(|_| UNREAD), [3, 7]);
+        // Where the system's flags were read they count.
+        let up = |_: &str| Flags {
+            up: Some(true),
+            ..UNREAD
+        };
+        assert_eq!(used(up), [3, 4, 5, 6, 7]);
     }
 
     #[test]

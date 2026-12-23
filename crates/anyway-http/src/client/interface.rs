@@ -164,6 +164,7 @@ fn bind(_: &TcpSocket, _: bool, _: NonZeroU32) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use std::prelude::rust_2024::*;
+    use std::vec;
     use std::vec::Vec;
 
     use super::*;
@@ -264,17 +265,22 @@ mod tests {
     }
 
     /// A link-local address of this machine, and its interface's number.
+    /// Where one has to be there (`ANYWAY_HTTP_HAS_FE80`: CI makes it) its
+    /// lack is a failure.
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     fn own_link_local() -> Option<(NonZeroU32, std::net::Ipv6Addr)> {
         let all = if_addrs::get_if_addrs().unwrap();
-        all.iter().filter(|i| i.is_oper_up()).find_map(|i| {
+        let own = all.iter().filter(|i| i.is_oper_up()).find_map(|i| {
             let IpAddr::V6(ip) = i.ip() else { return None };
             let index = i.index.and_then(NonZeroU32::new)?;
             // (Not a loopback interface's, nor one that is not ready.)
             let at = SocketAddrV6::new(ip, 0, 0, index.get());
             let good = is_fe80(ip.into()) && index.get() != 1;
             (good && std::net::UdpSocket::bind(at).is_ok()).then_some((index, ip))
-        })
+        });
+        let has = std::env::var_os("ANYWAY_HTTP_HAS_FE80").is_some();
+        assert!(own.is_some() || !has, "no link-local address that is ready");
+        own
     }
 
     /// A URL that names this machine by a link-local address does not reach
@@ -298,12 +304,23 @@ mod tests {
             .collect();
         ways.push(Through::Interface(Interface::new(index, ip.into())));
         ways.push(Through::Routes);
-        for way in ways {
+        // And with the interface's number inside the address, as the BSD
+        // systems keep it, with and without a zone.
+        let inside = u128::from(ip) | u128::from(index.get()) << 96;
+        let mut spelled = vec![to];
+        for zone in [0, index.get()] {
+            spelled.push(SocketAddrV6::new(inside.into(), to.port(), 0, zone));
+        }
+        for (way, to) in ways
+            .iter()
+            .flat_map(|w| spelled.iter().map(move |to| (*w, *to)))
+        {
             let client = Client::new(|_| true).with_loopback();
             let client = client.with_interfaces(move |_| way);
             let url = Url::parse("http://192.0.2.1/").unwrap().found_at(to.into());
             let call = client.send(Request::get(url));
-            assert_eq!(call.await.unwrap_err(), Error::NotAdmitted, "{way:?}");
+            let end = call.await.unwrap_err();
+            assert_eq!(end, Error::NotAdmitted, "{way:?} {to}");
         }
         let heard = std::time::Duration::from_millis(200);
         let heard = tokio::time::timeout(heard, listener.accept()).await;

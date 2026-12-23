@@ -57,11 +57,14 @@ impl Reach {
 }
 
 /// Whether an address is one host's: not the unspecified one (which
-/// systems take for this machine), a group, a broadcast, or an address of
-/// a form no longer used (`::/96`).
+/// systems take for this machine), a group, a broadcast, an address of
+/// a form no longer used (`::/96`), or a link-local one of no form in use.
 fn is_a_host(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(ip) => !ip.is_multicast() && !matches!(ip.octets()[0], 0 | 240..),
+        // (The 54 bits after fe80::/10 are zero, RFC 4291 §2.5.6. The BSD
+        // systems read an interface's number there.)
+        IpAddr::V6(ip) if ip.is_unicast_link_local() => ip.segments()[..4] == [0xfe80, 0, 0, 0],
         IpAddr::V6(ip) => {
             ip == Ipv6Addr::LOCALHOST || (!ip.is_multicast() && ip.segments()[..6] != [0; 6])
         }
