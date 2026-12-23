@@ -67,7 +67,7 @@ use crate::answer::{self, Fault};
 pub use crate::answer::{Head, MAX_ANSWER_HEAD_BYTES};
 use crate::authority::Key;
 use crate::prefix::canonical;
-pub use interface::Interface;
+pub use interface::{Interface, Through};
 pub use names::{Addresses, NameFault, Names, SystemNames};
 use reach::Reach;
 pub use request::{DEFAULT_LIMIT, DEFAULT_TIME, Request};
@@ -187,7 +187,7 @@ pub struct Opened {
 
 type Admits = dyn Fn(SocketAddr) -> bool + Send + Sync;
 
-type Interfaces = dyn Fn(SocketAddr) -> Option<Interface> + Send + Sync;
+type Interfaces = dyn Fn(SocketAddr) -> Through + Send + Sync;
 
 /// Sends requests. Cheap to clone; it holds no connection.
 #[derive(Clone)]
@@ -210,7 +210,9 @@ impl Client {
     /// One that connects to the addresses `admits` says yes to (an IPv4
     /// address seen as IPv6 is asked for as IPv4; a link-local one comes
     /// with its zone). It is asked for every address right before the
-    /// connection, also for one a name led to: a name is no way inside.
+    /// connection, also for one a name led to: a name is no way inside. And
+    /// once more when the connection stands, before anything is sent: a
+    /// connect may wait for seconds, and what was so before may not be now.
     ///
     /// It is not asked for this machine's own addresses, loopback among
     /// them, and those are refused: a filter of the local network such as
@@ -252,19 +254,28 @@ impl Client {
     }
 
     /// With a word on the interface that a connection to an address goes out
-    /// of, whatever the system's routes say: for what was heard on one
-    /// interface of a computer that has two in subnets of the same numbers.
-    /// `None`: by the routes. It is asked after `admits`, for the same
-    /// address, right before the connection.
+    /// of ([`Through`]), whatever the system's routes say: for what was heard
+    /// on one interface of a computer that has two in subnets of the same
+    /// numbers. It is asked after `admits`, for the same address, right
+    /// before the connection and once more when that stands: with another
+    /// answer then, nothing is sent.
     ///
     /// The call fails ([`Error::Interface`]), and nothing is sent, where the
     /// system refuses, and where the interface with that index does not have
     /// that address now ([`Interface`]). Linux from 5.7, macOS and Windows;
     /// any other system refuses.
+    ///
+    /// - **Linux with strict reverse-path filtering** (`rp_filter` is 1, as
+    ///   some distributions have it) drops the answers that come by another
+    ///   interface than its routes prefer: such a call ends with
+    ///   [`Error::Timeout`]. With 0 or 2 it works.
+    /// - It is asked about an address. Two hosts with the same one, each on
+    ///   an interface of its own, need a client each:
+    ///   `client.clone().with_interfaces(..)`.
     #[must_use]
     pub fn with_interfaces(
         mut self,
-        which: impl Fn(SocketAddr) -> Option<Interface> + Send + Sync + 'static,
+        which: impl Fn(SocketAddr) -> Through + Send + Sync + 'static,
     ) -> Client {
         self.interfaces = Some(Arc::new(which));
         self
@@ -391,13 +402,19 @@ impl Client {
         for addr in admitted {
             let until = by.min(after(CONNECT_TIMEOUT));
             let connected = timeout_at(until, async {
-                let of = |which: &Arc<Interfaces>| which(plain_v4(addr));
-                let stream = match self.interfaces.as_ref().and_then(of) {
-                    Some(by) => {
-                        let socket = interface::socket(addr, by);
-                        socket.map_err(|_| Error::Interface)?.connect(addr).await
+                let to = plain_v4(addr);
+                let through = || match &self.interfaces {
+                    Some(which) => which(to),
+                    None => Through::Routes,
+                };
+                let by = through();
+                let stream = match by {
+                    Through::Routes => TcpStream::connect(addr).await,
+                    Through::Interface(by) => {
+                        let socket = interface::socket(to, by);
+                        socket.map_err(|_| Error::Interface)?.connect(to).await
                     }
-                    None => TcpStream::connect(addr).await,
+                    Through::Refuse => return Err(Error::Interface),
                 };
                 let stream = stream.map_err(|_| Error::NoConnection)?;
                 let ends = stream
@@ -405,6 +422,16 @@ impl Client {
                     .and_then(|l| Ok((l, stream.peer_addr()?)));
                 if !ends.is_ok_and(|(from, to)| self.reach.allows_made(from, to)) {
                     return Err(Error::NotAdmitted);
+                }
+                // Asked once more, before a byte is sent: while a connect
+                // waits the system tries again, and this computer may be in
+                // another network by then, where somebody else has that
+                // address.
+                if !(self.admits)(to) {
+                    return Err(Error::NotAdmitted);
+                }
+                if through() != by || !by.is_still_there() {
+                    return Err(Error::Interface);
                 }
                 let _ = stream.set_nodelay(true);
                 #[cfg(feature = "tls")]

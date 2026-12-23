@@ -4,10 +4,36 @@
 //! A socket whose connection goes out of one interface.
 
 use std::io;
-use std::net::{IpAddr, SocketAddr};
+use std::net::{IpAddr, SocketAddr, SocketAddrV6};
 use std::num::NonZeroU32;
 
 use tokio::net::TcpSocket;
+
+/// By which way a connection goes out ([`Client::with_interfaces`]).
+///
+/// [`Client::with_interfaces`]: super::Client::with_interfaces
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Through {
+    /// As the system's routes have it.
+    Routes,
+    /// By this interface and no other.
+    Interface(Interface),
+    /// Not at all ([`Error::Interface`](super::Error::Interface)): the
+    /// interface that it would have to go out of is not there any more, and
+    /// by the routes it might reach somebody else.
+    Refuse,
+}
+
+impl Through {
+    /// Whether an interface it named is there, as far as that is told.
+    pub(super) fn is_still_there(&self) -> bool {
+        match self {
+            Through::Interface(by) => by.is_there().is_ok_and(|there| there != Some(false)),
+            _ => true,
+        }
+    }
+}
 
 /// One of this computer's interfaces, as its caller knew it: by the system's
 /// index and an address it had.
@@ -30,30 +56,50 @@ impl Interface {
         Interface { index, own }
     }
 
-    fn is_there(&self) -> io::Result<bool> {
+    /// Whether the interface with this index has this address now, and a
+    /// link. `None`: that is not told of such an address.
+    fn is_there(&self) -> io::Result<Option<bool>> {
+        // (`if-addrs` leaves these out: the first everywhere, the second on
+        // Windows.)
+        let untold = match self.own {
+            IpAddr::V6(ip) => ip.is_unicast_link_local(),
+            IpAddr::V4(ip) => cfg!(windows) && ip.is_link_local(),
+        };
+        if untold {
+            return Ok(None);
+        }
         let all = if_addrs::get_if_addrs()?;
         let is_it = |i: &if_addrs::Interface| {
             i.index == Some(self.index.get()) && i.ip() == self.own && i.is_oper_up()
         };
-        Ok(all.iter().any(is_it))
+        Ok(Some(all.iter().any(is_it)))
     }
 }
 
 /// One that connects to `addr` by this interface only.
 pub(super) fn socket(addr: SocketAddr, by: Interface) -> io::Result<TcpSocket> {
-    if addr.is_ipv4() != by.own.is_ipv4() {
-        return Err(io::ErrorKind::InvalidInput.into());
-    }
-    let socket = match addr {
-        SocketAddr::V4(_) => TcpSocket::new_v4()?,
-        SocketAddr::V6(_) => TcpSocket::new_v6()?,
+    let (socket, own) = match (addr, by.own) {
+        (SocketAddr::V4(_), IpAddr::V4(_)) => (TcpSocket::new_v4()?, SocketAddr::new(by.own, 0)),
+        (SocketAddr::V6(_), IpAddr::V6(ip)) => {
+            // (A link-local address is one of an interface: the system takes
+            // it only if this one has it.)
+            let zone = if ip.is_unicast_link_local() {
+                by.index.get()
+            } else {
+                0
+            };
+            let own = SocketAddrV6::new(ip, 0, 0, zone);
+            (TcpSocket::new_v6()?, own.into())
+        }
+        _ => return Err(io::ErrorKind::InvalidInput.into()),
     };
     bind(&socket, addr.is_ipv4(), by.index)?;
-    socket.bind(SocketAddr::new(by.own, 0))?;
+    // (No address that this computer does not have now.)
+    socket.bind(own)?;
     // (Last, so that what is bound is what was looked at. Windows takes the
     // index of an interface that is not there, too, and then connects by
     // another one: measured on Windows 11 with two cards.)
-    if !by.is_there()? {
+    if by.is_there()? == Some(false) {
         return Err(io::ErrorKind::AddrNotAvailable.into());
     }
     Ok(socket)
@@ -136,30 +182,131 @@ mod tests {
         let own = interfaces.iter().find(|i| i.ip() == at.ip()).unwrap();
         let index = own.index.and_then(NonZeroU32::new).unwrap();
         let own = Interface::new(index, at.ip());
-        let by = |interface| {
+        let by = |through| {
             let client = Client::new(|_| true).with_loopback();
             client.with_interfaces(move |to| {
                 assert_eq!(to, at);
-                interface
+                through
             })
         };
-        let url = Url::parse(&std::format!("http://{at}/")).unwrap();
-        for interface in [None, Some(own)] {
-            let answer = by(interface).send(Request::get(url.clone())).await.unwrap();
-            assert_eq!(answer.body, Vec::from(*b"ok"));
+        let url = || Url::parse(&std::format!("http://{at}/")).unwrap();
+        // The same address written as IPv6, as a look-up may give it: it is
+        // asked for, and called, as IPv4.
+        let mapped = std::net::Ipv4Addr::LOCALHOST.to_ipv6_mapped();
+        let mapped = SocketAddr::new(mapped.into(), at.port());
+        for through in [Through::Routes, Through::Interface(own)] {
+            for url in [url(), url().found_at(mapped)] {
+                let answer = by(through).send(Request::get(url)).await.unwrap();
+                assert_eq!(answer.body, Vec::from(*b"ok"));
+            }
         }
         // One that is not there, one whose number is another card's by now,
-        // and an address of the other kind: refused, and never by another.
+        // an address of the other kind, and by the caller's word: refused,
+        // and never by another.
         let nowhere = NonZeroU32::new(0x7FFF_FFF0).unwrap();
         let v6 = std::net::Ipv6Addr::LOCALHOST.into();
         for gone in [
-            Interface::new(nowhere, at.ip()),
-            Interface::new(index, IpAddr::from([192, 0, 2, 9])),
-            Interface::new(index, v6),
+            Through::Interface(Interface::new(nowhere, at.ip())),
+            Through::Interface(Interface::new(index, IpAddr::from([192, 0, 2, 9]))),
+            Through::Interface(Interface::new(index, v6)),
+            Through::Refuse,
         ] {
-            let refused = by(Some(gone)).send(Request::get(url.clone())).await;
+            let refused = by(gone).send(Request::get(url())).await;
             assert_eq!(refused.unwrap_err(), Error::Interface, "{gone:?}");
         }
+    }
+
+    /// While a connect waited the caller's word became another: nothing is
+    /// sent on the connection that stands.
+    #[tokio::test]
+    async fn it_is_asked_once_more_before_anything_is_sent() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicU32, Ordering};
+
+        use tokio::io::AsyncReadExt;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let at = listener.local_addr().unwrap();
+        let url = Url::parse(&std::format!("http://{at}/")).unwrap();
+        // How often each says yes before it says no; and what is answered.
+        for (admits, routes, want) in [
+            (1, 9, Error::NotAdmitted),
+            (9, 1, Error::Interface),
+            (0, 9, Error::NotAdmitted),
+            (9, 0, Error::Interface),
+        ] {
+            let asked = || Arc::new(AtomicU32::new(0));
+            let (a, b) = (asked(), asked());
+            let client = Client::new(move |_| a.fetch_add(1, Ordering::SeqCst) < admits)
+                .with_loopback()
+                .with_interfaces(move |_| {
+                    if b.fetch_add(1, Ordering::SeqCst) < routes {
+                        Through::Routes
+                    } else {
+                        Through::Refuse
+                    }
+                });
+            let call = client.send(Request::get(url.clone()));
+            assert_eq!(call.await.unwrap_err(), want, "{admits} {routes}");
+            if admits > 0 && routes > 0 {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut all = Vec::new();
+                let _ = stream.read_to_end(&mut all).await;
+                assert!(all.is_empty(), "not one byte");
+            }
+        }
+    }
+
+    /// A link-local address is bound with its interface's number, and only
+    /// where that interface has it.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_link_local_address_is_one_of_its_interface() {
+        let all = std::fs::read_to_string("/proc/net/if_inet6").unwrap_or_default();
+        let own = all.lines().find_map(|line| {
+            let mut words = line.split_whitespace();
+            let ip = u128::from_str_radix(words.next()?, 16).ok()?;
+            let index = u32::from_str_radix(words.next()?, 16).ok()?;
+            // (Neither tentative nor a duplicate: such a one is not bound.)
+            let flags = u32::from_str_radix(words.nth(2)?, 16).ok()?;
+            let ip = std::net::Ipv6Addr::from(ip);
+            let good = ip.is_unicast_link_local() && flags & 0x48 == 0;
+            good.then_some((NonZeroU32::new(index)?, ip))
+        });
+        let Some((index, ip)) = own else {
+            std::eprintln!("skipped: no link-local address here");
+            return;
+        };
+        let to = SocketAddrV6::new(ip, 9, 0, index.get()).into();
+        assert!(socket(to, Interface::new(index, ip.into())).is_ok());
+        let loopback = NonZeroU32::new(1).unwrap();
+        assert!(socket(to, Interface::new(loopback, ip.into())).is_err());
+        let another = std::net::Ipv6Addr::from(u128::from(ip) ^ 1);
+        assert!(socket(to, Interface::new(index, another.into())).is_err());
+    }
+
+    /// 169.254/16, which a computer gives itself on a network with no router
+    /// (`ANYWAY_HTTP_LINK_LOCAL=ADDRESS`, one that this computer's loopback
+    /// interface was given, whose number is 1 everywhere: CI does that).
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    #[tokio::test]
+    async fn an_address_of_a_network_with_no_router_will_do() {
+        let Ok(own) = std::env::var("ANYWAY_HTTP_LINK_LOCAL") else {
+            std::eprintln!("skipped: ANYWAY_HTTP_LINK_LOCAL is not set");
+            return;
+        };
+        let own: std::net::Ipv4Addr = own.parse().unwrap();
+        assert!(own.is_link_local());
+        let index = NonZeroU32::new(1).unwrap();
+        let listener = std::net::TcpListener::bind((own, 0)).unwrap();
+        let to = listener.local_addr().unwrap();
+        let by = Interface::new(index, own.into());
+        let made = socket(to, by).unwrap().connect(to).await.unwrap();
+        assert_eq!(made.local_addr().unwrap().ip(), IpAddr::V4(own));
+        assert!(Through::Interface(by).is_still_there());
+        let [a, b, c, d] = own.octets();
+        let another = Interface::new(index, IpAddr::from([a, b, c, d ^ 1]));
+        assert!(socket(to, another).is_err());
     }
 
     /// Not a test: by which of this computer's interfaces an address
@@ -182,7 +329,21 @@ mod tests {
                     std::format!("{:?}", made.await.map(|m| m.map(|s| s.local_addr())))
                 }
             };
-            std::println!("{} {index} {}: {made}", i.name, i.ip().is_ipv4());
+            // The same with its own address alone, as a check of the system.
+            let alone = async {
+                let socket = match to {
+                    SocketAddr::V4(_) => TcpSocket::new_v4()?,
+                    SocketAddr::V6(_) => TcpSocket::new_v6()?,
+                };
+                socket.bind(SocketAddr::new(i.ip(), 0))?;
+                socket.connect(to).await.map(|_| ())
+            };
+            let alone = tokio::time::timeout(std::time::Duration::from_secs(4), alone).await;
+            std::println!(
+                "{} {index} {}: {made}; by its address alone: {alone:?}",
+                i.name,
+                i.ip().is_ipv4()
+            );
         }
     }
 }
