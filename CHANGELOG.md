@@ -24,6 +24,9 @@ repository and are in
   FAULTY, DISABLED and PASSIVE.
 - `anyway-conformance`: `nmos.second-leg` is retired for Anyway Route from
   0.1.0-beta.4: a Receiver's second leg is received.
+- `anyway-conformance`: `ptp.clock-identity` and `ptp.profile-identifier`
+  are retired for Anyway Route from 0.1.0-beta.4, which runs the PTP
+  service of Anyway Stream 0.1.0-beta.9.
 - `anyway-conformance`: `nmos.no-reapply` says what is left of it in
   Anyway Route from 0.1.0-beta.4: the same activation again starts the
   stream again, with a bound on how often.
