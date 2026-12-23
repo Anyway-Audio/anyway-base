@@ -510,15 +510,28 @@ struct Mock {
     keys: Mutex<Vec<u8>>,
     asked: AtomicUsize,
     issuer: Mutex<String>,
+    jwks_uri: Mutex<String>,
 }
 
 async fn mock(ca: &Ca) -> (String, Arc<Mock>, tokio::task::JoinHandle<()>) {
+    let (issuer, _, mock, task) = mock_as(ca, "localhost", "localhost").await;
+    (issuer, mock, task)
+}
+
+/// One that says it is the issuer at `host`, with a certificate for
+/// `certificate`: its issuer, its port, itself.
+async fn mock_as(
+    ca: &Ca,
+    host: &str,
+    certificate: &str,
+) -> (String, u16, Arc<Mock>, tokio::task::JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let mock = Arc::new(Mock {
         keys: Mutex::new(set(&[other_jwk()])),
         asked: AtomicUsize::new(0),
-        issuer: Mutex::new(format!("https://localhost:{port}/x-nmos/auth/v1.0/")),
+        issuer: Mutex::new(format!("https://{host}:{port}/x-nmos/auth/v1.0/")),
+        jwks_uri: Mutex::new(format!("https://{host}:{port}/jwks")),
     });
     let of = mock.clone();
     let service = Arc::new(move |r: &Request, _: SocketAddr| {
@@ -527,7 +540,7 @@ async fn mock(ca: &Ca) -> (String, Arc<Mock>, tokio::task::JoinHandle<()>) {
         answer.body = match r.target() {
             "/.well-known/oauth-authorization-server/x-nmos/auth/v1.0" => json!({
                 "issuer": *of.issuer.lock().unwrap(),
-                "jwks_uri": format!("https://localhost:{port}/jwks"),
+                "jwks_uri": *of.jwks_uri.lock().unwrap(),
             })
             .to_string()
             .into_bytes(),
@@ -536,14 +549,59 @@ async fn mock(ca: &Ca) -> (String, Arc<Mock>, tokio::task::JoinHandle<()>) {
         };
         answer
     });
-    let tls = Tls::new(vec![ca.ecdsa("localhost")]).unwrap();
-    let server = Server::new(ApiOptions::default(), service).tls(tls);
+    let tls = Tls::new(vec![ca.ecdsa(certificate)]).unwrap();
+    let options = ApiOptions {
+        hosts: HostList::of([host]),
+        ..ApiOptions::default()
+    };
+    let server = Server::new(options, service).tls(tls);
     let task = tokio::spawn(server.serve(listener));
     (
-        format!("https://localhost:{port}/x-nmos/auth/v1.0"),
+        format!("https://{host}:{port}/x-nmos/auth/v1.0"),
+        port,
         mock,
         task,
     )
+}
+
+/// What DNS-SD finds is anybody's word: a holder of a certificate of the
+/// plant's that answers as the issuer, from an address of its own, is not
+/// believed. The issuer itself is, wherever it is found.
+#[tokio::test]
+async fn a_server_found_must_be_the_issuer() {
+    const HOST: &str = "auth.studio.example";
+    let ca = Ca::new();
+    let ask = async |issuer: &str, port: u16| {
+        let server = AuthServer::new(issuer).unwrap();
+        let server = server.found_at("localhost", port).unwrap();
+        let keys = Keys::new(vec![server], ca.pem().as_bytes()).unwrap();
+        let authorizer = Authorizer::new(HostList::of([NAME]), keys, |_| {});
+        let token = token(&claims(json!({ "iss": issuer })));
+        status(&authorizer, request("GET", SENDER, Some(&token))).await
+    };
+    let ours = || set(&[jwk(json!({}))]);
+
+    // Its certificate is good, for the host it was found at.
+    let (issuer, port, stranger, _task) = mock_as(&ca, HOST, "localhost").await;
+    *stranger.keys.lock().unwrap() = ours();
+    *stranger.jwks_uri.lock().unwrap() = format!("https://localhost:{port}/jwks");
+    assert_eq!(ask(&issuer, port).await, 503);
+
+    // The issuer, whose name nothing here resolves: its keys too are
+    // fetched where it was found.
+    let (issuer, port, genuine, _task) = mock_as(&ca, HOST, HOST).await;
+    *genuine.keys.lock().unwrap() = ours();
+    assert_eq!(ask(&issuer, port).await, 200);
+
+    // Keys it says are on another host: believed, if that is the host.
+    let (_, elsewhere, other, _task) = mock_as(&ca, "localhost", "localhost").await;
+    *other.keys.lock().unwrap() = ours();
+    *genuine.jwks_uri.lock().unwrap() = format!("https://localhost:{elsewhere}/jwks");
+    assert_eq!(ask(&issuer, port).await, 200);
+    let (_, elsewhere, other, _task) = mock_as(&ca, "localhost", NAME).await;
+    *other.keys.lock().unwrap() = ours();
+    *genuine.jwks_uri.lock().unwrap() = format!("https://localhost:{elsewhere}/jwks");
+    assert_eq!(ask(&issuer, port).await, 503);
 }
 
 #[tokio::test]
@@ -652,4 +710,49 @@ async fn a_server_that_asks_for_tokens() {
     assert!(answer.starts_with("HTTP/1.1 200 "), "{answer}");
     assert_eq!(asked.load(Ordering::Relaxed), 1);
     task.abort();
+}
+
+/// A token is taken for so long ahead and no longer.
+#[tokio::test]
+async fn a_token_for_ten_years_is_refused() {
+    const NOW: u64 = 1_800_000_000;
+    let (authorizer, _, _) = authorizer(&Ca::new());
+    let authorizer = authorizer.at(|| UNIX_EPOCH + Duration::from_secs(NOW));
+    let ask = async |authorizer: &Authorizer, ahead: u64| {
+        let t = token(&claims(json!({"iat": NOW, "exp": NOW + ahead})));
+        status(authorizer, request("GET", SENDER, Some(&t))).await
+    };
+    assert_eq!(ask(&authorizer, 86_400).await, 200);
+    assert_eq!(ask(&authorizer, 86_401).await, 401);
+    assert_eq!(ask(&authorizer, 10 * 366 * 86_400).await, 401);
+    let hour = authorizer.longest_token(Duration::from_secs(3600));
+    assert_eq!(ask(&hour, 3600).await, 200);
+    assert_eq!(ask(&hour, 3601).await, 401);
+}
+
+/// Keys held while the issuer is away are good for so long and no longer,
+/// and it is asked again by itself.
+#[tokio::test]
+async fn held_keys_age_and_come_back() {
+    let ca = Ca::new();
+    let (issuer, mock, _task) = mock(&ca).await;
+    *mock.keys.lock().unwrap() = set(&[jwk(json!({}))]);
+    let server = AuthServer::new(&issuer).unwrap();
+    let keys = Keys::new(vec![server], ca.pem().as_bytes()).unwrap();
+    let kept = Duration::from_millis(1500);
+    keys.keep_while_away(kept);
+    keys.ask_again_after(Duration::from_millis(100));
+    let authorizer = Authorizer::new(HostList::of([NAME]), keys, |_| {});
+    let good = token(&claims(json!({ "iss": issuer })));
+    let ask = async || status(&authorizer, request("GET", SENDER, Some(&good))).await;
+    assert_eq!(ask().await, 200);
+    let came = tokio::time::Instant::now();
+    // It no longer answers as itself, which is as good as away.
+    let itself = std::mem::take(&mut *mock.issuer.lock().unwrap());
+    assert_eq!(ask().await, 200);
+    tokio::time::sleep_until(came + kept).await;
+    assert_eq!(ask().await, 503);
+    *mock.issuer.lock().unwrap() = itself;
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert_eq!(ask().await, 200);
 }

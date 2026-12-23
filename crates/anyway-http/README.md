@@ -115,7 +115,9 @@ Server::new(options, service).tls_and_tokens(tls, authorizer).serve(listener).aw
 Every request needs a token that allows its method and path, but for the
 base paths IS-10 opens and what the program names. When the crate cannot
 tell (no keys yet, no clock), it answers 503 and lets nobody in. Keys
-once fetched stay in use while the authorization server is away. The
+once fetched stay in use while the authorization server is away, for 24 h
+at most (`Keys::keep_while_away`), and a token good for longer than 24 h
+is refused (`Authorizer::longest_token`). The
 trusted issuers are named by the program: a token of any other is
 refused, and nothing is looked up for it. The module `auth` has the rules
 in order, and what is left to the program: finding servers by DNS-SD,

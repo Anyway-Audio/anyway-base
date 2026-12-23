@@ -34,6 +34,9 @@ const AGAIN: Duration = Duration::from_secs(10);
 pub const RETRY_AFTER: Duration = Duration::from_secs(10);
 /// The waits after failures: from this, doubled each time, to this.
 const BACK_OFF: (Duration, Duration) = (Duration::from_secs(5), Duration::from_secs(300));
+/// How long keys are used while their issuer is away, counted from when it
+/// last gave them ([`Keys::keep_while_away`]).
+pub const KEPT_WHILE_AWAY: Duration = Duration::from_secs(24 * 3600);
 /// The most issuers.
 pub const MAX_SERVERS: usize = 8;
 /// The longest head of an answer.
@@ -45,6 +48,8 @@ const MAX_HEAD: usize = 16 * 1024;
 pub struct AuthServer {
     issuer: String,
     metadata: Url,
+    /// Where to connect in place of the issuer's own host and port.
+    found: Option<(String, u16)>,
 }
 
 /// Not an `https` URL with a host and, if anything, a port and a path.
@@ -78,16 +83,31 @@ impl AuthServer {
         Ok(AuthServer {
             issuer: issuer.to_string(),
             metadata: url,
+            found: None,
         })
     }
 
-    /// The same, its description fetched from another host and port, as
-    /// DNS-SD gives them. The certificate must then be for that host.
+    /// The same, reached at another host and port, as DNS-SD gives them.
+    /// They are only where to connect: **the certificate must still be for
+    /// the issuer's own host**, the one the operator named, since what
+    /// DNS-SD says is anybody's word and every device of the plant has
+    /// some certificate.
     pub fn found_at(mut self, host: &str, port: u16) -> Result<AuthServer, BadServer> {
         let at = Url::parse(&format!("https://{host}:{port}")).ok_or(BadServer)?;
-        self.metadata.host = at.host;
-        self.metadata.port = at.port;
+        self.found = Some((at.host, at.port));
         Ok(self)
+    }
+
+    /// Where to connect for `url`. Another port of the issuer's own host is
+    /// that port of where the issuer was found; another host is itself.
+    fn reached_at<'a>(&'a self, url: &'a Url) -> (&'a str, u16) {
+        match &self.found {
+            Some((host, port)) if url.host == self.metadata.host => {
+                let same = url.port == self.metadata.port;
+                (host, if same { *port } else { url.port })
+            }
+            _ => (&url.host, url.port),
+        }
     }
 }
 
@@ -153,14 +173,24 @@ impl std::error::Error for FetchError {}
 /// A program runs [`Keys::run`] beside its server, which fetches the keys
 /// at the start and then each hour. A token signed by a key not held makes
 /// the check fetch once more itself, at most every ten seconds. While an
-/// issuer is away its keys are kept; an answer from it replaces them all,
-/// so a key it no longer shows is a key no longer taken.
+/// issuer is away its keys are kept, but not for ever
+/// ([`Keys::keep_while_away`]); an answer from it replaces them all, so a
+/// key it no longer shows is a key no longer taken.
 #[derive(Clone)]
 pub struct Keys(Arc<Shared>);
 
 struct Shared {
     client: Arc<ClientConfig>,
     servers: RwLock<Vec<Arc<Issuer>>>,
+    times: Mutex<Times>,
+}
+
+#[derive(Clone, Copy)]
+struct Times {
+    /// See [`KEPT_WHILE_AWAY`].
+    kept: Duration,
+    /// See [`AGAIN`].
+    again: Duration,
 }
 
 struct Issuer {
@@ -172,16 +202,25 @@ struct Issuer {
 
 #[derive(Default)]
 struct State {
-    keys: Option<Arc<KeySet>>,
+    /// The keys, and when they came.
+    keys: Option<(Arc<KeySet>, Instant)>,
     /// When the last fetch ended, and whether it brought keys.
     last: Option<(Instant, bool)>,
+}
+
+impl State {
+    /// The keys, unless they came `kept` ago or longer.
+    fn usable(&self, now: Instant, kept: Duration) -> Option<Arc<KeySet>> {
+        let (keys, came) = self.keys.as_ref()?;
+        (now.saturating_duration_since(*came) < kept).then(|| Arc::clone(keys))
+    }
 }
 
 impl fmt::Debug for Keys {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let mut map = f.debug_map();
         for i in self.servers() {
-            let held = i.state().keys.as_ref().map(|k| k.len());
+            let held = i.state().keys.as_ref().map(|(k, _)| k.len());
             map.entry(&i.server.issuer, &held);
         }
         map.finish()
@@ -201,13 +240,18 @@ impl Issuer {
 
     fn set(&self, keys: KeySet) {
         let mut state = self.state();
-        state.keys = Some(Arc::new(keys));
-        state.last = Some((Instant::now(), true));
+        let now = Instant::now();
+        state.keys = Some((Arc::new(keys), now));
+        state.last = Some((now, true));
     }
 
     async fn fetch(&self, client: &Arc<ClientConfig>) -> Result<usize, FetchError> {
         let got = tokio::time::timeout(FETCH_TIMEOUT, async {
-            let text = get(client, &self.server.metadata).await?;
+            // Whoever answers has a certificate for the issuer's host, so what
+            // it says of the keys is the issuer's word. They too are only
+            // taken from who has a certificate for the host it names.
+            let at = &self.server.metadata;
+            let text = get(client, at, self.server.reached_at(at)).await?;
             let about: Value =
                 serde_json::from_slice(&text).map_err(|_| FetchError::Description)?;
             let part = |name: &str| about.get(name).and_then(Value::as_str);
@@ -215,7 +259,8 @@ impl Issuer {
                 return Err(FetchError::Description);
             }
             let at = part("jwks_uri").and_then(Url::parse);
-            let text = get(client, &at.ok_or(FetchError::Description)?).await?;
+            let at = at.ok_or(FetchError::Description)?;
+            let text = get(client, &at, self.server.reached_at(&at)).await?;
             KeySet::parse(&text).map_err(|_| FetchError::KeySet)
         })
         .await
@@ -242,6 +287,10 @@ impl Keys {
         let keys = Keys(Arc::new(Shared {
             client: crate::tls::client(roots)?,
             servers: RwLock::default(),
+            times: Mutex::new(Times {
+                kept: KEPT_WHILE_AWAY,
+                again: AGAIN,
+            }),
         }));
         keys.set_servers(servers);
         Ok(keys)
@@ -268,8 +317,33 @@ impl Keys {
         *held = new.collect();
     }
 
+    /// How long keys are used after their issuer last gave them (default
+    /// [`KEPT_WHILE_AWAY`], 24 h). From then on its tokens get 503 until it
+    /// answers again, which it is asked to at each token (at most every ten
+    /// seconds) and by [`Keys::run`].
+    ///
+    /// IS-10 says that a device SHOULD go on with the keys it holds, and
+    /// gives no end. Without one, who has stolen a signing key and keeps
+    /// the device from its issuer is let in for ever, whatever the issuer
+    /// does. Longer is right where the issuer may be down for a weekend.
+    pub fn keep_while_away(&self, kept: Duration) {
+        self.times().kept = kept;
+    }
+
+    fn times(&self) -> std::sync::MutexGuard<'_, Times> {
+        self.0.times.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Lets the tests ask an issuer again sooner.
+    #[cfg(test)]
+    pub(crate) fn ask_again_after(&self, again: Duration) {
+        self.times().again = again;
+    }
+
     /// Gives the keys of a trusted issuer (a JWK set) that came another
-    /// way, from a file say; false when the issuer is not trusted.
+    /// way, from a file say; false when the issuer is not trusted. They age
+    /// as fetched ones do: give them again in time, or set
+    /// [`Keys::keep_while_away`].
     pub fn insert(&self, issuer: &str, key_set: &[u8]) -> Result<bool, Malformed> {
         let keys = KeySet::parse(key_set)?;
         let issuer = self.issuer(issuer);
@@ -316,17 +390,16 @@ impl Keys {
     /// more if none held did.
     pub(super) async fn check(&self, token: &Unverified) -> Result<(), Reason> {
         let issuer = self.issuer(&token.claimed().issuer).ok_or(Reason::Issuer)?;
-        let signed = || {
-            let keys = issuer.state().keys.clone();
-            keys.is_some_and(|k| token.verify(&k).is_some())
-        };
+        let Times { kept, again } = *self.times();
+        let usable = || issuer.state().usable(Instant::now(), kept);
+        let signed = || usable().is_some_and(|k| token.verify(&k).is_some());
         if signed() {
             return Ok(());
         }
         {
             let _one = issuer.fetching.lock().await;
             let last = issuer.state().last;
-            if last.is_none_or(|(at, _)| at.elapsed() >= AGAIN) {
+            if last.is_none_or(|(at, _)| at.elapsed() >= again) {
                 let _ = issuer.fetch(&self.0.client).await;
             }
         }
@@ -335,8 +408,9 @@ impl Keys {
         }
         // The issuer's own answer says that the key is not its: or nobody
         // knows.
-        match issuer.state().last {
-            Some((_, true)) => Err(Reason::Signature),
+        let last = issuer.state().last;
+        match last {
+            Some((_, true)) if usable().is_some() => Err(Reason::Signature),
             _ => Err(Reason::NoKeys),
         }
     }
@@ -362,11 +436,16 @@ fn random() -> f64 {
     f64::from(u32::from_le_bytes(bytes)) / f64::from(u32::MAX)
 }
 
-/// The body of a 200 answer to a `GET`. No redirect is followed.
-async fn get(client: &Arc<ClientConfig>, url: &Url) -> Result<Vec<u8>, FetchError> {
-    let name = url.host.trim_start_matches('[').trim_end_matches(']');
-    let server = ServerName::try_from(name.to_string()).map_err(|_| FetchError::Description)?;
-    let stream = TcpStream::connect((name, url.port))
+/// The body of a 200 answer to a `GET`, from the host and port `at`, whose
+/// certificate must be for the host of `url`. No redirect is followed.
+async fn get(
+    client: &Arc<ClientConfig>,
+    url: &Url,
+    at: (&str, u16),
+) -> Result<Vec<u8>, FetchError> {
+    let bare = |host: &str| host.trim_matches(['[', ']']).to_string();
+    let server = ServerName::try_from(bare(&url.host)).map_err(|_| FetchError::Description)?;
+    let stream = TcpStream::connect((bare(at.0), at.1))
         .await
         .map_err(|_| FetchError::Unreachable)?;
     let mut stream = tokio_rustls::TlsConnector::from(Arc::clone(client))
@@ -508,7 +587,27 @@ mod tests {
         }
         let found = AuthServer::new("https://auth.example").unwrap();
         let found = found.found_at("as-1.example", 5010).unwrap();
-        assert_eq!(Ok(found.metadata), url("as-1.example", 5010, known));
+        assert_eq!(Ok(found.metadata.clone()), url("auth.example", 443, known));
+        for (at, want) in [
+            ("https://auth.example/a", ("as-1.example", 5010)),
+            ("https://AUTH.example:8443/a", ("as-1.example", 8443)),
+            ("https://other.example/a", ("other.example", 443)),
+        ] {
+            assert_eq!(found.reached_at(&Url::parse(at).unwrap()), want, "{at}");
+        }
+    }
+
+    #[tokio::test]
+    async fn keys_age() {
+        let came = Instant::now();
+        let mut state = State::default();
+        assert!(state.usable(came, KEPT_WHILE_AWAY).is_none());
+        state.keys = Some((Arc::default(), came));
+        let day = Duration::from_secs(86_400);
+        assert_eq!(KEPT_WHILE_AWAY, day);
+        let after = |d| state.usable(came + d, KEPT_WHILE_AWAY).is_some();
+        assert!(after(Duration::ZERO) && after(day - Duration::from_nanos(1)));
+        assert!(!after(day) && !after(day * 9));
     }
 
     #[test]

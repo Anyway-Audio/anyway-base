@@ -18,15 +18,18 @@
 //! 3. any other needs a token: `Authorization: Bearer`, or `access_token`
 //!    in the query of a WebSocket upgrade only. None: 401;
 //! 4. the token is one of a trusted issuer, signed `RS512` by a key of
-//!    that issuer, and good now: else 401 `invalid_token`;
+//!    that issuer, good now, and not for too long: else 401
+//!    `invalid_token`;
 //! 5. it is for this device (`aud`) and allows the method on the path (its
 //!    `x-nmos-*` claims): else 403 `insufficient_scope`.
 //!
 //! **When it cannot tell, it refuses**: with no keys yet, or a signature by
 //! none of the keys held while the issuer does not answer, or a clock that
-//! is not set, 503 with `Retry-After`. Keys once fetched are used for as
-//! long as the issuer is away ([`Keys`]), as IS-10 has it; tokens live an
-//! hour at most, so what they let in ends with them.
+//! is not set, 503 with `Retry-After`. Keys once fetched are used while the
+//! issuer is away, as IS-10 has it, but for [`KEPT_WHILE_AWAY`] at most;
+//! and a token that would be good for longer than [`LONGEST_TOKEN`] is
+//! refused. So who has stolen a signing key, and keeps the device from the
+//! issuer, is let in for a day and not for ever.
 //!
 //! What the service must still do: a WebSocket stays open past its token's
 //! end unless the program closes it ([`Claims::expires`]); and where
@@ -41,7 +44,10 @@
 mod keys;
 mod token;
 
-pub use keys::{AuthServer, BadServer, FETCH_TIMEOUT, FetchError, Keys, MAX_SERVERS, RETRY_AFTER};
+pub use keys::{
+    AuthServer, BadServer, FETCH_TIMEOUT, FetchError, KEPT_WHILE_AWAY, Keys, MAX_SERVERS,
+    RETRY_AFTER,
+};
 pub use token::{
     Claims, KeySet, MAX_KEY_SET_BYTES, MAX_KEYS, MAX_TOKEN_BYTES, Malformed, Permission, Unverified,
 };
@@ -51,13 +57,15 @@ use std::net::SocketAddr;
 use std::ops::Deref;
 use std::prelude::rust_2024::*;
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::guard::{Cors, Request};
 use crate::hosts::HostList;
 
 /// A clock before this (2026-01-01) is one that nobody has set.
 const NOT_BEFORE: u64 = 1_767_225_600;
+/// The longest a token may still be good for ([`Authorizer::longest_token`]).
+pub const LONGEST_TOKEN: Duration = Duration::from_secs(24 * 3600);
 /// The most characters of one value in a line of the log.
 const LOGGED: usize = 128;
 
@@ -90,6 +98,8 @@ pub enum Reason {
     Issuer,
     /// Expired, or not good yet.
     Time,
+    /// Good for longer than any token is taken here.
+    TooLong,
     /// Signed by none of the issuer's keys.
     Signature,
     /// For another device.
@@ -108,9 +118,11 @@ impl Reason {
         match self {
             Reason::Path | Reason::TwoTokens => (400, Some("invalid_request")),
             Reason::NoToken => (401, None),
-            Reason::Malformed | Reason::Issuer | Reason::Time | Reason::Signature => {
-                (401, Some("invalid_token"))
-            }
+            Reason::Malformed
+            | Reason::Issuer
+            | Reason::Time
+            | Reason::TooLong
+            | Reason::Signature => (401, Some("invalid_token")),
             Reason::Audience | Reason::Scope => (403, Some("insufficient_scope")),
             Reason::NoKeys | Reason::NoClock => (503, None),
         }
@@ -124,6 +136,7 @@ impl Reason {
             Reason::Malformed => "not an access token of IS-10",
             Reason::Issuer => "the token's issuer is not trusted here",
             Reason::Time => "the token has expired, or is not valid yet",
+            Reason::TooLong => "the token would be valid for too long",
             Reason::Signature => "the token's signature is not its issuer's",
             Reason::Audience => "the token is for another device",
             Reason::Scope => "the token does not allow this",
@@ -203,6 +216,7 @@ pub struct Authorizer {
     log: Arc<Log>,
     open: Vec<String>,
     any_token: Vec<String>,
+    longest: Duration,
     clock: fn() -> SystemTime,
 }
 
@@ -245,6 +259,7 @@ impl Authorizer {
             log: Arc::new(log),
             open: Vec::new(),
             any_token: Vec::new(),
+            longest: LONGEST_TOKEN,
             clock: SystemTime::now,
         }
     }
@@ -263,6 +278,16 @@ impl Authorizer {
     /// [`crate::guard::Request::access`].
     pub fn any_token(mut self, path: &str) -> Authorizer {
         self.any_token.push(path.trim_end_matches('/').to_string());
+        self
+    }
+
+    /// Refuses a token that would still be good after `longest` from now
+    /// (default [`LONGEST_TOKEN`], 24 h): one made to outlive every change
+    /// of rights. IS-10 says that a token SHOULD be good for an hour at
+    /// most, so a plant that keeps to it can set an hour here, and a little
+    /// more for clocks that differ.
+    pub fn longest_token(mut self, longest: Duration) -> Authorizer {
+        self.longest = longest;
         self
     }
 
@@ -339,6 +364,9 @@ impl Authorizer {
         }
         if !claims.good_at(now) {
             return Err(Reason::Time);
+        }
+        if claims.expires - now > self.longest.as_secs() {
+            return Err(Reason::TooLong);
         }
         self.keys.check(unverified).await?;
         *verified = true;

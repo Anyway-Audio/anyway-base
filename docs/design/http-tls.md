@@ -26,6 +26,9 @@ of 2026-11-20.
 | Tokens without TLS | Not possible in the API | A bearer token sent in the clear is anybody's. A test bench without TLS cannot use tokens |
 | Token library | None: ring checks the signature, serde_json and base64ct read the text | IS-10 has one algorithm (RS512) and forbids others, so the choice an attacker gets from a general library is not there. Our own code reads three base64 parts and the claims; it is fuzzed |
 | Which issuers | Those the program names. A token of another is refused with nothing looked up | IS-10 (a SHOULD) would have a device fetch keys from whatever `iss` says when its certificate is good: then every holder of a plant certificate can let anybody in. The AMWA test "No Matching Public Keys" expects that and will warn unless its second server is named too |
+| A server found by DNS-SD | Only where to connect; its certificate must be for the issuer's own host | The found name is anybody's word. A server whose certificate has only the name DNS-SD gives cannot be used until the operator names that as the issuer |
+| Keys while the issuer is away | Used for 24 h after it last gave them, then 503; settable | IS-10 says SHOULD go on, with no end: a stolen signing key would then be good for ever to who blocks the way to the issuer. An issuer down for longer than a day shuts the plant's tokens out |
+| Longest token | 24 h ahead, settable | IS-10 says SHOULD be an hour at most. An authorization server that gives longer ones needs the setting raised |
 | Path form | A path not in its normal form is refused (400), not normalised | The path checked is then the path the service sees. A client that encodes what needs no encoding is refused |
 | Clock | No grace for `exp`, `iat`, `nbf`; a clock before 2026 is no clock (503) | IS-10 gives no grace. A device a second behind its authorization server refuses a token made that very second, if it has `iat` |
 
