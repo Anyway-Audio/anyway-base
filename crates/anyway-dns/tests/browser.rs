@@ -1216,6 +1216,175 @@ fn a_device_that_moves_is_followed_at_the_cap_in_bytes() {
     assert_eq!(browser.dropped().records, 0);
 }
 
+/// Nor does a device vanish at the cap when its text grows: the old text is
+/// kept, for as long as the device renews the new one, and the new is taken
+/// once there is room.
+#[test]
+fn a_device_whose_text_grows_at_the_cap_in_bytes_stays() {
+    let mut limits = BrowseLimits::default();
+    limits.max_bytes = 100_000;
+    let mut browser = browser_with(vec![oca()], limits);
+    let mut n = 0;
+    while browser.dropped().refused == 0 {
+        powered_up(&format!("amp-{n}"), 0, &mut browser);
+        n += 1;
+    }
+    let all = here(&browser, "amp");
+    let long = "y".repeat(250);
+    let text = |browser: &Browser, of: &str| {
+        let found = browser.instances().find(|i| i.instance == of);
+        found.map(|i| i.txt)
+    };
+    let (old, new) = (Txt::new(["x"]).unwrap(), Txt::new([&long]).unwrap());
+    // As devices answer: every one renews its SRV and address, and the
+    // tenth of them that grew their longer text, for two hours.
+    for minute in 0..120 {
+        let now = 60_000 + minute * 60_000;
+        for i in 0..all {
+            let label = format!("amp-{i}");
+            let host = format!("{label}.local");
+            let own = if i % 10 == 0 { long.as_str() } else { "x" };
+            let records = vec![
+                ptr(&label, 4500),
+                srv(&label, &host, 1, 120),
+                txt(&label, &[own], 4500),
+                a(&host, AMP, 120, true),
+            ];
+            browser.handle(IF1, peer(), &response(records), now);
+        }
+        assert_eq!(here(&browser, "amp"), all, "after {minute} minutes");
+        unanswered(&mut browser, now + 1, now + 59_000);
+        assert_eq!(here(&browser, "amp"), all, "after {minute} minutes");
+    }
+    assert!(browser.dropped().records > 0);
+    let grown = (0..all)
+        .step_by(10)
+        .map(|i| text(&browser, &format!("amp-{i}")));
+    assert!(grown.clone().any(|t| t == Some(old.clone())));
+    // Some leave: there is room, and the texts are taken.
+    let last = (all - 10..all)
+        .map(|i| ptr(&format!("amp-{i}"), 0))
+        .collect();
+    browser.handle(IF1, peer(), &response(last), 7_300_000);
+    unanswered(&mut browser, 7_300_001, 7_302_000);
+    let records = vec![txt("amp-0", &[&long], 4500)];
+    browser.handle(IF1, peer(), &response(records), 7_302_000);
+    unanswered(&mut browser, 7_302_001, 7_304_000);
+    assert_eq!(text(&browser, "amp-0"), Some(new));
+}
+
+/// An SRV record is never kept in its old form at the cap: one that changes
+/// to a longer host name takes the place of a silent device, if there is
+/// one; if not, its device is missing for a while, not in the wrong place.
+#[test]
+fn a_changed_srv_record_at_the_cap_never_leaves_the_old_one() {
+    for silent in [true, false] {
+        let mut limits = BrowseLimits::default();
+        limits.max_bytes = 20_000;
+        let mut browser = browser_with(vec![oca()], limits);
+        let mut n = 0;
+        while browser.dropped().refused == 0 {
+            powered_up(&format!("amp-{n}"), 0, &mut browser);
+            n += 1;
+        }
+        let all = labels("amp", here(&browser, "amp"));
+        // They renew; the last of them does not, if one is to be silent.
+        let living = &all[..all.len() - usize::from(silent)];
+        for minute in 1..=4 {
+            let now = minute * 60_000;
+            for label in living {
+                powered_up(label, now, &mut browser);
+            }
+            unanswered(&mut browser, now + 1, now + 59_000);
+        }
+        assert_eq!(here(&browser, "amp"), living.len());
+        let long = "0".repeat(60);
+        let host = |label: &str| format!("{label}.{long}.{long}.{long}.example");
+        let changes = |label: &str, browser: &mut Browser| {
+            let records = vec![
+                srv(label, &host(label), 1, 120),
+                txt(label, &["x"], 4500),
+                a(&host(label), AMP, 120, true),
+            ];
+            browser.handle(IF1, peer(), &response(records), 300_000);
+            let found = browser.instances().find(|i| i.instance == label);
+            found.map(|i| i.host)
+        };
+        if silent {
+            // The first has the room of the silent one's records, which
+            // have expired; the second its place.
+            for (label, gave_way) in [("amp-0", 0), ("amp-1", 1)] {
+                let now_at = changes(label, &mut browser);
+                assert_eq!(now_at, Some(name(&host(label))));
+                assert_eq!(browser.dropped().gave_way, gave_way);
+            }
+        } else {
+            // Until there is no room for more. Once a record that was
+            // replaced has had its last second (RFC 6762 §10.2), each is
+            // found where it is now, or not found.
+            for label in living {
+                changes(label, &mut browser);
+            }
+            unanswered(&mut browser, 300_001, 301_100);
+            let at = |label: &String| {
+                let found = browser.instances().find(|i| i.instance == *label);
+                found.map(|i| i.host)
+            };
+            for label in living {
+                let at = at(label);
+                assert!(at.is_none() || at == Some(name(&host(label))), "{at:?}");
+            }
+            assert!(at(&living[0]).is_some());
+            assert!(living.iter().any(|label| at(label).is_none()));
+            assert_eq!(browser.dropped().gave_way, 0);
+        }
+    }
+}
+
+/// Whenever a refusal falls, two questions about the type on one interface
+/// are a second apart at least (RFC 6762 §5.2).
+#[test]
+fn asking_again_keeps_a_second_from_the_other_questions() {
+    for at in (50..15_000).step_by(37) {
+        let mut limits = BrowseLimits::default();
+        limits.max_instances = 1;
+        let mut browser = browser_with(vec![oca()], limits);
+        // One place, taken; one is refused; the one that has it leaves.
+        let mut packets = vec![
+            (30, vec![ptr("first", 4500)]),
+            (at, vec![ptr("second", 4500), ptr("third", 4500)]),
+            (
+                at + 1,
+                vec![ptr("first", 0), ptr("second", 0), ptr("third", 0)],
+            ),
+        ];
+        packets.reverse();
+        let (mut now, mut asked) = (0, Vec::new());
+        while now < 40_000 {
+            while let Some(packet) = browser.poll_transmit(now) {
+                let message = Message::parse(&packet.bytes).unwrap();
+                if message
+                    .questions
+                    .iter()
+                    .any(|q| q.name == *oca().browse_name())
+                {
+                    asked.push(now);
+                }
+            }
+            let due = browser.next_deadline().map_or(40_000, |at| at.max(now + 1));
+            now = due;
+            if let Some((_, records)) = packets.pop_if(|(at, _)| *at <= due) {
+                browser.handle(IF1, peer(), &response(records), due);
+            } else if let Some((at, _)) = packets.last() {
+                now = due.min(*at);
+            }
+        }
+        for pair in asked.windows(2) {
+            assert!(pair[1] - pair[0] >= 1_000, "refused at {at}: {asked:?}");
+        }
+    }
+}
+
 /// A hostile host with long names and texts is held to the bytes; real
 /// devices, whose records are short, all fit.
 #[test]

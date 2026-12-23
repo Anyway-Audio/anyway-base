@@ -323,9 +323,19 @@ pub struct BrowseLimits {
     /// was not taken says nothing until it is asked.
     ///
     /// So devices cut off for some minutes keep their places, whatever
-    /// names come up meanwhile. **What this does not stop:** a host that
-    /// forges whole devices, addresses and all, takes the places of those
-    /// that are silent, and holds them while its records live.
+    /// names come up meanwhile. **Two limits remain**, in a table that is
+    /// full:
+    ///
+    /// * a host that forges whole devices, addresses and all, takes the
+    ///   places of those that are silent, and holds them while its records
+    ///   live: 1024 of them during an outage of three minutes take all
+    ///   256;
+    /// * newcomers that say their name first and the rest only when asked
+    ///   replace silent devices as many at a time as are asked beside the
+    ///   table. By default (8) 8 are found within 5 s, 30 within 77 s and
+    ///   100 within 29 minutes, and a host that sends 10 half-made names a
+    ///   second can delay one of them by 29 minutes. One that says all in
+    ///   one packet, as RFC 6763 §12.1 recommends, is found at once.
     pub max_instances: usize,
     /// Bytes held in the tables for instances and their records, by the
     /// reckoning above with the names and texts as long as they are.
@@ -334,7 +344,8 @@ pub struct BrowseLimits {
     /// table needs room too), and a new record likewise makes others give
     /// way or is dropped. A record with the cache-flush bit replaces the
     /// older ones at once then, not after their last second, and only what
-    /// it is longer needs room: a device that moves is followed.
+    /// it is longer needs room: a device that moves is followed. Where a
+    /// longer TXT record finds no room, the old one is kept instead.
     ///
     /// What is really held stays below it by the allocator's count (the
     /// test `browser_bytes`), the tables' unused room included. Not in it:
@@ -731,12 +742,34 @@ fn whole_of(records: &[&Record]) -> BTreeSet<NameKey> {
         .collect()
 }
 
+/// Whether a cache flush at `now` takes the place of `rec`, unless it holds
+/// the same data: it was received more than a second ago (RFC 6762 §10.2).
+fn is_old<T>(rec: &Rec<T>, now: u64) -> bool {
+    now.saturating_sub(rec.received) > GRACE
+}
+
+/// The bytes of what `record`, an SRV or TXT record with the cache-flush bit
+/// that is new to `instance`, replaces there.
+fn old_bytes(instance: &Instance, record: &Record, now: u64) -> usize {
+    match record.data {
+        RecordData::Srv { .. } => {
+            let old = instance.srv.iter().filter(|r| is_old(r, now));
+            old.map(|r| srv_bytes(&r.data)).sum()
+        }
+        RecordData::Txt(_) => {
+            let old = instance.txt.iter().filter(|r| is_old(r, now));
+            old.map(|r| txt_bytes(&r.data)).sum()
+        }
+        _ => 0,
+    }
+}
+
 /// Takes those of `set` out whose place a cache flush by `data` gives to it
 /// (RFC 6762 §10.2) at once, without their last second.
 fn flushed<T: PartialEq>(set: &mut Vec<Rec<T>>, data: &T, now: u64) -> Vec<T> {
     let (old, kept) = core::mem::take(set)
         .into_iter()
-        .partition(|r| r.data != *data && now.saturating_sub(r.received) > GRACE);
+        .partition(|r| r.data != *data && is_old(r, now));
     *set = kept;
     let old: Vec<Rec<T>> = old;
     old.into_iter().map(|r| r.data).collect()
@@ -870,6 +903,8 @@ struct Interface {
     /// The browse questions of every type, asked together.
     next_at: u64,
     interval: u64,
+    /// When they were last asked.
+    asked: Option<u64>,
     /// Until when an instance may be missing here that was refused for want
     /// of room, or gave its place: its PTR's longest life.
     missing_until: u64,
@@ -1122,6 +1157,7 @@ impl Browser {
             Interface {
                 next_at,
                 interval: FIRST_INTERVAL,
+                asked: None,
                 missing_until: 0,
                 again_at: None,
                 again_last: None,
@@ -1456,13 +1492,18 @@ impl Browser {
                 self.wake = self.wake.min(at);
                 continue;
             }
-            state.again_at = Some(now.saturating_add(delay));
+            // Not within a second of the last (RFC 6762 §5.2).
+            let after = state
+                .asked
+                .map_or(0, |at| at.saturating_add(FIRST_INTERVAL));
+            let again_at = now.saturating_add(delay).max(after);
+            state.again_at = Some(again_at);
             // The first comes at once, the second 10 s after it.
             if state.again_last.is_some() {
                 state.again_wait = state.again_wait.saturating_mul(2).min(AGAIN_MAX);
             }
             state.again_last = Some(now);
-            self.wake = self.wake.min(now.saturating_add(delay));
+            self.wake = self.wake.min(again_at);
         }
     }
 
@@ -1883,15 +1924,22 @@ impl Browser {
             let new_held = self.instance(slot).and_then(|i| new_bytes(i, record));
             let mut unnamed = Vec::new();
             if let Some(bytes) = new_held {
-                if record.cache_flush && !self.fits(bytes, false) {
+                let fits = self.fits(bytes, false);
+                let once = self.instance(slot).is_some_and(|i| i.once);
+                let whole = once || (!fits && self.is_whole(&record.name, records));
+                if record.cache_flush && !fits {
                     // It replaces what is held: that goes now, not in a
                     // second, or a device that moved would keep its old
                     // records for want of room for the new.
+                    let old = self.instance(slot).map_or(0, |i| old_bytes(i, record, now));
+                    let more = bytes.saturating_sub(old);
+                    let room = self.room_for(more, Some(slot), whole, now);
+                    if !room && self.keep_txt(slot, record, now) {
+                        self.dropped.records += 1;
+                        continue;
+                    }
                     unnamed = self.flush_now(slot, record, now);
                 }
-                let once = self.instance(slot).is_some_and(|i| i.once);
-                let whole =
-                    once || (!self.fits(bytes, false) && self.is_whole(&record.name, records));
                 if !self.room_for(bytes, Some(slot), whole, now) {
                     self.dropped.records += 1;
                     for target in unnamed {
@@ -1971,6 +2019,30 @@ impl Browser {
                 self.mark(slot);
             }
         }
+    }
+
+    /// There is no room for `record`, a longer TXT record than the one the
+    /// instance in `slot` has: that one stays, and lives on as `record`
+    /// would. The device is there and is reached as before, and a text that
+    /// is out of date is better than a device that vanishes. (An SRV record
+    /// or an address out of date leads to the wrong place: those go.)
+    /// False if `record` is no TXT record or the instance has none.
+    fn keep_txt(&mut self, slot: usize, record: &Record, now: u64) -> bool {
+        if !matches!(record.data, RecordData::Txt(_)) {
+            return false;
+        }
+        let Some(instance) = self.slots.get_mut(slot).and_then(Option::as_mut) else {
+            return false;
+        };
+        let live = instance.txt.iter_mut().filter(|r| !r.doomed);
+        let Some(txt) = live.max_by_key(|r| r.arrival) else {
+            return false;
+        };
+        txt.renew(record.ttl, now, &mut self.rng);
+        let (expires, refresh) = (txt.expires, txt.refresh);
+        self.note(expires, refresh);
+        self.progress(slot, now, false);
+        true
     }
 
     /// Takes out at once what `record`, an SRV or TXT record with the
@@ -2361,6 +2433,12 @@ impl Browser {
         if due.browse {
             if let Some(state) = self.interfaces.get_mut(&interface) {
                 state.again_at = None;
+                state.asked = Some(now);
+                // The next as scheduled, but not within a second of this.
+                state.next_at = match state.next_at {
+                    at if at <= now => at,
+                    at => at.max(now.saturating_add(FIRST_INTERVAL)),
+                };
                 if state.next_at <= now {
                     state.next_at = now.saturating_add(state.interval);
                     state.interval = state.interval.saturating_mul(2).min(MAX_INTERVAL);

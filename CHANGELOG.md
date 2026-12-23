@@ -32,7 +32,8 @@ repository and are in
   bytes (default: no bound but the counts), so that a program that must
   hold thousands of instances need not let a hostile host fill each of
   them with 12 KB. At the bound, a device's changed record replaces the
-  old one at once and needs room for the difference only. Sending the
+  old one at once and needs room for the difference only; where a longer
+  TXT record finds none, the old one is kept, so the device stays. Sending the
   questions of a large browse no longer copies all known answers at once
   (1.17 MB at 4,389 instances, now 0.13).
 - `anyway-dns`: what a browse drops can be told. `Dropped::refused` counts
