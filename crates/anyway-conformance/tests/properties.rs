@@ -108,6 +108,7 @@ fn residual_snapshot(p: Product) -> DepartureSet {
             "sap.ttl",
             "mdns.conflict-hold",
             "ptp.port-states",
+            "ptp.time-source",
             "aes67.gmid-eui64",
             "stream.card-profile",
             "ptp.management-read-only",

@@ -1126,17 +1126,13 @@ pub const DEPARTURES: &[Departure] = &[
         Kind::G,
         STREAM.with(ROUTE),
         &[row(St::Ptp, PTP, "9.2.5", "A2", Unrated)],
-        "no FAULTY and no DISABLED state: a port whose network is gone sends nothing and tries again; no PASSIVE state, which a clock of class 128 or more never enters",
+        "no FAULTY and no DISABLED state: a port whose network is gone sends nothing and tries again; no PASSIVE state, which only a clock of class 1 to 127 needs (figure 33): no command makes one, and a program that uses the library can",
         "the full state machine",
         "Not built",
         None,
     ),
-    Departure {
-        retired: STREAM_GAPS,
-        note: Some(
-            "Stream takes the system's time once, at the start, and no time service keeps it from then on: INTERNAL_OSCILLATOR is what 9.4 and Table 6 give it. Its offset is valid only with the leap second known too",
-        ),
-        ..d(
+    noted(
+        d(
             "ptp.time-source",
             "A27, A29",
             Kind::G,
@@ -1151,8 +1147,9 @@ pub const DEPARTURES: &[Departure] = &[
             "taken from the real source",
             "Not built",
             None,
-        )
-    },
+        ),
+        "Stream takes the system's time once, at the start, and no time service keeps it from then on, so NTP would be wrong; that a clock set so is INTERNAL_OSCILLATOR is our own reading of 1588-2019 Table 6",
+    ),
     d(
         "aes67.p2p-profile",
         "K4",

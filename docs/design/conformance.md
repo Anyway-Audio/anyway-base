@@ -295,8 +295,8 @@ are built.
 | ID | Product | Standard, clause or audit row | What is missing |
 |---|---|---|---|
 | `aes67.master-ranges` | Stream, Route | AES67-2023 A.2.2 ranges (S8) | Interval ranges are fixed when serving under the AES67 profiles |
-| `ptp.port-states` | Stream, Route | 1588-2019, audit row A2 | FAULTY and DISABLED; PASSIVE, which no clock of class 128 or more enters (figure 33). PRE_MASTER takes no time in an ordinary clock (9.2.6.11), and UNCALIBRATED is reported |
-| `ptp.time-source` | Stream, Route | 1588-2019, audit rows A27, A29 | timeSource fixed at 0xA0; currentUtcOffsetValid taken from the NTP-kept clock. **Retired for Stream from 0.1.0-beta.11**: its time is read once at the start and kept by no service, so 0xA0 is right, and its offset is valid only with the leap second known |
+| `ptp.port-states` | Stream, Route | 1588-2019, audit row A2 | FAULTY and DISABLED; PASSIVE, which only a clock of class 1 to 127 needs (figure 33): no command makes one, a program that uses the library can. PRE_MASTER takes no time in an ordinary clock (9.2.6.11), and UNCALIBRATED is reported |
+| `ptp.time-source` | Stream, Route | 1588-2019, audit rows A27, A29 | timeSource fixed at 0xA0; currentUtcOffsetValid taken from the NTP-kept clock. Stream reads the system's time once and runs free from then on, so NTP would be wrong too: 0xA0 is our own reading of Table 6 |
 | `aes67.p2p-profile` | Clock | AES67-2023 4.0 (default profile I.4) | ptp4l is rendered E2E only (K4) |
 | `aes67.gmid-eui64` | Stream, Clock, Route | AES67-2023 3.19, 3.20 (definitions) | After 2.3 the grandmaster ID is an ELI-based identity, not an EUI-64. Declared: 4.0 lets the 1588-2019 basis stand |
 | `aes70.exception-events` | Control | AES70-3-2024, rows R26, M27 | No exception notification |
