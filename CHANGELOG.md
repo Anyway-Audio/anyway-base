@@ -34,9 +34,11 @@ repository and are in
   503 at once.
 - `anyway-http`: with every seat of an API listener taken, the connection
   that has waited longest for a request is closed for a newcomer, where
-  the newcomer was told 503. Not before it has waited 1 s, at most 8
-  times a second, and only of an address that holds two more than the
-  newcomer's (`Server::evictions`).
+  the newcomer was told 503: not before it has waited 1 s, only of an
+  address that holds two more than the newcomer's, and within a budget
+  where that holds only a few (`Server::evictions`). A connection waits
+  until the first byte of a request. A few seats are loopback's alone
+  (`Server::loopback_seats`).
 - `anyway-http`: `Server::counters` counts what a listener turned away:
   peers, connections, requests, handshakes, and connections closed for
   newcomers; and the service's slow answers.

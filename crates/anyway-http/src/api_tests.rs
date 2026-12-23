@@ -497,3 +497,42 @@ async fn a_service_that_hangs_is_seen() {
     assert_eq!((counts.slow_now, counts.slow), (0, 1));
     task.abort();
 }
+
+/// A listener of three seats, all taken by one address: two wait, the
+/// third as `begun` leaves it. After `wait` a newcomer comes, twice.
+async fn one_begun(begun: &str) -> Option<(TcpStream, Vec<Option<String>>)> {
+    let after = Duration::from_millis(200);
+    let mut options = ApiOptions::default();
+    options.seats.total = 3;
+    let (at, _, task) = run(Counting::default(), |s| s.evictions(after, 100), options).await;
+    let mut slow = TcpStream::connect(at).await.unwrap();
+    slow.write_all(begun.as_bytes()).await.unwrap();
+    let mut others = Vec::new();
+    for _ in 0..2 {
+        let mut c = TcpStream::connect(at).await.unwrap();
+        assert_eq!(next(&mut c, GET).await.as_deref(), Some("200"));
+        others.push(c);
+    }
+    tokio::time::sleep(after * 3).await;
+    let mut newcomer = from("127.0.0.2", at).await?;
+    assert_eq!(next(&mut newcomer, GET).await.as_deref(), Some("200"));
+    let mut still = Vec::new();
+    for c in &mut others {
+        still.push(next(c, GET).await);
+    }
+    // The listener goes on until the test's runtime ends.
+    drop(task);
+    Some((slow, still))
+}
+
+/// A request that is still arriving is not cut for a newcomer: one that
+/// waits is, though it has not waited as long.
+#[tokio::test]
+async fn a_request_that_arrives_slowly_is_answered() {
+    let head = "POST /x HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: 4\r\n\r\n12";
+    let Some((mut slow, others)) = one_begun(head).await else {
+        return;
+    };
+    assert_eq!(next(&mut slow, "34").await.as_deref(), Some("200"));
+    assert_eq!(others.iter().filter(|o| o.is_none()).count(), 1);
+}

@@ -146,7 +146,8 @@ for on what is behind a path.
 | Upgrades in the program's hands, one address | 2 | 503 with `Retry-After: 1` |
 | A place kept by the program after an upgrade | 10 s | the pool takes it back |
 | Seats (`seats::SeatLimits::default`) | 64 an address, 256 an IPv6 /64, 512 in all | an address past its share: 503; else a connection that waits is closed for the newcomer (below), or 503 (`api`) |
-| Connections closed for newcomers (`api`) | after 1 s without a request, 8 a second, only of an address that holds 2 more than the newcomer's | 503 |
+| Connections closed for newcomers (`api`) | after 1 s without a request, only of an address that holds 2 more than the newcomer's; if it holds fewer than 8, 4 a second for one newcomer's address, 64 for all that hold no seat, 64 for the others | 503 |
+| Seats only loopback gets (`api`) | 4, at most one in eight | the others are told 503 |
 | Answers of a service worked out at once (`api`) | 16, on the runtime's blocking threads, with no limit on their time | the next waits; 503 at once while all 16 have run for 5 s |
 | TLS handshakes of an API listener | 64 at once, 16 an address, 5 s each | the oldest of the address with the most is closed; none holds a seat |
 | TLS handshake of a page listener | within the 5 s of its head | counts as a connection with no head |
@@ -180,13 +181,19 @@ rate hold the places for as long as their files last.
   A small device lowers `SeatLimits::total` to what it has: 16 seats
   are about 8 MiB by the same sum.
 
-How the API listener's rule for newcomers does (measured on loopback,
-8 seats, 4 an address; each hostile address keeps 4 silent connections
-and opens a new one 2 ms after one is closed). Of 60 newcomers that ask
-50 ms after they connect, against 2 or 4 hostile addresses 56 and 58 were
-served, and none without the rule; against 8 or more, as many as there
-are seats, none either way. A client with one kept-alive connection was
-answered 60 times of 60 in every case.
+How the API listener's rule for newcomers does at its defaults (512
+seats; measured in a network namespace, every hostile address opening a
+new connection 20 ms after one is refused or closed; newcomers that ask
+50 ms after they connect; "strangers" are 20 connections a second, each
+from a new address, that say nothing):
+
+| Who holds the seats | Newcomers lost | From loopback |
+|---|---|---|
+| 8 addresses, 64 silent connections each | 0 of 40 | 0 of 20 |
+| the same, and strangers | 0 of 40 | 0 of 20 |
+| the same, but each sends one byte and stops | 0 of 40 | 0 of 20 |
+| 73 addresses, 7 each, and strangers | 0 of 40 | 0 of 20 |
+| 600 addresses, one each | 37 of 40 | 0 of 20 |
 
 ## Two readers
 

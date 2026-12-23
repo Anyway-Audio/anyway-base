@@ -5,6 +5,7 @@
 //! there is none left: the rule is in [`crate::api`]'s documentation.
 
 use std::cmp::Reverse;
+use std::collections::HashMap;
 use std::net::IpAddr;
 use std::prelude::rust_2024::*;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -13,7 +14,7 @@ use std::time::Duration;
 use tokio::sync::Notify;
 use tokio::time::Instant;
 
-use crate::prefix::ipv6_subnet;
+use crate::prefix::{canonical, ipv6_subnet};
 use crate::seats::{SeatLimits, Seats};
 
 /// When a connection may be closed for a newcomer.
@@ -21,17 +22,55 @@ use crate::seats::{SeatLimits, Seats};
 pub(crate) struct Eviction {
     /// How long it must have waited for a request.
     pub(crate) after: Duration,
-    /// The most in one second; none at 0.
+    /// The most in one second for one newcomer's address; none at 0.
     pub(crate) per_second: u32,
+    /// The seats that only loopback gets; `None`: a few, by the total.
+    pub(crate) loopback: Option<usize>,
+}
+
+/// An address that holds so many seats (or as many as one may, if that is
+/// fewer) holds many: a client has its handful.
+const MANY: usize = 8;
+/// The evictions of all newcomers together, for each that one address has.
+const ALL_TOGETHER: u32 = 16;
+/// The seats of loopback's own, when nobody says how many, and never more
+/// than one in so many.
+const LOOPBACK_SEATS: usize = 4;
+const LOOPBACK_SHARE: usize = 8;
+
+/// What a connection does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Doing {
+    /// It waits for a request, of which nothing has come.
+    Idle(Instant),
+    /// A request has begun to come.
+    Arriving(Instant),
+    /// It has one, whole.
+    Busy,
 }
 
 /// One connection's seat.
 struct Entry {
     id: u64,
     ip: IpAddr,
-    /// Since when it has waited for a request; `None` while it has one.
-    idle: Option<Instant>,
+    doing: Doing,
     leave: Arc<Notify>,
+}
+
+/// So many evictions are left, as of a time.
+#[derive(Clone, Copy)]
+struct Budget(f64, Instant);
+
+impl Budget {
+    /// What there is now, where so many a second come back and no more are
+    /// kept.
+    fn left(of: Option<Budget>, per_second: f64, now: Instant) -> f64 {
+        let Some(Budget(left, then)) = of else {
+            return per_second;
+        };
+        let passed = now.saturating_duration_since(then).as_secs_f64();
+        (left + passed * per_second).min(per_second)
+    }
 }
 
 #[derive(Default)]
@@ -39,11 +78,27 @@ struct Table {
     seats: Seats,
     entries: Vec<Entry>,
     next: u64,
-    /// The evictions there is room for, as of the time beside it.
-    budget: Option<(f64, Instant)>,
+    /// The evictions left to all newcomers together, those whose address
+    /// holds no seat apart from the others: who comes back for more does
+    /// not use up what is for who has none. And those left to each address
+    /// (an IPv6 /64 is one) that had one lately.
+    all: [Option<Budget>; 2],
+    each: HashMap<IpAddr, Budget>,
 }
 
 impl Table {
+    /// The seats held from loopback.
+    fn local(&self) -> usize {
+        self.entries.iter().filter(|e| e.ip.is_loopback()).count()
+    }
+
+    /// Takes a seat if there is one, of those that are not loopback's own
+    /// unless `ip` is.
+    fn free(&mut self, ip: IpAddr, limits: &SeatLimits, own: usize) -> bool {
+        let others = self.seats.total() - self.local();
+        (ip.is_loopback() || others < limits.total - own) && self.seats.take(ip, limits)
+    }
+
     /// A seat for a newcomer from `ip`, and whether another gave it up.
     fn take(
         &mut self,
@@ -52,15 +107,20 @@ impl Table {
         rule: &Eviction,
         now: Instant,
     ) -> Option<(u64, Arc<Notify>, bool)> {
+        let ip = canonical(ip);
+        let few = LOOPBACK_SEATS.min(limits.total / LOOPBACK_SHARE);
+        // One at least is everybody's.
+        let own = rule.loopback.unwrap_or(few);
+        let own = own.min(limits.total.saturating_sub(1));
         let mut evicted = false;
-        if !self.seats.take(ip, limits) {
-            let gone = self.gives_up(ip, limits, rule, now)?;
+        if !self.free(ip, limits, own) {
+            let gone = self.gives_up(ip, limits, rule, own, now)?;
             let entry = self.entries.remove(gone);
             self.seats.leave(entry.ip);
             // Kept if the connection is not listening for it just now.
             entry.leave.notify_one();
             evicted = true;
-            if !self.seats.take(ip, limits) {
+            if !self.free(ip, limits, own) {
                 return None;
             }
         }
@@ -70,57 +130,99 @@ impl Table {
         self.entries.push(Entry {
             id,
             ip,
-            idle: Some(now),
+            doing: Doing::Idle(now),
             leave: leave.clone(),
         });
         Some((id, leave, evicted))
     }
 
+    /// Gives back the seat of a connection that ends; nothing when it was
+    /// given to another already.
+    fn leave(&mut self, id: u64) {
+        if let Some(i) = self.entries.iter().position(|e| e.id == id) {
+            let entry = self.entries.remove(i);
+            self.seats.leave(entry.ip);
+        }
+    }
+
     /// The entry that gives its seat up to a newcomer from `ip`, if one
-    /// must and the budget has room.
+    /// must and may.
     fn gives_up(
         &mut self,
         ip: IpAddr,
         limits: &SeatLimits,
         rule: &Eviction,
+        own: usize,
         now: Instant,
     ) -> Option<usize> {
         let mine = self.seats.held(ip);
-        if mine >= limits.per_address {
+        if mine >= limits.per_address || rule.per_second == 0 {
             return None;
         }
+        let many = MANY.min(limits.per_address);
         // With the newcomer's /64 full, only one of that /64 helps.
         let subnet = ipv6_subnet(ip);
         let same = |e: &Entry| subnet.is_some() && ipv6_subnet(e.ip) == subnet;
         let in_subnet = self.entries.iter().filter(|e| same(e)).count();
         let subnet_full = subnet.is_some() && in_subnet >= limits.per_ipv6_subnet;
+        // With the others' seats full, only one of the others' helps them;
+        // and loopback's own few are never theirs.
+        let local = self.local();
+        let others_full = self.seats.total() - local >= limits.total - own;
+        let helps = |e: &Entry| {
+            (!subnet_full || same(e))
+                && (ip.is_loopback() || !e.ip.is_loopback() || (!others_full && local > own))
+        };
         let since = now.checked_sub(rule.after)?;
-        let gone = self
+        let (gone, held) = self
             .entries
             .iter()
             .enumerate()
-            .filter(|(_, e)| !subnet_full || same(e))
-            .filter_map(|(i, e)| Some((i, self.seats.held(e.ip), e.idle?)))
-            // Two more than the newcomer's address, or the newcomer could
-            // be thrown out in its turn, and an address's only
-            // connection by any stranger.
-            .filter(|&(_, held, idle)| idle <= since && held >= mine + 2)
-            .max_by_key(|&(i, held, idle)| (held, Reverse((idle, i))))
-            .map(|(i, _, _)| i)?;
-        let most = f64::from(rule.per_second);
-        let left = match self.budget {
-            None => most,
-            Some((left, then)) => {
-                let passed = now.saturating_duration_since(then).as_secs_f64();
-                (left + passed * most).min(most)
-            }
-        };
-        if left < 1.0 {
-            // Not written down: the time since the last one still counts.
-            return None;
+            .filter(|(_, e)| helps(e))
+            .filter_map(|(i, e)| {
+                let held = self.seats.held(e.ip);
+                // Those that wait before those whose request is coming,
+                // and these only of an address that holds many: a request
+                // that is begun and not ended would else hold a seat for
+                // the price of a byte.
+                let (idle, from) = match e.doing {
+                    Doing::Idle(from) => (true, from),
+                    Doing::Arriving(from) if held >= many => (false, from),
+                    _ => return None,
+                };
+                // Two more than the newcomer's address, or the newcomer
+                // could be thrown out in its turn, and an address's only
+                // connection by any stranger.
+                let may = from <= since && held >= mine + 2;
+                may.then_some((i, idle, held, from))
+            })
+            .max_by_key(|&(i, idle, held, from)| (idle, held, Reverse((from, i))))
+            .map(|(i, _, held, _)| (i, held))?;
+        // What one of many costs its address is little: free. Else who has
+        // a few could lose them as fast as anybody comes.
+        (held >= many || self.pay(ip, mine == 0, rule, now)).then_some(gone)
+    }
+
+    /// Takes one from the budget of the newcomer's address and from that of
+    /// all together who hold no seat, or some, as it does, if there is one
+    /// in both.
+    fn pay(&mut self, ip: IpAddr, none: bool, rule: &Eviction, now: Instant) -> bool {
+        let of_all = usize::from(none);
+        let one = f64::from(rule.per_second);
+        let together = f64::from(rule.per_second.saturating_mul(ALL_TOGETHER));
+        // Whose last was a second ago has all of it again: forgotten. So
+        // no more are kept than twice what all together may in a second.
+        let lately = |b: &Budget| now.saturating_duration_since(b.1) < Duration::from_secs(1);
+        self.each.retain(|_, b| lately(b));
+        let key = ipv6_subnet(ip).map_or(ip, |subnet| subnet.addr());
+        let mine = Budget::left(self.each.get(&key).copied(), one, now);
+        let all = Budget::left(self.all[of_all], together, now);
+        if mine < 1.0 || all < 1.0 {
+            return false;
         }
-        self.budget = Some((left - 1.0, now));
-        Some(gone)
+        self.each.insert(key, Budget(mine - 1.0, now));
+        self.all[of_all] = Some(Budget(all - 1.0, now));
+        true
     }
 }
 
@@ -156,21 +258,26 @@ pub(crate) struct Seat {
 }
 
 impl Seat {
-    fn set(&self, idle: Option<Instant>) {
+    fn set(&self, doing: Doing) {
         let mut table = self.places.table();
         if let Some(e) = table.entries.iter_mut().find(|e| e.id == self.id) {
-            e.idle = idle;
+            e.doing = doing;
         }
     }
 
     /// The connection waits for a request from now.
     pub(crate) fn idle(&self) {
-        self.set(Some(Instant::now()));
+        self.set(Doing::Idle(Instant::now()));
+    }
+
+    /// The first byte of one is there.
+    pub(crate) fn arriving(&self) {
+        self.set(Doing::Arriving(Instant::now()));
     }
 
     /// It has one, whole: it is not closed for another.
     pub(crate) fn busy(&self) {
-        self.set(None);
+        self.set(Doing::Busy);
     }
 
     /// Resolves when the seat was given to another.
@@ -182,11 +289,7 @@ impl Seat {
 impl Drop for Seat {
     fn drop(&mut self) {
         let mut table = self.places.table();
-        // Gone already when it was given to another.
-        if let Some(i) = table.entries.iter().position(|e| e.id == self.id) {
-            let entry = table.entries.remove(i);
-            table.seats.leave(entry.ip);
-        }
+        table.leave(self.id);
     }
 }
 
@@ -202,6 +305,7 @@ mod tests {
     const RULE: Eviction = Eviction {
         after: Duration::from_secs(1),
         per_second: 2,
+        loopback: Some(0),
     };
 
     fn ip(n: u8) -> IpAddr {
@@ -209,27 +313,34 @@ mod tests {
     }
 
     /// A table to ask at times in milliseconds.
-    struct At(Table, Instant);
+    struct At(Table, Instant, SeatLimits, Eviction);
 
     impl At {
         fn new() -> At {
             // Late enough that `after` can be taken from it.
-            At(Table::default(), Instant::now() + Duration::from_secs(60))
+            let start = Instant::now() + Duration::from_secs(60);
+            At(Table::default(), start, LIMITS, RULE)
         }
 
         /// The newcomer's id, if it got a seat.
         fn take(&mut self, ip: IpAddr, ms: u64) -> Option<u64> {
             let now = self.1 + Duration::from_millis(ms);
-            Some(self.0.take(ip, &LIMITS, &RULE, now)?.0)
+            Some(self.0.take(ip, &self.2, &self.3, now)?.0)
         }
 
         fn ids(&self) -> Vec<u64> {
             self.0.entries.iter().map(|e| e.id).collect()
         }
 
+        fn leave(&mut self, id: Option<u64>) {
+            if let Some(id) = id {
+                self.0.leave(id);
+            }
+        }
+
         fn busy(&mut self, id: u64) {
             let e = self.0.entries.iter_mut().find(|e| e.id == id);
-            e.unwrap().idle = None;
+            e.unwrap().doing = Doing::Busy;
         }
     }
 
@@ -267,18 +378,65 @@ mod tests {
         assert_eq!(t.ids(), (0..8).collect::<Vec<_>>());
     }
 
+    /// Of addresses that hold a few, each newcomer's address takes so many
+    /// a second, and all together so many times that.
     #[tokio::test]
     async fn only_so_many_give_way_in_a_second() {
         let mut t = At::new();
-        for n in 0..8 {
-            t.take(ip(1 + n % 2), 0);
+        t.2 = SeatLimits {
+            per_address: 64,
+            per_ipv6_subnet: 64,
+            total: 100,
+        };
+        for n in 0..100 {
+            t.take(ip(n / 5), 0);
         }
-        assert!(t.take(ip(3), 5000).is_some() && t.take(ip(4), 5000).is_some());
-        for ms in 5000..5500 {
-            assert_eq!(t.take(ip(5), ms), None);
+        // Two at once, and one more each half second.
+        assert!(t.take(ip(100), 5000).is_some() && t.take(ip(100), 5000).is_some());
+        assert_eq!(t.take(ip(100), 5499), None);
+        // Another address has its own; an IPv6 /64 is one.
+        assert!(t.take(ip(101), 5499).is_some());
+        let six = |n: u16| IpAddr::from([0x2001, 0xdb8, 0, 0, 0, 0, 0, n]);
+        assert!(t.take(six(1), 5499).is_some() && t.take(six(2), 5499).is_some());
+        assert_eq!(t.take(six(3), 5499), None);
+        assert!(t.take(ip(100), 5500).is_some());
+        // All together: 32, of which most came back since.
+        let came = (0..100).filter(|n| t.take(ip(102 + n), 5500).is_some());
+        let came = came.count();
+        assert!((28..=32).contains(&came), "{came}");
+        // Who holds one already asks from another purse.
+        assert!(t.take(ip(110), 5500).is_some());
+        assert_eq!(t.take(ip(250), 5501), None);
+        assert!(t.0.each.len() <= 40);
+        t.take(ip(251), 7000);
+        assert_eq!(t.0.each.len(), 1);
+    }
+
+    /// One byte and then silence holds no seat for who holds many, and an
+    /// address with a few is left to its request.
+    #[tokio::test]
+    async fn a_request_begun_is_no_way_to_keep_seats() {
+        let begun = |t: &mut At| {
+            let from = t.1;
+            for e in &mut t.0.entries {
+                e.doing = Doing::Arriving(from);
+            }
+        };
+        let mut t = full(64);
+        begun(&mut t);
+        assert_eq!(t.take(ip(200), 900), None);
+        for n in 0..100 {
+            assert!(t.take(ip(100 + n), 2000).is_some(), "{n}");
         }
-        assert!(t.take(ip(5), 5500).is_some());
-        assert_eq!(t.take(ip(6), 5501), None);
+        let mut t = full(7);
+        begun(&mut t);
+        assert_eq!(t.take(ip(200), 4000), None);
+        // One that waits goes first, though its address has fewer.
+        let mut t = full(64);
+        begun(&mut t);
+        t.0.entries[500].doing = Doing::Idle(t.1);
+        assert!(t.take(ip(200), 5000).is_some());
+        assert_eq!(t.ids().iter().find(|id| **id == 500), None);
     }
 
     #[tokio::test]
@@ -295,6 +453,68 @@ mod tests {
         }
         assert_eq!(t.take(six("2001:db8::3"), 5000), Some(8));
         assert_eq!(t.ids(), [0, 1, 3, 4, 5, 6, 7, 8]);
+    }
+
+    /// A listener at its defaults, every seat held by a connection that
+    /// waits, `each` of an address.
+    fn full(each: u32) -> At {
+        let mut t = At::new();
+        t.2 = SeatLimits::default();
+        t.3.per_second = crate::api::EVICTIONS_PER_SECOND;
+        t.3.loopback = None;
+        for n in 0..512u32 {
+            t.take(ip((n / each) as u8), 0);
+        }
+        t
+    }
+
+    /// Eight addresses hold everything, or more of them with fewer each;
+    /// strangers come from fresh addresses, twenty a second, and time out after 15 s; an honest
+    /// newcomer comes once a second.
+    #[tokio::test]
+    async fn strangers_do_not_use_up_an_honest_newcomers_turn() {
+        for each in [64, 7] {
+            assert_eq!(lost_among_strangers(full(each)), 0, "{each}");
+        }
+    }
+
+    fn lost_among_strangers(mut t: At) -> u32 {
+        let (mut lost, mut there) = (0, std::collections::VecDeque::new());
+        for n in 0..1200u32 {
+            let ms = 2000 + u64::from(n) * 50;
+            let stranger = IpAddr::from([198, 18, (n >> 8) as u8, n as u8]);
+            there.push_back(t.take(stranger, ms));
+            if there.len() > 300 {
+                t.leave(there.pop_front().flatten());
+            }
+            if n % 20 == 19 {
+                let came = t.take(ip(150 + (n / 20) as u8), ms);
+                lost += u32::from(came.is_none());
+                t.leave(came);
+            }
+        }
+        lost
+    }
+
+    #[tokio::test]
+    async fn loopback_has_seats_of_its_own() {
+        let local = IpAddr::from([127, 0, 0, 1]);
+        // As many addresses as there are seats, one connection each.
+        let mut t = At::new();
+        t.2 = SeatLimits::default();
+        t.3.loopback = None;
+        for n in 0..600u32 {
+            t.take(IpAddr::from([198, 18, (n >> 8) as u8, n as u8]), 0);
+        }
+        let held = t.0.seats.total();
+        for ms in 0..4 {
+            assert!(t.take(local, 10_000 + ms).is_some(), "{ms}");
+        }
+        assert_eq!((held, t.0.seats.total()), (508, 512));
+        // Nor does a stranger get one back from it.
+        for n in 0..50 {
+            assert_eq!(t.take(ip(n), 20_000), None);
+        }
     }
 
     #[tokio::test]

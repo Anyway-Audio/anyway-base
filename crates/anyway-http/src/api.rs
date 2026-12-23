@@ -44,9 +44,25 @@
 //!   addresses could throw everybody out;
 //! - when it has waited [`IDLE_PROTECTED`], so that a client that has just
 //!   connected has time to ask;
-//! - [`EVICTIONS_PER_SECOND`] times in a second at most;
+//! - from an address that holds fewer than 8, [`EVICTIONS_PER_SECOND`]
+//!   times in a second for one newcomer's address (an IPv6 /64 counts as
+//!   one) and 16 times that for all newcomers together that hold no seat,
+//!   and again for all that hold some. From one that holds 8 or more there
+//!   is no such limit;
 //! - and never while its request is being answered, nor once it is a
 //!   WebSocket.
+//!
+//! A connection waits until the first byte of a request. From then on it
+//! has the reader's deadlines ([`crate::io::READ_TIMEOUT`] for the head,
+//! again for the body), and gives its seat up only if no connection that
+//! waits can, and only of an address that holds 8 or more: a byte and then
+//! silence is no way to keep seats. It is told 503.
+//!
+//! **Loopback has seats of its own** ([`Server::loopback_seats`]), which
+//! no other address gets, so that the machine's own page and tools are let
+//! in when others have taken all the rest. What counts is the address of
+//! the peer, never what a header says: behind a proxy on the same machine
+//! everybody is loopback.
 //!
 //! What stays possible: as many addresses as there are seats, one
 //! connection each, keep newcomers out for as long as they come back
@@ -61,7 +77,11 @@
 //! that has run for [`HANDLER_SLOW`] is counted ([`Counts::slow_now`]).
 //! While every place is held by such a one the service hangs: that is
 //! reported once ([`Server::slow_handlers`]), and every request, also one
-//! that waits for its turn, is answered 503 at once, until one ends.
+//! that waits for its turn, is answered 503 at once, until one ends. So a
+//! request that a client may make, and whose answer can really take 5 s,
+//! lets any client that makes 16 of them have everybody told 503: give
+//! such work a place of its own and answer at once (202, say), or raise
+//! both numbers.
 //!
 //! **What was turned away** is counted: [`Server::counters`].
 //!
@@ -80,7 +100,7 @@ use std::prelude::rust_2024::*;
 use std::sync::Arc;
 #[cfg(feature = "tls")]
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::task::Poll;
 use std::time::Duration;
 
@@ -94,7 +114,7 @@ use crate::handlers::Handlers;
 pub use crate::handlers::SlowHandler;
 use crate::head::{Response, encode, reason};
 use crate::hosts::HostList;
-use crate::io::{Pieces, ReadError, read_unchecked, write_all};
+use crate::io::{Pieces, ReadError, read_telling, write_all};
 use crate::peers::PeerFilter;
 use crate::places::{Eviction, Places, Seat};
 use crate::prefix::canonical;
@@ -116,9 +136,9 @@ pub const REFUSAL_DRAIN_BYTES: usize = 16 * 1024;
 /// closed for a newcomer: time for a client that has just connected, or has
 /// just had an answer, to ask ([`Server::evictions`]).
 pub const IDLE_PROTECTED: Duration = Duration::from_secs(1);
-/// The most connections closed for newcomers in one second
-/// ([`Server::evictions`]).
-pub const EVICTIONS_PER_SECOND: u32 = 8;
+/// The most connections of addresses that hold only a few that are closed
+/// in one second for the newcomers of one address ([`Server::evictions`]).
+pub const EVICTIONS_PER_SECOND: u32 = 4;
 /// How many answers of the service are worked out at once
 /// ([`Server::handlers`]).
 pub const MAX_HANDLERS: usize = 16;
@@ -363,6 +383,7 @@ impl<S: Service> Server<S> {
                 eviction: Eviction {
                     after: IDLE_PROTECTED,
                     per_second: EVICTIONS_PER_SECOND,
+                    loopback: None,
                 },
                 handlers: Handlers::new(MAX_HANDLERS, HANDLER_SLOW),
                 refusing: Arc::new(AtomicUsize::new(0)),
@@ -402,11 +423,21 @@ impl<S: Service> Server<S> {
 
     /// When a connection that waits for a request may be closed for a
     /// newcomer: once it has waited `after` (default [`IDLE_PROTECTED`]),
-    /// and at most `per_second` in one second (default
-    /// [`EVICTIONS_PER_SECOND`]). With 0 none is: with every seat taken a
-    /// newcomer is told 503.
+    /// and, where its address holds only a few, at most `per_second` in one
+    /// second for the newcomers of one address (default
+    /// [`EVICTIONS_PER_SECOND`]; for all together 16 times that, twice: see the module). With 0
+    /// none ever is: with every seat taken a newcomer is told 503.
     pub fn evictions(mut self, after: Duration, per_second: u32) -> Server<S> {
-        self.ctx.eviction = Eviction { after, per_second };
+        self.ctx.eviction.after = after;
+        self.ctx.eviction.per_second = per_second;
+        self
+    }
+
+    /// How many of the seats only loopback gets (default 4, but never more
+    /// than one in eight of them all). It may take the others' too. At
+    /// least one stays for the others.
+    pub fn loopback_seats(mut self, own: usize) -> Server<S> {
+        self.ctx.eviction.loopback = Some(own);
         self
     }
 
@@ -681,8 +712,13 @@ async fn requests<S: Service>(
         // Waiting for a request: the seat may go to another, and then the
         // connection closes.
         seat.idle();
+        let begun = AtomicBool::new(false);
         let read = {
-            let mut read = std::pin::pin!(read_unchecked(stream, &mut carry));
+            let tell = || {
+                begun.store(true, Ordering::Relaxed);
+                seat.arriving();
+            };
+            let mut read = std::pin::pin!(read_telling(stream, &mut carry, tell));
             let mut wanted = std::pin::pin!(seat.wanted());
             // The request first: one that is there is answered.
             std::future::poll_fn(|cx| {
@@ -690,7 +726,11 @@ async fn requests<S: Service>(
                     return Poll::Ready(read);
                 }
                 let gone = wanted.as_mut().poll(cx);
-                gone.map(|()| Err(ReadError::Closed))
+                // One that has begun to ask is told; an idle one is closed.
+                gone.map(|()| match begun.load(Ordering::Relaxed) {
+                    true => Err(ReadError::Refused(503)),
+                    false => Err(ReadError::Closed),
+                })
             })
             .await
         };
