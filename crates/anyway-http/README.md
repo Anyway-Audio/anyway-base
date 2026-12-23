@@ -164,7 +164,7 @@ refused.
 - `Session` keeps one connection for a caller that asks one host many
   times. It may send a `GET` once more, on a new connection, when the kept
   one had been closed; a request that changes something always gets a new
-  connection and is never sent twice.
+  connection, which is not used again, and is never sent twice.
 
 How many calls run at once is the caller's, and so is JSON: weigh a text
 before it becomes a tree of values, which can take a hundred times its

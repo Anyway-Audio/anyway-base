@@ -63,7 +63,9 @@ impl Session {
         if !request.url.same_origin(&self.origin) {
             return Err(Error::BadRequest);
         }
-        let text = plain(&request, "")?;
+        // After any other this connection is not used again.
+        let keeps = request.is_safe();
+        let text = plain(&request, if keeps { "" } else { "Connection: close\r\n" })?;
         let by = super::after(request.within);
         // Out of `self` while it is used: a call that is dropped half way
         // leaves none behind.
@@ -100,7 +102,14 @@ impl Session {
         let mut carry = Vec::new();
         let got = exchange(&mut stream, &mut carry, request, text, by, tell).await;
         match &got {
-            Ok(answer) if answer.head.keeps && carry.is_empty() => self.kept = Some(stream),
+            // Not after a body. A server may answer, and refuse, before it
+            // has read that, and nothing on this side tells whether it
+            // ever will: the system takes a small one, and Windows one of
+            // any size, at once. What follows would wait behind it, or be
+            // answered by what the server made of it.
+            Ok(answer) if request.is_safe() && answer.head.keeps && carry.is_empty() => {
+                self.kept = Some(stream);
+            }
             _ => stream.close(by).await,
         }
         got
