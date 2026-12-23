@@ -156,6 +156,14 @@ fn has_token(value: &str, token: &str) -> bool {
 /// Parses a complete head (through its blank line). `Err` is the status to
 /// refuse it with.
 pub fn parse_head(head: &[u8]) -> Result<(UncheckedRequest, usize), u16> {
+    parse_head_within(head, MAX_BODY_BYTES)
+}
+
+/// [`parse_head`], refusing a body longer than `longest`.
+pub(crate) fn parse_head_within(
+    head: &[u8],
+    longest: usize,
+) -> Result<(UncheckedRequest, usize), u16> {
     let mut headers = [httparse::EMPTY_HEADER; MAX_HEADERS];
     let mut parsed = httparse::Request::new(&mut headers);
     match parsed.parse(head) {
@@ -256,7 +264,7 @@ pub fn parse_head(head: &[u8]) -> Result<(UncheckedRequest, usize), u16> {
         r.websocket_key = Some(key.filter(|k| !k.is_empty()).ok_or(400u16)?);
     }
     let length = length.unwrap_or(0);
-    if length > MAX_BODY_BYTES {
+    if length > longest {
         return Err(413);
     }
     Ok((r, length))

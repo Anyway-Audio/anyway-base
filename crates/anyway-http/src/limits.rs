@@ -3,8 +3,19 @@
 
 //! What an API's server may hold at once ([`Limits`]), all of it set at its
 //! start, so that a program can keep it to a memory budget.
+//!
+//! **The bodies of requests share so many bytes** ([`Limits::bodies`]). A
+//! body is charged for what its buffer takes as it arrives, not for the
+//! length it announces. One host may have a quarter of them (an IPv6 /64
+//! counts as 16 hosts), and one body at least. When there are no more, a
+//! body that comes slowly gives way: first one of which nothing came for a
+//! second, then one that has taken over two, of the host that has the most
+//! (and no less than the newcomer's).
+//! Its request is told 503. When none is slow, the newcomer is. One that is
+//! whole gives way to nobody: its answer is being worked out.
 
 use crate::api::{LOOPBACK_HANDSHAKES, MAX_HANDLERS, MAX_HANDSHAKES, MAX_HANDSHAKES_PER_ADDRESS};
+use crate::head::MAX_BODY_BYTES;
 use crate::seats::SeatLimits;
 
 /// What one connection with a seat takes, in bytes, at most: under TLS,
@@ -35,6 +46,13 @@ pub struct Limits {
     /// The places among them that only loopback gets, beside
     /// [`Limits::waiting`].
     pub waiting_loopback: usize,
+    /// The longest body of a request, in bytes; a longer one is 413
+    /// (default [`crate::head::MAX_BODY_BYTES`]).
+    pub body: usize,
+    /// What the bodies of all requests together may take, from their first
+    /// byte until the service has answered (at least one
+    /// [`Limits::body`]).
+    pub bodies: usize,
 }
 
 impl Default for Limits {
@@ -45,6 +63,8 @@ impl Default for Limits {
             waiting: MAX_HANDSHAKES,
             waiting_per_address: MAX_HANDSHAKES_PER_ADDRESS,
             waiting_loopback: LOOPBACK_HANDSHAKES,
+            body: MAX_BODY_BYTES,
+            bodies: 8_000_000,
         }
     }
 }
@@ -59,7 +79,11 @@ impl Limits {
     pub fn memory(&self) -> usize {
         let seats = self.seats.unwrap_or_default().total;
         let waiting = self.waiting.saturating_add(self.waiting_loopback);
-        let sums = [(seats, SEAT_BYTES), (waiting, WAITING_BYTES)];
+        let sums = [
+            (seats, SEAT_BYTES),
+            (waiting, WAITING_BYTES),
+            (1, self.bodies.max(self.body)),
+        ];
         sums.iter().fold(0, |all, (n, each)| {
             all.saturating_add(n.saturating_mul(*each))
         })

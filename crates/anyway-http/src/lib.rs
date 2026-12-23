@@ -34,6 +34,8 @@ pub mod page;
 pub mod peers;
 #[cfg(feature = "tokio")]
 mod places;
+#[cfg(feature = "tokio")]
+mod pot;
 pub mod prefix;
 pub mod seats;
 #[cfg(feature = "self-signed")]

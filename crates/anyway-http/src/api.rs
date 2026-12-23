@@ -136,11 +136,12 @@ use crate::handlers::Handlers;
 pub use crate::handlers::SlowHandler;
 use crate::head::{Response, encode, reason};
 use crate::hosts::HostList;
-use crate::io::{Pieces, ReadError, read_telling, write_all};
+use crate::io::{NO_MEMORY, Pieces, Stop, read_within, write_all};
 pub use crate::limits::Limits;
 use crate::peers::PeerFilter;
 pub use crate::places::SocketLimit;
 use crate::places::{Eviction, Places, Seat, Sockets};
+use crate::pot::Pot;
 use crate::prefix::canonical;
 use crate::seats::SeatLimits;
 #[cfg(feature = "tls")]
@@ -266,6 +267,7 @@ struct Counting {
     peers: AtomicU64,
     seats: AtomicU64,
     requests: AtomicU64,
+    bodies: AtomicU64,
     websockets: AtomicU64,
     evicted: AtomicU64,
     handshakes: AtomicU64,
@@ -284,6 +286,9 @@ pub struct Counts {
     /// guard, for want of a token that allows them, or because the service
     /// hangs.
     pub requests: u64,
+    /// Those of them told 503 for want of memory for their body
+    /// ([`Limits::bodies`]).
+    pub bodies: u64,
     /// WebSockets refused because there were as many as there may be.
     pub websockets: u64,
     /// Connections waiting for a request that were closed for a newcomer.
@@ -315,6 +320,7 @@ impl Counters {
             peers: of(&self.counting.peers),
             seats: of(&self.counting.seats),
             requests: of(&self.counting.requests),
+            bodies: of(&self.counting.bodies),
             websockets: of(&self.counting.websockets),
             evicted: of(&self.counting.evicted),
             handshakes: of(&self.counting.handshakes),
@@ -499,6 +505,8 @@ struct Ctx<S> {
     refusals: Refusals,
     /// The service's answers being worked out.
     handlers: Handlers,
+    /// What the bodies of requests take.
+    bodies: Pot,
     refusing: Arc<AtomicUsize>,
     counters: Arc<Counting>,
 }
@@ -520,6 +528,7 @@ impl<S> Clone for Ctx<S> {
             sockets: self.sockets,
             refusals: self.refusals.clone(),
             handlers: self.handlers.clone(),
+            bodies: self.bodies.clone(),
             refusing: self.refusing.clone(),
             counters: self.counters.clone(),
         }
@@ -552,6 +561,7 @@ impl<S: Service> Server<S> {
                 },
                 refusals: Refusals::default(),
                 handlers: Handlers::new(Limits::default().handlers, HANDLER_SLOW),
+                bodies: Pot::new(Limits::default().bodies, Limits::default().body),
                 refusing: Arc::new(AtomicUsize::new(0)),
                 counters: Arc::default(),
             },
@@ -567,6 +577,7 @@ impl<S: Service> Server<S> {
             Arc::make_mut(&mut self.ctx.options).seats = seats;
         }
         self.ctx.limits = limits;
+        self.ctx.bodies = Pot::new(limits.bodies, limits.body);
         self.handlers(limits.handlers)
     }
 
@@ -1075,33 +1086,48 @@ async fn requests<S: Service>(
         // connection closes.
         seat.idle();
         let begun = AtomicBool::new(false);
+        let memory = ctx.bodies.hold(peer.ip());
         let read = {
             let tell = || {
                 begun.store(true, Ordering::Relaxed);
                 seat.arriving();
             };
-            let mut read = std::pin::pin!(read_telling(stream, &mut carry, tell));
+            let read = read_within(stream, &mut carry, ctx.limits.body, Some(&memory), tell);
+            let mut read = std::pin::pin!(read);
             let mut wanted = std::pin::pin!(seat.wanted());
+            let mut gives_way = std::pin::pin!(memory.wanted());
             // The request first: one that is there is answered.
             std::future::poll_fn(|cx| {
                 if let Poll::Ready(read) = read.as_mut().poll(cx) {
                     return Poll::Ready(read);
                 }
+                if gives_way.as_mut().poll(cx).is_ready() {
+                    return Poll::Ready(Err(Stop::Refused(503, NO_MEMORY)));
+                }
                 let gone = wanted.as_mut().poll(cx);
                 // One that has begun to ask is told; an idle one is closed.
                 gone.map(|()| match begun.load(Ordering::Relaxed) {
-                    true => Err(ReadError::Refused(503)),
-                    false => Err(ReadError::Closed),
+                    true => Err(Stop::Refused(503, reason(503))),
+                    false => Err(Stop::Closed),
                 })
             })
             .await
         };
         seat.busy();
+        // One that was told to give way as its last byte came is answered
+        // all the same.
+        memory.settle();
         let unchecked = match read {
             Ok(r) => r,
-            Err(ReadError::Closed) => return None,
-            Err(ReadError::Refused(status)) => {
-                let answer = ctx.service.refusal(status, reason(status));
+            Err(Stop::Closed) => return None,
+            Err(Stop::Refused(status, why)) => {
+                // Given back before the answer, which may take a while.
+                drop(memory);
+                let mut answer = ctx.service.refusal(status, why);
+                if why == NO_MEMORY {
+                    count(&ctx.counters.bodies);
+                    answer.headers.push(("Retry-After", "1".into()));
+                }
                 ctx.refuse(stream, answer).await;
                 return None;
             }
@@ -1138,7 +1164,11 @@ async fn requests<S: Service>(
             return Some((request, carry));
         }
         let asked = ctx.ask(request, peer, move |service, request| {
-            service.answer(&request, peer)
+            let answer = service.answer(&request, peer);
+            drop(request);
+            // The body's bytes were its request's.
+            drop(memory);
+            answer
         });
         let answer = match asked.await {
             Ok(answer) => answer,

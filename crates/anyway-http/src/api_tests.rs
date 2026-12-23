@@ -822,7 +822,7 @@ fn room_among_few_handshakes() {
 #[tokio::test]
 async fn limits_are_set_at_once() {
     let ordinary = Limits::default().memory();
-    assert!((20_000_000..26_000_000).contains(&ordinary), "{ordinary}");
+    assert!((30_000_000..36_000_000).contains(&ordinary), "{ordinary}");
     let limits = Limits {
         seats: Some(SeatLimits {
             per_address: 1,
@@ -839,5 +839,116 @@ async fn limits_are_set_at_once() {
     let _held = TcpStream::connect(at).await.unwrap();
     tokio::time::sleep(Duration::from_millis(50)).await;
     assert_eq!(status(&ask(at, LAST).await), "503");
+    task.abort();
+}
+
+/// A request with so long a body, and so much of it.
+fn post(target: &str, length: usize, sent: usize) -> String {
+    format!(
+        "POST {target} HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\n\
+         Content-Length: {length}\r\nConnection: close\r\n\r\n{}",
+        "x".repeat(sent)
+    )
+}
+
+/// Limits of so much for one body, and for all.
+fn bodies(body: usize, bodies: usize) -> Limits {
+    Limits {
+        body,
+        bodies,
+        ..Limits::default()
+    }
+}
+
+#[tokio::test]
+async fn a_body_has_a_limit_to_the_byte() {
+    let limits = bodies(20_000, 20_000);
+    let (at, _, task) = run(
+        Counting::default(),
+        |s| s.limits(limits),
+        ApiOptions::default(),
+    )
+    .await;
+    let whole = ask(at, &post("/x", 20_000, 20_000)).await;
+    assert_eq!(status(&whole), "200");
+    assert_eq!(status(&ask(at, &post("/x", 20_001, 0)).await), "413");
+    task.abort();
+}
+
+/// So many bytes for all bodies: one more is told why, and that it may try
+/// again. A length that is only announced takes nothing. What a client
+/// that goes held, and one that hung, is there again.
+#[tokio::test]
+async fn all_bodies_have_a_limit() {
+    let limits = bodies(20_000, 20_000);
+    let (at, counters, task) = run(
+        Counting::default(),
+        |s| s.limits(limits),
+        ApiOptions::default(),
+    )
+    .await;
+    let mut announced = Vec::new();
+    for _ in 0..5 {
+        let mut c = TcpStream::connect(at).await.unwrap();
+        c.write_all(post("/x", 20_000, 0).as_bytes()).await.unwrap();
+        announced.push(c);
+    }
+    drop(announced);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let mut half = TcpStream::connect(at).await.unwrap();
+    half.write_all(post("/x", 20_000, 19_999).as_bytes())
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let refused = ask(at, &post("/x", 1, 1)).await;
+    assert_eq!(status(&refused), "503");
+    assert!(refused.contains("\r\nRetry-After: 1\r\n"), "{refused}");
+    // No body, no memory for one: such a request is answered.
+    assert_eq!(status(&ask(at, LAST).await), "200");
+    let counts = counters.read();
+    assert_eq!((counts.bodies, counts.requests), (1, 1));
+    drop(half);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(status(&ask(at, &post("/x", 20_000, 20_000)).await), "200");
+
+    // One that has stopped gives way, and is told.
+    let mut stopped = TcpStream::connect(at).await.unwrap();
+    stopped
+        .write_all(post("/x", 20_000, 19_999).as_bytes())
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert_eq!(status(&ask(at, &post("/x", 20_000, 20_000)).await), "200");
+    let mut told = String::new();
+    stopped.read_to_string(&mut told).await.unwrap();
+    assert_eq!(status(&told), "503");
+    assert_eq!(counters.read().bodies, 2);
+    task.abort();
+}
+
+/// The bytes of a body are held until its answer is worked out, and given
+/// back after a panic.
+#[tokio::test]
+async fn a_body_is_held_until_the_service_is_done() {
+    let limits = bodies(20_000, 20_000);
+    let (at, _, task) = run(Waits::new(), |s| s.limits(limits), ApiOptions::default()).await;
+    for _ in 0..3 {
+        assert_eq!(
+            status(&ask(at, &post("/panic", 20_000, 20_000)).await),
+            "500"
+        );
+    }
+    let mut gone = TcpStream::connect(at).await.unwrap();
+    gone.write_all(post("/wait", 20_000, 20_000).as_bytes())
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    // Its client goes; the service has the body still.
+    drop(gone);
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    assert_eq!(status(&ask(at, &post("/x", 1, 1)).await), "503");
+    assert_eq!(status(&ask(at, &get("/go")).await), "200");
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(status(&ask(at, &post("/x", 1, 1)).await), "200");
     task.abort();
 }
