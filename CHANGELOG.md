@@ -37,8 +37,9 @@ repository and are in
   that has waited longest for a request is closed for a newcomer, where
   the newcomer was told 503: not before it has waited 1 s, only of an
   address that holds two more than the newcomer's, and within a budget
-  where that holds only a few (`Server::evictions`). A connection waits
-  until the first byte of a request. A few seats are loopback's alone
+  where that holds only a few (`Server::evictions`). A request that has
+  begun gives way after those that wait, when it stops or takes over two
+  seconds. A few seats are loopback's alone
   (`Server::loopback_seats`).
 - `anyway-http`: `Server::counters` counts what a listener turned away:
   peers, connections, requests, handshakes, and connections closed for

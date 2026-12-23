@@ -5,6 +5,7 @@ use super::*;
 use std::sync::Mutex;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
+use tokio::time::timeout;
 
 /// A service that counts what reaches it, and has a WebSocket at `/ws`.
 #[derive(Default)]
@@ -587,4 +588,31 @@ fn room_among_the_handshakes() {
     known.known = true;
     let held = vec![known; MAX_HANDSHAKES];
     assert_eq!(room(&held, ip(2), true), Room::None);
+}
+
+/// One byte and then silence: closed for a newcomer, and told why.
+#[tokio::test]
+async fn a_request_that_stops_gives_way() {
+    let after = Duration::from_millis(200);
+    let mut options = ApiOptions::default();
+    options.seats.total = 3;
+    let (at, _, task) = run(Counting::default(), |s| s.evictions(after, 100), options).await;
+    let mut held = Vec::new();
+    for _ in 0..3 {
+        let mut c = TcpStream::connect(at).await.unwrap();
+        c.write_all(b"G").await.unwrap();
+        held.push(c);
+    }
+    tokio::time::sleep(after * 3).await;
+    let Some(mut newcomer) = from("127.0.0.2", at).await else {
+        return;
+    };
+    assert_eq!(next(&mut newcomer, GET).await.as_deref(), Some("200"));
+    let mut said = String::new();
+    held[0].read_to_string(&mut said).await.unwrap();
+    assert_eq!(status(&said), "503", "{said}");
+    // The others go on: told nothing, until their own time is up.
+    let more = timeout(after, held[1].read_u8()).await;
+    assert!(more.is_err(), "{more:?}");
+    task.abort();
 }
