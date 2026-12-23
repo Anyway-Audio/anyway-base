@@ -27,6 +27,8 @@ pub mod hosts;
 #[cfg(feature = "tokio")]
 pub mod io;
 #[cfg(feature = "tokio")]
+mod limits;
+#[cfg(feature = "tokio")]
 pub mod page;
 #[cfg(feature = "tokio")]
 pub mod peers;

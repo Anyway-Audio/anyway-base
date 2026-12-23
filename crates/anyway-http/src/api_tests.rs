@@ -542,6 +542,13 @@ async fn a_request_that_arrives_slowly_is_answered() {
 #[cfg(feature = "tls")]
 #[test]
 fn room_among_the_handshakes() {
+    let limits = Limits::default();
+    let (places, share, loopback) = (
+        limits.waiting,
+        limits.waiting_per_address,
+        limits.waiting_loopback,
+    );
+    let room = |held: &[Held], ip, known| room(&limits, held, ip, known);
     use std::net::IpAddr;
     let ip = |n: usize| IpAddr::from([198, 18, (n >> 8) as u8, n as u8]);
     let one = |n: usize| Held {
@@ -556,7 +563,7 @@ fn room_among_the_handshakes() {
         ..one(n)
     };
     // An address at its share: its own oldest slow one, else nobody.
-    let mut held = vec![one(1); MAX_HANDSHAKES_PER_ADDRESS];
+    let mut held = vec![one(1); share];
     assert_eq!(room(&held, ip(2), false), Room::Free);
     assert_eq!(room(&held, ip(1), false), Room::None);
     held[3].silent = true;
@@ -565,9 +572,9 @@ fn room_among_the_handshakes() {
 
     // The review's case: four addresses that were served once, and then
     // fill every place. Whoever comes, they give way, the latest first.
-    let crowd: Vec<_> = (0..MAX_HANDSHAKES).map(|n| known(n % 4)).collect();
+    let crowd: Vec<_> = (0..places).map(|n| known(n % 4)).collect();
     for newcomer in [true, false] {
-        assert_eq!(room(&crowd, ip(9), newcomer), Room::Of(MAX_HANDSHAKES - 1));
+        assert_eq!(room(&crowd, ip(9), newcomer), Room::Of(places - 1));
     }
     // Among equal crowds strangers do first.
     let mut mixed = crowd.clone();
@@ -575,25 +582,22 @@ fn room_among_the_handshakes() {
         .iter_mut()
         .filter(|h| h.ip == ip(1))
         .for_each(|h| h.known = false);
-    assert_eq!(room(&mixed, ip(9), false), Room::Of(MAX_HANDSHAKES - 3));
+    assert_eq!(room(&mixed, ip(9), false), Room::Of(places - 3));
     // The shape: as many addresses as there are places keep a new client
     // out; one fewer, and it gets in.
-    for (addresses, wanted) in [
-        (MAX_HANDSHAKES, Room::None),
-        (MAX_HANDSHAKES - 1, Room::Of(MAX_HANDSHAKES - 1)),
-    ] {
-        let held: Vec<_> = (0..MAX_HANDSHAKES).map(|n| known(n % addresses)).collect();
+    for (addresses, wanted) in [(places, Room::None), (places - 1, Room::Of(places - 1))] {
+        let held: Vec<_> = (0..places).map(|n| known(n % addresses)).collect();
         assert_eq!(room(&held, ip(1000), false), wanted, "{addresses}");
     }
     // Not for one that has nearly as many.
-    let mut even: Vec<_> = (0..MAX_HANDSHAKES).map(|n| known(n / 2)).collect();
+    let mut even: Vec<_> = (0..places).map(|n| known(n / 2)).collect();
     assert_eq!(room(&even, ip(0), true), Room::None);
     even[7].slow = true;
     assert_eq!(room(&even, ip(0), false), Room::Of(7));
 
     // Everybody has one: only a known newcomer gets a place, a stranger's.
-    let mut held: Vec<_> = (0..MAX_HANDSHAKES).map(one).collect();
-    let last = MAX_HANDSHAKES - 1;
+    let mut held: Vec<_> = (0..places).map(one).collect();
+    let last = places - 1;
     assert_eq!(room(&held, ip(1000), false), Room::None);
     held[last].known = true;
     assert_eq!(room(&held, ip(1000), true), Room::Of(last - 1));
@@ -602,7 +606,7 @@ fn room_among_the_handshakes() {
     held[5].known = true;
     assert_eq!(room(&held, ip(5), true), Room::None);
     held[5].known = false;
-    let all_known: Vec<_> = (0..MAX_HANDSHAKES).map(known).collect();
+    let all_known: Vec<_> = (0..places).map(known).collect();
     assert_eq!(room(&all_known, ip(1000), true), Room::None);
     // Slow ones go first, strangers' before.
     held[last].slow = true;
@@ -626,18 +630,18 @@ fn room_among_the_handshakes() {
         ip: local,
         ..known(0)
     };
-    let mut held = vec![here; LOOPBACK_HANDSHAKES];
+    let mut held = vec![here; loopback];
     assert_eq!(room(&held, ip(1), false), Room::Free);
     assert_eq!(
         room(&held, IpAddr::from([127, 0, 0, 2]), true),
-        Room::Of(LOOPBACK_HANDSHAKES - 1)
+        Room::Of(loopback - 1)
     );
     held.extend(&all_known);
     assert_eq!(room(&held, ip(1000), true), Room::None);
 
     // An IPv6 /64 has half, and gives way among itself.
     let six = |net: u16, n: usize| IpAddr::from([0x2001, 0xdb8, 0, net, 0, 0, 0, n as u16]);
-    let mut held: Vec<_> = (0..MAX_HANDSHAKES / 2).map(one).collect();
+    let mut held: Vec<_> = (0..places / 2).map(one).collect();
     held.iter_mut()
         .enumerate()
         .for_each(|(n, h)| h.ip = six(1, n));
@@ -646,10 +650,10 @@ fn room_among_the_handshakes() {
     assert_eq!(room(&held, ip(1), false), Room::Free);
     // The shape: one machine with two prefixes fills both halves, and gives
     // way to every client of another; not to new ones of the same /64.
-    let mut held: Vec<_> = (0..MAX_HANDSHAKES).map(one).collect();
+    let mut held: Vec<_> = (0..places).map(one).collect();
     let of = |n: usize| six(1 + (n % 2) as u16, n);
     held.iter_mut().enumerate().for_each(|(n, h)| h.ip = of(n));
-    assert_eq!(room(&held, ip(1), false), Room::Of(MAX_HANDSHAKES - 1));
+    assert_eq!(room(&held, ip(1), false), Room::Of(places - 1));
     assert!(matches!(room(&held, six(3, 1), false), Room::Of(_)));
     assert_eq!(room(&held, six(1, 9999), false), Room::None);
 }
@@ -756,7 +760,7 @@ fn an_honest_site_has_waiting_places() {
     let mut held: Vec<Held> = Vec::new();
     for client in 1..=50 {
         for _ in 0..6 {
-            let of = match room(&held, six(client), false) {
+            let of = match room(&Limits::default(), &held, six(client), false) {
                 Room::Free => None,
                 Room::Of(i) => Some(i),
                 Room::None => continue,
@@ -775,4 +779,65 @@ fn an_honest_site_has_waiting_places() {
         .map(|c| held.iter().filter(|h| h.ip == six(c)).count())
         .min();
     assert!(least >= Some(2), "{least:?} of {}", held.len());
+}
+
+/// The shape of a waiting place at other numbers than the defaults: a small
+/// device's.
+#[cfg(feature = "tls")]
+#[test]
+fn room_among_few_handshakes() {
+    let mut limits = Limits::default();
+    (limits.waiting, limits.waiting_per_address) = (16, 8);
+    limits.waiting_loopback = 4;
+    let ip = |n: usize| std::net::IpAddr::from([198, 18, 0, n as u8]);
+    let local = std::net::IpAddr::from([127, 0, 0, 1]);
+    let held = |addresses: usize| -> Vec<Held> {
+        let one = |n| Held {
+            ip: ip(n % addresses),
+            known: false,
+            silent: false,
+            turned: false,
+            slow: false,
+        };
+        (0..16).map(one).collect()
+    };
+    for (addresses, wanted) in [(16, Room::None), (15, Room::Of(15)), (2, Room::Of(15))] {
+        let got = room(&limits, &held(addresses), ip(200), false);
+        assert_eq!(got, wanted, "{addresses}");
+    }
+    assert_eq!(room(&limits, &held(1)[..8], ip(0), false), Room::None);
+    assert_eq!(room(&limits, &held(1)[..8], ip(1), false), Room::Free);
+    let mut all = held(16);
+    for _ in 0..4 {
+        assert_eq!(room(&limits, &all, local, true), Room::Free);
+        all.push(Held {
+            ip: local,
+            ..all[0]
+        });
+    }
+    assert_eq!(room(&limits, &all, local, true), Room::None);
+}
+
+/// The limits in one: seats, handlers, and what they come to.
+#[tokio::test]
+async fn limits_are_set_at_once() {
+    let ordinary = Limits::default().memory();
+    assert!((20_000_000..26_000_000).contains(&ordinary), "{ordinary}");
+    let limits = Limits {
+        seats: Some(SeatLimits {
+            per_address: 1,
+            ..SeatLimits::default()
+        }),
+        ..Limits::default()
+    };
+    let (at, _, task) = run(
+        Counting::default(),
+        |s| s.limits(limits),
+        ApiOptions::default(),
+    )
+    .await;
+    let _held = TcpStream::connect(at).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(status(&ask(at, LAST).await), "503");
+    task.abort();
 }

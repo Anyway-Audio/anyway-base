@@ -15,14 +15,14 @@
 //!    request gives its seat up, if the rule below allows; else 503.
 //!    On an HTTPS listener ([`Server::tls`]) a connection has no seat until
 //!    its TLS handshake is done. Until then it holds one of
-//!    [`MAX_HANDSHAKES`] places, at most [`MAX_HANDSHAKES_PER_ADDRESS`] of
+//!    [`Limits::waiting`] places, at most [`Limits::waiting_per_address`] of
 //!    its address, while it sends its first message, waits for its turn
 //!    ([`crate::tls`]: so many handshakes begin in a second) and does the
 //!    handshake, each in its time. With none left, one whose client is
 //!    slow is closed for the newcomer, or one of the address that has the
 //!    most, if that is two more than the newcomer's; else the newcomer is.
 //!    An address that was served lately goes before strangers, but holds
-//!    its places by the same rule. Loopback has [`LOOPBACK_HANDSHAKES`]
+//!    its places by the same rule. Loopback has [`Limits::waiting_loopback`]
 //!    of its own. So who opens connections and says nothing takes nobody's
 //!    seat.
 //! 3. **The reader** ([`crate::io::read_unchecked`]): the head and the body
@@ -88,7 +88,7 @@
 //!
 //! **Where the service runs.** [`Service::answer`] and [`Service::upgrade`]
 //! are called on the runtime's blocking threads, at most
-//! [`MAX_HANDLERS`] at once, so they may wait for a lock or write a file.
+//! [`Limits::handlers`] at once, so they may wait for a lock or write a file.
 //! The others wait, and addresses take turns: the next is a request of the
 //! one that has had none for the longest (an IPv6 /64 counts as 16).
 //! One that panics is a 500, and its connection ends. When the client goes,
@@ -137,6 +137,7 @@ pub use crate::handlers::SlowHandler;
 use crate::head::{Response, encode, reason};
 use crate::hosts::HostList;
 use crate::io::{Pieces, ReadError, read_telling, write_all};
+pub use crate::limits::Limits;
 use crate::peers::PeerFilter;
 pub use crate::places::SocketLimit;
 use crate::places::{Eviction, Places, Seat, Sockets};
@@ -166,22 +167,18 @@ pub const EVICTIONS_PER_SECOND: u32 = 4;
 pub const WEBSOCKETS_PER_ADDRESS: usize = 16;
 /// How often refused WebSockets are told of ([`Server::websocket_refusals`]).
 pub const REFUSALS_TOLD_EVERY: Duration = Duration::from_secs(10);
-/// How many answers of the service are worked out at once
-/// ([`Server::handlers`]).
-pub const MAX_HANDLERS: usize = 16;
 /// How long an answer of the service may take before it is counted as slow
 /// ([`Counts::slow`], [`Server::slow_handlers`]).
 pub const HANDLER_SLOW: Duration = Duration::from_secs(5);
 
-/// The most connections of one listener whose TLS handshake is not done,
-/// those that wait for their turn among them.
-#[cfg(feature = "tls")]
+/// The default of [`Limits::handlers`].
+pub const MAX_HANDLERS: usize = 16;
+/// The default of [`Limits::waiting`].
 pub const MAX_HANDSHAKES: usize = 256;
-/// The most of them from one address: as many as it has seats by default.
-#[cfg(feature = "tls")]
+/// The default of [`Limits::waiting_per_address`]: as many as an address
+/// has seats by default.
 pub const MAX_HANDSHAKES_PER_ADDRESS: usize = 64;
-/// The places that only loopback gets, beside [`MAX_HANDSHAKES`].
-#[cfg(feature = "tls")]
+/// The default of [`Limits::waiting_loopback`].
 pub const LOOPBACK_HANDSHAKES: usize = MAX_HANDSHAKES_PER_ADDRESS;
 /// How long a client's first message may take before its connection's place
 /// goes to a newcomer that finds none: some round trips of a LAN. (For the
@@ -406,7 +403,7 @@ struct Held {
 /// so taken by nobody, but a stranger's for the first of a known address.
 /// One that has had its turn gives way only when it is slow.
 #[cfg(feature = "tls")]
-fn room(held: &[Held], ip: std::net::IpAddr, known: bool) -> Room {
+fn room(limits: &Limits, held: &[Held], ip: std::net::IpAddr, known: bool) -> Room {
     use crate::prefix::{ipv6_subnet, neighbours, one_host};
     use std::cmp::Reverse;
     let local = ip.is_loopback();
@@ -429,13 +426,13 @@ fn room(held: &[Held], ip: std::net::IpAddr, known: bool) -> Room {
         true => (of_address(h.ip), mine),
         false => (of_host(h.ip), of_host(ip)),
     };
-    if mine >= MAX_HANDSHAKES_PER_ADDRESS {
+    if mine >= limits.waiting_per_address {
         let slow = ours().find(|(_, h)| h.ip == ip && (h.silent || h.slow));
         return slow.map_or(Room::None, |(i, _)| Room::Of(i));
     }
     let most = match local {
-        true => LOOPBACK_HANDSHAKES,
-        false => MAX_HANDSHAKES,
+        true => limits.waiting_loopback,
+        false => limits.waiting,
     };
     let near = ours().filter(|(_, h)| same(h)).count();
     let crowded = !local && ipv6_subnet(ip).is_some() && near >= most / 2;
@@ -486,6 +483,7 @@ pub struct Server<S> {
 /// What every connection of a server is served with.
 struct Ctx<S> {
     options: Arc<ApiOptions>,
+    limits: Limits,
     service: Arc<S>,
     reach: Reach,
     /// `Strict-Transport-Security`, when it is sent.
@@ -509,6 +507,7 @@ impl<S> Clone for Ctx<S> {
     fn clone(&self) -> Ctx<S> {
         Ctx {
             options: self.options.clone(),
+            limits: self.limits,
             service: self.service.clone(),
             reach: self.reach,
             hsts: self.hsts.clone(),
@@ -533,6 +532,7 @@ impl<S: Service> Server<S> {
         Server {
             ctx: Ctx {
                 options: Arc::new(options),
+                limits: Limits::default(),
                 service,
                 reach: Reach::Narrow,
                 hsts: None,
@@ -551,7 +551,7 @@ impl<S: Service> Server<S> {
                     per_address: WEBSOCKETS_PER_ADDRESS,
                 },
                 refusals: Refusals::default(),
-                handlers: Handlers::new(MAX_HANDLERS, HANDLER_SLOW),
+                handlers: Handlers::new(Limits::default().handlers, HANDLER_SLOW),
                 refusing: Arc::new(AtomicUsize::new(0)),
                 counters: Arc::default(),
             },
@@ -560,10 +560,21 @@ impl<S: Service> Server<S> {
         }
     }
 
+    /// What the server may hold at once. [`Limits::memory`] says what that
+    /// comes to.
+    pub fn limits(mut self, limits: Limits) -> Server<S> {
+        if let Some(seats) = limits.seats {
+            Arc::make_mut(&mut self.ctx.options).seats = seats;
+        }
+        self.ctx.limits = limits;
+        self.handlers(limits.handlers)
+    }
+
     /// How many answers of the service are worked out at once, at least 1
-    /// (default [`MAX_HANDLERS`]). Each has a thread of the runtime's
-    /// blocking pool, with its stack, while it runs.
+    /// ([`Limits::handlers`], which this sets). Each has a thread of the
+    /// runtime's blocking pool, with its stack, while it runs.
     pub fn handlers(mut self, most: usize) -> Server<S> {
+        self.ctx.limits.handlers = most;
         self.ctx.handlers.set_most(most);
         self
     }
@@ -702,7 +713,7 @@ impl<S: Service> Server<S> {
                 // usual one to a few dozen, which are left alone. A higher
                 // one could fill every place with them.
                 let turned = |p: &&Shaking| p.phase == Phase::Rest;
-                let many = held.places.iter().filter(turned).count() > MAX_HANDSHAKES / 2;
+                let many = held.places.iter().filter(turned).count() > ctx.limits.waiting / 2;
                 let of = held.places.iter().map(|p| Held {
                     ip: p.ip,
                     known: p.known,
@@ -715,7 +726,7 @@ impl<S: Service> Server<S> {
                     },
                 });
                 let of: Vec<_> = of.collect();
-                match room(&of, ip, known) {
+                match room(&ctx.limits, &of, ip, known) {
                     Room::Free => {}
                     Room::Of(i) => {
                         held.places.remove(i).task.abort();

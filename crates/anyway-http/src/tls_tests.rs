@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Chase Fiore
 
 use super::*;
-use crate::api::{ApiOptions, MAX_HANDSHAKES_PER_ADDRESS, Server};
+use crate::api::{ApiOptions, Limits, Server};
 use crate::guard::Request;
 use crate::head::Response;
 use crate::page::{File, Pool, Upgraded, WebOptions};
@@ -278,7 +278,7 @@ async fn silent_clients_take_nobodys_seat() {
     options.seats.total = 1;
     let (at, task) = listen(tls, options).await;
     let mut held = Vec::new();
-    for i in 0..3 * MAX_HANDSHAKES_PER_ADDRESS {
+    for i in 0..3 * Limits::default().waiting_per_address {
         let mut c = TcpStream::connect(at).await.unwrap();
         if i % 2 == 0 {
             c.write_all(&[0x16, 3, 1, 1, 0, 1]).await.unwrap();
