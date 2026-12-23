@@ -1,0 +1,54 @@
+# The HTTP and WebSocket client
+
+What `anyway-http`'s feature `client` will do and why. Written 2026-12-22,
+before it is built. Its first user is Anyway Control's NMOS controller
+(a registry, a Node, an IS-05 device, a transport file); the fetching of
+an authorization server's keys (`auth`) moves onto the same reader.
+
+**Shape.** Off by default. `client` needs `tokio`, `ring` (random bytes and
+the hash of the WebSocket handshake) and `base64ct`; with `tls` on as well
+it speaks `https` and `wss`. One request, one future, one deadline:
+
+```text
+let client = Client::new(admits);              // which addresses it may call
+let answer = client.send(Request::get(url).limit(1 << 20).within(5 s)).await?;
+let opened = client.websocket(Request::get(url)).await?;   // the stream, and bytes read past the head
+```
+
+There is no hidden pool. A `Session` keeps one connection to one origin for
+a caller that asks many times (a walk of 100 pages against a listener that
+takes 10 TLS handshakes a second). It repeats a `GET` once if a kept
+connection turns out closed before a byte of the answer; anything that
+changes something always gets a new connection and is never sent twice.
+
+| Rule | How |
+|---|---|
+| Every read bounded | Head 16 KiB and 64 fields, at most four interim (1xx) answers, the body by the call's own limit. Over it: `TooLarge`, **with the head**, since a mirror goes on by its `X-Paging-Until`. No compression is asked for, and an answer with any is refused |
+| Every wait bounded | One deadline for the whole call, look-up to last byte; the connection has its own, shorter one. `heard` tells when the connection stands and when the first byte comes |
+| Where it connects | Every address passes the caller's `admits` right before the connection, after any look-up, so a name cannot lead inside. An address literal is used as given, with the zone of its link |
+| Names | A `Url` may carry the address found for it (DNS-SD gives both); then nothing is looked up. Otherwise the caller's `Names`; without one a name is refused. `SystemNames` asks the system and refuses `.local`. Resolved once, and pinned for the request |
+| `Host` and SNI | From the URL, never from the address connected to; an IP literal sends no SNI and must be in the certificate |
+| Redirects | **None is followed**, not to the same host either: the caller gets the 3xx. A device's API has none, and "same host" has too many edges |
+| TLS | rustls with ring, 1.2 and 1.3 as the server; only the roots, or the pins (SHA-256 of a certificate's public key, for one host), that the operator names. Never the system's list |
+| Tokens | A `Secret`; refused before connecting unless the URL is `https` or `wss`, and never printed |
+| Proxies | The environment is not read |
+| Request smuggling | Method, target and header values are checked as the server checks them; `Host`, `Content-Length` and `Connection` are written here only |
+| Ambiguous answers | Two lengths, a length and `Transfer-Encoding`, any coding but `chunked`, a short body: refused |
+| The end | `close_notify` and shutdown, for at most 250 ms; a dropped future closes the socket |
+
+**WebSocket.** The client makes the connection and the handshake (a random
+key, `Sec-WebSocket-Accept` checked, only a subprotocol that was asked for,
+no extension taken) and gives the stream and what was read past the head.
+Frames are the caller's, as on the server's side (`tokio-tungstenite` in
+Control), and so are their limits.
+
+**What the caller owes.** JSON is weighed before it becomes a tree of
+values; how many calls run at once is the caller's.
+
+**Shared.** `auth/keys.rs` has a small client of its own today (URL, answer,
+chunked). Its reader becomes the module `answer`, used by both.
+
+**Not here.** HTTP/2, cookies, proxies, client certificates, a general
+connection pool. `anyway-dns` cannot yet look up one host name (its browser
+gives a service's addresses), so `.local` works only for what a browse has
+found, with its address carried in the `Url`.
