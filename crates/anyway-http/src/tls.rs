@@ -30,6 +30,30 @@
 //! asks for an RSA and an ECDSA one. Each connection gets the first its
 //! client can check. [`Tls::replace`] changes them while the listener runs.
 //!
+//! **How many handshakes.** Each costs the device a signature, with an RSA
+//! key some 11 to 15 ms of a small ARM core, and who asks for one pays
+//! nothing. So one [`Tls`] begins at most [`HANDSHAKES_PER_SECOND`], and
+//! [`HANDSHAKES_AT_ONCE`] after a quiet time ([`Tls::with_limit`]),
+//! whatever the number of its listeners. A connection's turn is taken when
+//! its first message is there and before anything is computed for it; one
+//! that says nothing takes none, and one turn is for one connection, also
+//! when it is asked to begin again. Past the limit a connection waits. The
+//! turns go
+//!
+//! - to the addresses that lately (10 minutes) finished a handshake and had
+//!   a good request answered before all others, but for every fourth turn;
+//! - among these and among those, to the address whose last turn is the
+//!   longest ago, so one that asks much delays mostly itself;
+//! - for loopback from a budget of its own of the same size.
+//!
+//! What stays possible: LAN addresses by the dozen that ask without end
+//! make a stranger wait for all of theirs, some fifty of them 5 s at 10 a
+//! second, and hundreds longer than it is given (10 s on an API listener,
+//! what is left of 5 s on a page's). An address that was served lately
+//! still gets through, until as many as these have been served too. A
+//! registry, which hundreds of nodes come back to after a power cut, wants
+//! a higher limit: 100 a second, say.
+//!
 //! **HSTS** is off until asked for ([`Hsts`]), as it can lock a browser
 //! out of a device.
 
@@ -50,11 +74,25 @@ use rustls::{ServerConfig, SignatureAlgorithm, SupportedCipherSuite};
 use tokio::net::TcpStream;
 
 use crate::conn::Conn;
+use crate::turns::Turns;
 
-/// How long a client has, from the accept, to finish its TLS handshake on
-/// an API listener. A page listener counts the handshake in its
+/// How long a client of an API listener has to send its first message,
+/// from the accept, and again to finish its handshake, from its turn. A
+/// page listener counts both, and the wait between them, in its
 /// [`crate::page::WebOptions::head_timeout`].
 pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long a connection of an API listener waits for its turn.
+pub const TURN_TIMEOUT: Duration = Duration::from_secs(10);
+/// The most handshakes begun in one second ([`Tls::with_limit`]).
+pub const HANDSHAKES_PER_SECOND: u32 = 10;
+/// The most handshakes begun at once after a quiet time
+/// ([`Tls::with_limit`]).
+pub const HANDSHAKES_AT_ONCE: u32 = 20;
+/// The most of a first message that is waited for before its turn: a
+/// ClientHello with a post-quantum key is under 2 KiB.
+const FIRST_MESSAGE_BYTES: usize = 4096;
+/// How often a first message begun is looked at again.
+const LOOK: Duration = Duration::from_millis(10);
 /// The most certificates and keys read from one file, in bytes.
 const MAX_PEM_BYTES: u64 = 256 * 1024;
 
@@ -103,8 +141,12 @@ fn provider() -> Arc<CryptoProvider> {
 pub enum TlsError {
     /// The file could not be read.
     Unreadable(io::ErrorKind),
+    /// The file could not be written.
+    Unwritable(io::ErrorKind),
     /// The key's file can be read by every user of this machine.
     KeyReadableByAll,
+    /// The key's file can be changed by its group or by every user.
+    KeyWritableByOthers,
     /// No certificate in the text, or a damaged one.
     BadCertificate,
     /// No private key in the text, or one of a kind not taken (taken:
@@ -124,6 +166,10 @@ impl fmt::Display for TlsError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             TlsError::Unreadable(kind) => return write!(f, "the file cannot be read: {kind}"),
+            TlsError::Unwritable(kind) => return write!(f, "the file cannot be written: {kind}"),
+            TlsError::KeyWritableByOthers => {
+                "the private key's file can be changed by others than its owner (chmod go-w)"
+            }
             TlsError::KeyReadableByAll => {
                 "the private key's file can be read by every user of this machine (chmod o-rwx)"
             }
@@ -146,6 +192,7 @@ impl std::error::Error for TlsError {}
 #[derive(Clone)]
 pub struct Identity {
     key: Arc<CertifiedKey>,
+    group_reads: bool,
 }
 
 impl fmt::Debug for Identity {
@@ -178,11 +225,27 @@ impl Identity {
     }
 
     /// From two PEM files the operator gives. On Unix a key's file that
-    /// every user may read is refused.
+    /// every user may read, or that others than its owner may write, is
+    /// refused; one that its group may read is taken
+    /// ([`Identity::key_readable_by_group`]).
+    ///
+    /// **On Windows nothing of that is checked**: who may read the file is
+    /// for its installer to see to.
     pub fn from_files(chain: &Path, key: &Path) -> Result<Identity, TlsError> {
-        let chain = read(chain, false)?;
-        let key = read(key, true)?;
-        Identity::from_pem(&chain, &key)
+        let (chain, _) = read(chain, false)?;
+        let (key, group_reads) = read(key, true)?;
+        let identity = Identity::from_pem(&chain, &key)?;
+        Ok(Identity {
+            group_reads,
+            ..identity
+        })
+    }
+
+    /// Whether the key came from a file that its group may read, for the
+    /// program to warn of: right where a group exists for that, and else
+    /// a mistake.
+    pub fn key_readable_by_group(&self) -> bool {
+        self.group_reads
     }
 
     /// The same, sending `response` (an OCSP response, DER) to clients that
@@ -191,7 +254,10 @@ impl Identity {
     pub fn with_ocsp(self, response: Vec<u8>) -> Identity {
         let mut key = (*self.key).clone();
         key.ocsp = Some(response);
-        Identity { key: Arc::new(key) }
+        Identity {
+            key: Arc::new(key),
+            ..self
+        }
     }
 
     fn new(
@@ -207,25 +273,36 @@ impl Identity {
             .map_err(|_| TlsError::BadKey)?;
         let key = CertifiedKey::new(chain, key);
         match key.keys_match() {
-            Ok(()) => Ok(Identity { key: Arc::new(key) }),
+            Ok(()) => Ok(Identity {
+                key: Arc::new(key),
+                group_reads: false,
+            }),
             Err(rustls::Error::InconsistentKeys(_)) => Err(TlsError::KeyMismatch),
             Err(_) => Err(TlsError::BadCertificate),
         }
     }
 }
 
-fn read(path: &Path, secret: bool) -> Result<Vec<u8>, TlsError> {
+/// A file's bytes, and whether its group may read it (asked only of a
+/// `secret` one).
+fn read(path: &Path, secret: bool) -> Result<(Vec<u8>, bool), TlsError> {
     use std::io::Read;
     let unreadable = |e: io::Error| TlsError::Unreadable(e.kind());
     let file = std::fs::File::open(path).map_err(unreadable)?;
+    #[cfg_attr(not(unix), expect(unused_mut))]
+    let mut group_reads = false;
     // Asked of the open file, so that it is the one read.
     #[cfg(unix)]
     if secret {
         use std::os::unix::fs::PermissionsExt;
         let mode = file.metadata().map_err(unreadable)?.permissions().mode();
+        if mode & 0o022 != 0 {
+            return Err(TlsError::KeyWritableByOthers);
+        }
         if mode & 0o007 != 0 {
             return Err(TlsError::KeyReadableByAll);
         }
+        group_reads = mode & 0o040 != 0;
     }
     #[cfg(not(unix))]
     let _ = secret;
@@ -233,7 +310,7 @@ fn read(path: &Path, secret: bool) -> Result<Vec<u8>, TlsError> {
     file.take(MAX_PEM_BYTES)
         .read_to_end(&mut bytes)
         .map_err(unreadable)?;
-    Ok(bytes)
+    Ok((bytes, group_reads))
 }
 
 /// Whether a browser is told to use only HTTPS with this host
@@ -281,6 +358,7 @@ impl Hsts {
 pub struct Tls {
     config: Arc<RwLock<Arc<ServerConfig>>>,
     hsts: Hsts,
+    turns: Turns,
 }
 
 impl fmt::Debug for Tls {
@@ -299,7 +377,16 @@ impl Tls {
         Ok(Tls {
             config: Arc::new(RwLock::new(config(identities)?)),
             hsts: Hsts::Off,
+            turns: Turns::new(HANDSHAKES_PER_SECOND, HANDSHAKES_AT_ONCE),
         })
+    }
+
+    /// The same, beginning at most `per_second` handshakes a second and
+    /// `at_once` after a quiet time (each at least 1). See the module: what
+    /// a device can pay for is one thing, how many clients it has another.
+    pub fn with_limit(mut self, per_second: u32, at_once: u32) -> Tls {
+        self.turns = Turns::new(per_second, at_once);
+        self
     }
 
     /// The same with `hsts`. Read [`Hsts`] first.
@@ -322,13 +409,49 @@ impl Tls {
         self.hsts
     }
 
-    /// The server's side of the handshake. **No deadline**: the caller
-    /// owes one, and a bound on how many run ([`crate::api::Server`] and
-    /// [`crate::page::Pool`] have both).
+    pub(crate) fn turns(&self) -> &Turns {
+        &self.turns
+    }
+
+    /// The server's side of a connection's beginning: waits for its first
+    /// message, then for its turn, then does the handshake. **No
+    /// deadline**: the caller owes one, and a bound on how many wait
+    /// ([`crate::api::Server`] and [`crate::page::Pool`] have both).
     pub async fn accept(&self, stream: TcpStream) -> io::Result<Conn> {
+        if first_message(&stream).await? {
+            self.turns.turn(stream.peer_addr()?.ip()).await;
+        }
+        self.handshake(stream).await
+    }
+
+    /// The handshake itself, whose turn it is.
+    pub(crate) async fn handshake(&self, stream: TcpStream) -> io::Result<Conn> {
         let config = Arc::clone(&self.config.read().unwrap_or_else(|e| e.into_inner()));
         let stream = tokio_rustls::TlsAcceptor::from(config).accept(stream);
         Ok(Conn::tls(stream.await?))
+    }
+}
+
+/// Waits until the first message of a connection is there, or as much of it
+/// as is waited for, without taking it: whether it can be a TLS handshake
+/// (RFC 8446 section 5.1). One that cannot is refused by its first byte, at
+/// no cost.
+pub(crate) async fn first_message(stream: &TcpStream) -> io::Result<bool> {
+    let mut seen = [0; 5 + FIRST_MESSAGE_BYTES];
+    loop {
+        match stream.peek(&mut seen).await? {
+            0 => return Err(io::ErrorKind::UnexpectedEof.into()),
+            _ if seen[0] != 0x16 => return Ok(false),
+            n => {
+                let length = usize::from(u16::from_be_bytes([seen[3], seen[4]]));
+                if n >= 5 && n >= 5 + length.min(FIRST_MESSAGE_BYTES) {
+                    return Ok(true);
+                }
+            }
+        }
+        // What is there was not taken, so the stream does not say when more
+        // of it comes.
+        tokio::time::sleep(LOOK).await;
     }
 }
 

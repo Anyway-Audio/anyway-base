@@ -41,11 +41,64 @@ repository and are in
   `Browser::held` says how much is held; `DriverStats::browses` gives both
   for each browse that runs. The driver told nothing of it before.
 
-- The gates: `scripts/check-doc-links.py` fails when a Markdown file
-  links to a file that is not in the repository. It does not check
-  headings (`#...`) or addresses outside the repository. The same file
-  as Anyway Stream's.
+## 0.1.0-beta.11
 
+Nine crates. Eight are published with this release: `anyway-dns`,
+`anyway-stream-proto`, `anyway-ptp-servo`, `anyway-conformance`,
+`anyway-clock-discipline`, `anyway-link-core`, `anyway-http` and
+`anyway-trust`. `anyway-dns`, `anyway-ptp-servo`,
+`anyway-clock-discipline`, `anyway-link-core` and `anyway-trust` are as
+they were in 0.1.0-beta.10, under the new number.
+
+The ninth, `anyway-analyzer`, is new. A new name on crates.io is
+published by hand, so its first version may appear some days after the
+other eight, at this version and from this tag. No crate here depends
+on it.
+
+Moving from 0.1.0-beta.10:
+
+- **Breaking** `anyway-http`: an upgrade is handed over on a
+  `conn::Conn`, which may be under TLS, not on a `TcpStream`
+  (`api::Upgrade`, `page::Upgraded`), and `UncheckedRequest` has a new
+  field, `authorization`.
+- `anyway-http`, limits a program may now meet, each with a setting: an
+  API's `Service` is called on the runtime's blocking threads, at most
+  16 calls at once, and while all 16 are slow a request is answered 503
+  (`Server::handlers`); with every seat taken the connection that has
+  waited longest for a request may be closed for a newcomer
+  (`Server::evictions`); at most half of a listener's seats are
+  WebSockets, 16 of one address (`Server::websockets`); an IPv6 /64 is
+  weighed as 16 addresses for seats, waiting places, turns and
+  handlers, and may hold 384 seats; two `Authorization` headers are 400. The
+  plain-text body of a refusal is now its reason, not the status's
+  name.
+- **Breaking** `anyway-conformance`, for code that builds `Facts` or
+  `ProductFacts` itself: each has a new field.
+- `anyway-conformance` has 17 new departures and one changed. Of the
+  new ones 16 have no switch and show as residual, and
+  `nmos.cors-listed` is on by default. `ptp.sync-required` now has a
+  switch: a product that takes this version must carry it out (turn it
+  off under strict) or show it as residual, and so for
+  `aes67.late-burst` of 0.1.0-beta.10 where that is not done yet. A
+  product's statement for AES67, IEEE 1588, ST 2059-2 or NMOS fails its
+  check until it names the new rows against its standard.
+- `anyway-conformance`, the statement check is stricter in three ways
+  that can fail a statement which passed: a CI step counts only in a
+  job whose every key is known; a step name that is in two workflow
+  files is refused; and every setting and line a statement prints is
+  tried.
+- `anyway-conformance`: `ptp.foreign-window-floor` switches by itself.
+  A product that turned it off together with
+  `aes67.announce-interval` and `aes67.announce-timeout` must switch it
+  on its own.
+- `anyway-stream-proto` (frozen) has one addition and no change.
+
+### `anyway-conformance`
+
+- `anyway-conformance`: `ptp.sync-required` has a switch,
+  `--conformance`: off under strict in Anyway Stream from 0.1.0-beta.10.
+  A product that takes this version must carry the row out, or show it as
+  residual.
 - `anyway-conformance`, statements: `strict_with` in a standard's facts,
   the flags that strict for it needs besides the setting
   (`--ptp-profile st2059-2`), is said in the line that says how strict is
@@ -55,25 +108,29 @@ repository and are in
   it), a flag that is not there fails. `statement::printed_lines` gives
   the lines, for a product to try with its own command. **Breaking** for
   code that builds `Facts` or `ProductFacts` itself: each has a new field.
+- `anyway-conformance`: `ptp.follower-priority` is retired for Anyway
+  Stream from 0.1.0-beta.10: a clock that only follows reports priority1
+  and priority2 128.
 - `anyway-conformance`: overrides may stand alone (`aes67=strict`). They
   have no global then, so they are over what the lower sources give, or
   the built-in `anyway`: over a file that says `strict`,
   `ptp.serve-hold=on` is strict with that one departure. They were
   refused, though the statements print them. A global after an override
   has a reason of its own, `ParseErrorKind::GlobalNotFirst`.
+- `anyway-conformance`: `st2059-2.fixed-values` names only the two
+  intervals: Anyway Stream takes `--ptp-announce-timeout` under ST 2059-2
+  from 0.1.0-beta.10.
 - `anyway-conformance`, feature `statement`: the check fails when a
   statement or the page prints a setting that the parser or the resolver
   refuses, in the product's own notes too. `statement::printed_settings`
   gives the settings a text prints, for a product to try with its own
   command.
+- `anyway-conformance`: `ptp.leap-flags` is about a clock on its own time:
+  Anyway Stream from 0.1.0-beta.10 announces the leap second of a master
+  it has lost while it carries that one's time on.
 - `anyway-conformance`: `ptp.foreign-window-floor` switches by itself; it
   no longer goes with `aes67.announce-interval` and
   `aes67.announce-timeout`, which go with `aes67.priority1`.
-- Releasing: `publish.yml` has a new input, `ref`, for a dry run before
-  the tag exists: the full id of a commit on main, checked in place of
-  the tag's code. A run that publishes refuses it.
-  `scripts/check-release-tag.sh` takes the commit as a second argument.
-
 - `anyway-conformance`, statements: a CI step in a job with one
   condition now counts as evidence, the one that keeps a job from running
   for a draft pull request or one of dependabot's:
@@ -118,6 +175,9 @@ repository and are in
   `nmos.no-reapply` describe faults that Anyway Route is fixing: they
   stay, as Route's released versions have them, and Route retires them
   when its fix is released.
+
+### `anyway-http`
+
 - **Breaking** `anyway-http`: an upgrade is handed over on a `conn::Conn`,
   which may be under TLS, where it was a `TcpStream`: in `api::Upgrade`
   (`Pieces<Conn>`) and `page::Upgraded`. `UncheckedRequest` has a new
@@ -127,57 +187,46 @@ repository and are in
   `api::Server::tls`, `page::Pool::with_tls`), certificates changed with
   no restart (`Tls::replace`), and a device's own certificate (feature
   `self-signed`). A connection holds no seat before its handshake is
-  done. Off by default.
+  done, and so many handshakes begin in a second (`Tls::with_limit`): the
+  others wait, addresses in turn. Off by default.
 - `anyway-http`: access tokens, the resource server's side of AMWA IS-10
   (feature `auth`: `auth::Authorizer`, `api::Server::tls_and_tokens`).
-  Over HTTPS only. Off by default.
+  Over HTTPS only. Off by default. A token's `iat` and `nbf` may be 5 s
+  ahead of the device's clock, where IS-10 allows nothing
+  (`Authorizer::leeway`).
+- `anyway-http`: an API's `Service` is called on the runtime's blocking
+  threads, at most 16 calls at once (`Server::handlers`), so it may wait
+  for a lock or write a file; one that panics is a 500. It was called on
+  the connection's task, and a slow one held up every other connection of
+  a small device. One that runs for 5 s is counted; while all 16 do, the
+  program is told once (`Server::slow_handlers`) and requests are answered
+  503 at once.
+- `anyway-http`: with every seat of an API listener taken, the connection
+  that has waited longest for a request is closed for a newcomer, where
+  the newcomer was told 503: not before it has waited 1 s, only of an
+  address that holds two more than the newcomer's, and within a budget
+  where that holds only a few (`Server::evictions`). A request that has
+  begun gives way after those that wait, when it stops or takes over two
+  seconds. A few seats are loopback's alone
+  (`Server::loopback_seats`).
+- `anyway-http`: at most half of an API listener's seats are WebSockets,
+  16 of one address, and half of all of one IPv6 /64
+  (`Server::websockets`); one more is told 503 and the program is told for
+  its log (`Server::websocket_refusals`). The
+  plain-text body of a refusal is now its reason, not the status's name.
+- `anyway-http`: `Server::counters` counts what a listener turned away:
+  peers, connections, requests, handshakes, and connections closed for
+  newcomers; and the service's slow answers.
 
-## 0.1.0-beta.10
+### `anyway-stream-proto`
 
-Eight crates. Two are new: `anyway-http` and `anyway-trust`.
-`anyway-dns`, `anyway-stream-proto` and `anyway-ptp-servo` are as they
-were in 0.1.0-beta.9, under the new number.
-
-Moving from 0.1.0-beta.9:
-
-- `anyway-conformance` has a new departure, `aes67.late-burst`. A
-  product that takes this version must carry the row out (turn it off
-  under strict) or show it as residual. Until it does one of them its
-  own check of unknown rows fails, on purpose: Anyway Stream's test
-  `a_row_this_program_does_not_know_is_residual` does.
-- Nothing else needs a change: no API of 0.1.0-beta.9 breaks.
-  `anyway-clock-discipline` and `anyway-link-core` have additions and a
-  fix each.
-- `anyway-http` and `anyway-trust` have no earlier release to move from.
-
-### `anyway-conformance`
-
-- `anyway-conformance`: a new departure, `aes67.late-burst` (AES67-2023
-  7.5; Stream and Route, on by default, off under strict). A sender woken
-  late sends every packet that is due, up to 100 ms late; the clause's
-  limit is 17 packet times, or 17 ms if less. A product that takes this
-  version must carry the row out, or show it as residual.
-
-### `anyway-clock-discipline`
-
-- `anyway-clock-discipline`: `SysStatus::estimated_error_ns` is how far
-  off the clock is estimated to be, to be said beside "locked" (none
-  with the PI servo, which has no model of its error); with
-  noisy readings "locked" also needs it to be within
-  `locked_within_max_ns`. `SysSync::status_after` gives both some time
-  after the last reading.
-- `anyway-clock-discipline`: `phc::PhcReader` reads a card's clock (from
-  Anyway Stream's `RealtimeReader`; a passing failure no longer ends the
-  use of the best method), `pps::PpsReader` a kernel PPS source, and
-  `linux::SystemClock::set_errors` tells the kernel how good the clock
-  is, or that it has no time.
 - `anyway-stream-proto`: `Sdp::exclude_sources` gives the sources an
   exclude-mode source filter shuts out for a group, as
   `Sdp::include_sources` gives the ones an include filter names.
   `StreamInfo::source` says in its description that it is not for
   deciding who may send.
 
-### `anyway-analyzer`
+### `anyway-analyzer` (new)
 
 - New crate `anyway-analyzer`: measures AES67 and ST 2110-30/-31 audio
   streams and the PTP beside them from packets (or, with the `pcap`
@@ -275,6 +324,57 @@ Moving from 0.1.0-beta.9:
   `ptp_path_delay_jumps`. A measurement of senders that send 2 or 4
   packets a wake (`tests/burst_capture.rs`; the answer is in the
   design document, "Packets sent in bursts").
+
+### The repository
+
+- The gates: `scripts/check-doc-links.py` fails when a Markdown file
+  links to a file that is not in the repository. It does not check
+  headings (`#...`) or addresses outside the repository. The same file
+  as Anyway Stream's.
+- Releasing: `publish.yml` has a new input, `ref`, for a dry run before
+  the tag exists: the full id of a commit on main, checked in place of
+  the tag's code. A run that publishes refuses it.
+  `scripts/check-release-tag.sh` takes the commit as a second argument.
+
+## 0.1.0-beta.10
+
+Eight crates. Two are new: `anyway-http` and `anyway-trust`.
+`anyway-dns`, `anyway-stream-proto` and `anyway-ptp-servo` are as they
+were in 0.1.0-beta.9, under the new number.
+
+Moving from 0.1.0-beta.9:
+
+- `anyway-conformance` has a new departure, `aes67.late-burst`. A
+  product that takes this version must carry the row out (turn it off
+  under strict) or show it as residual. Until it does one of them its
+  own check of unknown rows fails, on purpose: Anyway Stream's test
+  `a_row_this_program_does_not_know_is_residual` does.
+- Nothing else needs a change: no API of 0.1.0-beta.9 breaks.
+  `anyway-clock-discipline` and `anyway-link-core` have additions and a
+  fix each.
+- `anyway-http` and `anyway-trust` have no earlier release to move from.
+
+### `anyway-conformance`
+
+- `anyway-conformance`: a new departure, `aes67.late-burst` (AES67-2023
+  7.5; Stream and Route, on by default, off under strict). A sender woken
+  late sends every packet that is due, up to 100 ms late; the clause's
+  limit is 17 packet times, or 17 ms if less. A product that takes this
+  version must carry the row out, or show it as residual.
+
+### `anyway-clock-discipline`
+
+- `anyway-clock-discipline`: `SysStatus::estimated_error_ns` is how far
+  off the clock is estimated to be, to be said beside "locked" (none
+  with the PI servo, which has no model of its error); with
+  noisy readings "locked" also needs it to be within
+  `locked_within_max_ns`. `SysSync::status_after` gives both some time
+  after the last reading.
+- `anyway-clock-discipline`: `phc::PhcReader` reads a card's clock (from
+  Anyway Stream's `RealtimeReader`; a passing failure no longer ends the
+  use of the best method), `pps::PpsReader` a kernel PPS source, and
+  `linux::SystemClock::set_errors` tells the kernel how good the clock
+  is, or that it has no time.
 
 ### `anyway-link-core`
 

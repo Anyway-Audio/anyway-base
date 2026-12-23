@@ -115,6 +115,20 @@ pub async fn read_unchecked<S: AsyncRead + AsyncWrite + Unpin>(
     stream: &mut S,
     carry: &mut Vec<u8>,
 ) -> Result<UncheckedRequest, ReadError> {
+    read_telling(stream, carry, || ()).await
+}
+
+/// [`read_unchecked`], calling `came` when the first byte of the request is
+/// there (from then on the deadlines of a request count, not that of an
+/// idle connection), when its head is whole, and at each part of its body.
+pub(crate) async fn read_telling<S: AsyncRead + AsyncWrite + Unpin>(
+    stream: &mut S,
+    carry: &mut Vec<u8>,
+    mut came: impl FnMut(),
+) -> Result<UncheckedRequest, ReadError> {
+    if !carry.is_empty() {
+        came();
+    }
     let mut head_by: Option<tokio::time::Instant> =
         (!carry.is_empty()).then(|| tokio::time::Instant::now() + READ_TIMEOUT);
     let end = loop {
@@ -143,7 +157,10 @@ pub async fn read_unchecked<S: AsyncRead + AsyncWrite + Unpin>(
             Ok(0) | Err(_) => return Err(ReadError::Closed),
             Ok(n) => {
                 carry.extend_from_slice(&buf[..n]);
-                head_by.get_or_insert_with(|| tokio::time::Instant::now() + READ_TIMEOUT);
+                if head_by.is_none() {
+                    came();
+                    head_by = Some(tokio::time::Instant::now() + READ_TIMEOUT);
+                }
             }
         }
     };
@@ -155,13 +172,17 @@ pub async fn read_unchecked<S: AsyncRead + AsyncWrite + Unpin>(
     {
         return Err(ReadError::Closed);
     }
+    came();
     let read = async {
         while carry.len() < length {
             let mut buf = [0u8; 8192];
             let want = (length - carry.len()).min(buf.len());
             match stream.read(&mut buf[..want]).await {
                 Ok(0) | Err(_) => return Err(ReadError::Closed),
-                Ok(n) => carry.extend_from_slice(&buf[..n]),
+                Ok(n) => {
+                    carry.extend_from_slice(&buf[..n]);
+                    came();
+                }
             }
         }
         Ok(())
@@ -171,7 +192,10 @@ pub async fn read_unchecked<S: AsyncRead + AsyncWrite + Unpin>(
         Ok(Err(e)) => return Err(e),
         Err(_) => return Err(ReadError::Refused(408)),
     }
-    request.body = carry.drain(..length).collect();
+    // The body goes with its memory: what stays for the next request is
+    // what was read past this one, in a buffer of its own size.
+    let next = carry.split_off(length);
+    request.body = std::mem::replace(carry, next);
     Ok(request)
 }
 
@@ -190,7 +214,7 @@ pub async fn write_all<S: AsyncWrite + Unpin>(stream: &mut S, bytes: &[u8]) -> b
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::head::MAX_HEAD_BYTES;
+    use crate::head::{MAX_BODY_BYTES, MAX_HEAD_BYTES};
     use tokio::io::AsyncReadExt;
 
     /// A stream on which `bytes` were sent, and then closed.
@@ -209,6 +233,16 @@ mod tests {
         assert_eq!((r.target.as_str(), r.body.as_slice()), ("/a", &b"abc"[..]));
         let r = read_unchecked(&mut stream, &mut carry).await.unwrap();
         assert_eq!((r.target.as_str(), r.body.len()), ("/b", 0));
+        // A connection that is kept does not keep a large body's memory.
+        let mut large =
+            format!("POST / HTTP/1.1\r\nHost: a\r\nContent-Length: {MAX_BODY_BYTES}\r\n\r\n")
+                .into_bytes();
+        large.resize(large.len() + MAX_BODY_BYTES, b'1');
+        large.extend_from_slice(b"GET /c");
+        let (mut one, mut kept) = (sent(&large).await, Vec::new());
+        let r = read_unchecked(&mut one, &mut kept).await.unwrap();
+        assert_eq!(r.body.len(), MAX_BODY_BYTES);
+        assert!(kept.capacity() <= MAX_HEAD_BYTES, "{}", kept.capacity());
         assert_eq!(
             read_unchecked(&mut stream, &mut carry).await,
             Err(ReadError::Closed)

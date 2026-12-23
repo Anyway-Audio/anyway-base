@@ -121,6 +121,7 @@ fn the_retired_rows() {
             Product::Stream => &[
                 "ptp.clock-identity",
                 "ptp.profile-identifier",
+                "ptp.follower-priority",
                 "aes67.master-ranges",
             ],
             _ => &[],

@@ -56,7 +56,8 @@ The `tokio` feature adds the I/O, on tokio:
   asked: the peer filter, the seats, the reader's bounds and deadlines,
   and the guard with the connection's own address. A `Service` is given
   a `guard::Request`, which only the guard makes, so a host that forgets
-  a check does not compile.
+  a check does not compile. It runs off the runtime's own threads, so it
+  may block. What was turned away is counted (`Server::counters`).
 - `io`: `read_unchecked`, requests read one after another from a stream,
   each head and each body under a deadline, with `100 Continue`. What it
   returns is an `UncheckedRequest`: for a program that must put the
@@ -124,8 +125,13 @@ sleeps.) A token good for longer than 24 h is refused
 (`Authorizer::longest_token`). The trusted issuers are named by the
 program: a token of any other is refused, and nothing is looked up for
 it. The module `auth` has the rules in order, and what is left to the program: finding servers by DNS-SD,
-closing a WebSocket at its token's end, and the claims BCP-003-02 asks
-for on what is behind a path.
+closing a WebSocket at its token's end (`Access::ended`), naming the ones
+that take commands (`Authorizer::write_to_open`), and the claims
+BCP-003-02 asks for on what is behind a path.
+
+One departure from IS-10: a token whose `iat` or `nbf` is up to 5 s ahead
+of the device's clock is taken, since small devices' clocks differ.
+`Authorizer::leeway` of zero is IS-10's letter.
 
 ## The limits
 
@@ -144,8 +150,13 @@ for on what is behind a path.
 | Page connections being answered, one address | 8 | 503 with `Retry-After: 1` |
 | Upgrades in the program's hands, one address | 2 | 503 with `Retry-After: 1` |
 | A place kept by the program after an upgrade | 10 s | the pool takes it back |
-| Seats (`seats::SeatLimits::default`) | 64 an address, 256 an IPv6 /64, 512 in all | 503 (`api::serve`) |
-| TLS handshakes of an API listener | 64 at once, 16 an address, 5 s each | the oldest of the address with the most is closed; none holds a seat |
+| Seats (`seats::SeatLimits::default`) | 64 an address, 384 an IPv6 /64, 512 in all | an address past its share: 503; else a connection that waits is closed for the newcomer (below), or 503 (`api`) |
+| Connections closed for newcomers (`api`) | after 1 s without a request, only of an address that holds 2 more than the newcomer's; if it holds fewer than 8, 4 a second for one newcomer's address, 64 for all that hold no seat, 64 for the others | 503 |
+| WebSockets (`api`) | half of the seats, 16 an address, half of all an IPv6 /64; loopback's counted apart | 503 with the reason, counted, and told to the program for its log |
+| Seats only loopback gets (`api`) | 4, at most one in eight | the others are told 503 |
+| Answers of a service worked out at once (`api`) | 16, on the runtime's blocking threads, with no limit on their time | the next waits, addresses in turn; 503 at once while all 16 have run for 5 s |
+| TLS handshakes begun (`tls`) | 10 a second and 20 at once for each `Tls`, settable; loopback has as many of its own | they wait: addresses in turn, those served in the last 10 minutes first |
+| Connections before the end of their handshake (`api`) | 256, 64 an address, 64 more for loopback; 5 s for the first message, 10 s for the turn, 5 s for the handshake | one whose client is slow, or of the address with the most, is closed for a newcomer, or the newcomer is; none holds a seat |
 | TLS handshake of a page listener | within the 5 s of its head | counts as a connection with no head |
 | Access token | what the request head holds (8 KiB) | 431 |
 | An authorization server's keys | 16 used, 64 KiB, 5 s a fetch; 8 servers | the rest is not used |
@@ -176,6 +187,42 @@ rate hold the places for as long as their files last.
   266 MiB at the worst when each answer is as large as a body may be.
   A small device lowers `SeatLimits::total` to what it has: 16 seats
   are about 8 MiB by the same sum.
+
+How the API listener's rule for newcomers does at its defaults (512
+seats; measured in a network namespace, every hostile address opening a
+new connection 20 ms after one is refused or closed; newcomers that ask
+50 ms after they connect; "strangers" are 20 connections a second, each
+from a new address, that say nothing):
+
+| Who holds the seats | Newcomers lost | From loopback |
+|---|---|---|
+| 8 addresses, 64 silent connections each | 0 of 40 | 0 of 20 |
+| the same, and strangers | 0 of 40 | 0 of 20 |
+| the same, but each sends one byte and stops | 0 of 40 | 0 of 20 |
+| 73 addresses, 7 each, and strangers | 0 of 40 | 0 of 20 |
+| 73 addresses, 7 each, that send one byte and stop | 0 of 40 | 0 of 20 |
+| the same, that send a byte of a body each 0.9 s | 0 of 40 | 0 of 20 |
+| 600 addresses, one each | 37 of 40 | 0 of 20 |
+
+How the limit on handshakes does (10 a second, an RSA 2048 certificate, a
+server of one thread on a laptop; hostile connections send a real first
+message and stop). 40 tries each of a client that was served before and
+asks for one connection at a time, of 40 new clients, and of one on
+loopback:
+
+| Hostile connections | Served before: lost | New: lost | Loopback: lost |
+|---|---|---|---|
+| 4 addresses that were served before, 64 kept open each | 0 | 0 | 0 |
+| 8 of them | 0 | 0 | 0 |
+| 400 a second from 50 addresses | 0 | 0 | 0 |
+| 800 a second from 1000 addresses | 0 | 33 to 37 | 0 |
+| the same, with no limit set | 4 | 1 | 0 |
+
+The limit saves the processor (such a handshake takes 11 to 15 ms of a
+small ARM core, worked out and not measured) at the cost of new clients
+when hundreds of addresses ask at once. A machine that has the processor
+time, or many clients, should have a higher one (`Tls::with_limit`): a
+registry 100 a second, say.
 
 ## Two readers
 

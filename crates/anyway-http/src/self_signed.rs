@@ -20,9 +20,12 @@
 //! ECDSA P-256 one, so TLS 1.2 clients that have only RSA suites are
 //! refused.
 
+use std::io::Write;
+use std::path::Path;
 use std::prelude::rust_2024::*;
 use std::time::{Duration, SystemTime};
 
+use base64ct::{Base64, Encoding};
 use rcgen::{
     CertificateParams, DistinguishedName, DnType, ExtendedKeyUsagePurpose, IsCa, KeyPair,
     KeyUsagePurpose, SanType,
@@ -91,7 +94,10 @@ impl SelfMade {
         params.is_ca = IsCa::ExplicitNoCa;
         params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
         params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
-        let key = KeyPair::generate().map_err(|_| TlsError::NotMade)?;
+        // Said, not left to rcgen, whose own choice is P-384: dearer some
+        // twenty times to sign with on a small device.
+        let key =
+            KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).map_err(|_| TlsError::NotMade)?;
         let certificate = params.self_signed(&key).map_err(|_| TlsError::NotMade)?;
         Ok(SelfMade {
             certificate: certificate.der().to_vec(),
@@ -115,10 +121,55 @@ impl SelfMade {
         fingerprint(&self.certificate)
     }
 
+    /// Keeps it in two PEM files, for [`Identity::from_files`] at the next
+    /// start: each written anew beside the old one and put in its place
+    /// whole. On Unix only the owner may read the key's (mode 0600), from
+    /// its first byte. **On Windows it gets the rights of its folder**: use
+    /// one that only the program's user can read.
+    pub fn store(&self, chain: &Path, key: &Path) -> Result<(), TlsError> {
+        // The key first: with the old certificate it does not match, which
+        // the next start sees, should this one end between the two.
+        write(key, &pem("PRIVATE KEY", &self.key))?;
+        write(chain, &pem("CERTIFICATE", &self.certificate))
+    }
+
     /// For [`Tls::new`](crate::tls::Tls::new).
     pub fn identity(&self) -> Result<Identity, TlsError> {
         Identity::from_der(vec![self.certificate.clone()], self.key.clone())
     }
+}
+
+fn pem(label: &str, der: &[u8]) -> String {
+    let text = Base64::encode_string(der);
+    let mut out = format!("-----BEGIN {label}-----\n");
+    for line in text.as_bytes().chunks(64) {
+        out.extend(line.iter().copied().map(char::from));
+        out.push('\n');
+    }
+    out.push_str(&format!("-----END {label}-----\n"));
+    out
+}
+
+/// Writes `text` to a new file of the owner's alone, then gives it the name
+/// `path`.
+fn write(path: &Path, text: &str) -> Result<(), TlsError> {
+    let failed = |e: std::io::Error| TlsError::Unwritable(e.kind());
+    let mut new = path.as_os_str().to_owned();
+    new.push(".new");
+    // One left by a start that ended in the middle.
+    match std::fs::remove_file(&new) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(failed(e)),
+        _ => {}
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut file = options.open(&new).map_err(failed)?;
+    file.write_all(text.as_bytes()).map_err(failed)?;
+    file.sync_all().map_err(failed)?;
+    drop(file);
+    std::fs::rename(&new, path).map_err(failed)
 }
 
 /// SHA-256 of a certificate (DER), as browsers show it.
@@ -137,6 +188,10 @@ mod tests {
         let now = SystemTime::now();
         let made = SelfMade::new(&["stage-1.example", "Desk.example"], now).unwrap();
         assert!(made.identity().is_ok());
+        // P-256, as this module says (ring takes a key only as what it is).
+        let p256 = &ring::signature::ECDSA_P256_SHA256_ASN1_SIGNING;
+        let rng = ring::rand::SystemRandom::new();
+        assert!(ring::signature::EcdsaKeyPair::from_pkcs8(p256, made.key(), &rng).is_ok());
         assert_eq!(made.fingerprint().len(), 32 * 3 - 1);
         let other = SelfMade::new(&["stage-1.example"], now).unwrap();
         assert_ne!(made.key(), other.key());
@@ -157,6 +212,32 @@ mod tests {
         }
         assert!(SelfMade::new(&[], now).is_err());
         assert!(SelfMade::new(&["a.example"; MAX_NAMES + 1], now).is_err());
+    }
+
+    #[test]
+    fn it_is_kept_between_starts() {
+        let dir = std::env::temp_dir().join(format!("anyway-http-made-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (chain, key) = (dir.join("chain.pem"), dir.join("key.pem"));
+        // One a start left behind, which others can read.
+        std::fs::write(dir.join("key.pem.new"), "old").unwrap();
+        let made = SelfMade::new(&["a.example"], SystemTime::now()).unwrap();
+        let stored = [made.store(&chain, &key), made.store(&chain, &key)];
+        let kept = Identity::from_files(&chain, &key);
+        #[cfg(unix)]
+        let mode = {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::metadata(&key).unwrap().permissions().mode() & 0o777
+        };
+        let left = std::fs::read_dir(&dir).unwrap().count();
+        let nowhere = made.store(&dir.join("none/a"), &dir.join("none/b"));
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(stored, [Ok(()), Ok(())]);
+        assert!(!kept.unwrap().key_readable_by_group());
+        #[cfg(unix)]
+        assert_eq!(mode, 0o600);
+        assert_eq!(left, 2);
+        assert!(matches!(nowhere, Err(TlsError::Unwritable(_))));
     }
 
     #[test]

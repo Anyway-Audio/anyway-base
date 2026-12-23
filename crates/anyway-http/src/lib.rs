@@ -19,6 +19,8 @@ pub mod authority;
 #[cfg(feature = "tokio")]
 pub mod conn;
 pub mod guard;
+#[cfg(feature = "tokio")]
+mod handlers;
 pub mod head;
 #[cfg(feature = "tokio")]
 pub mod hosts;
@@ -28,6 +30,8 @@ pub mod io;
 pub mod page;
 #[cfg(feature = "tokio")]
 pub mod peers;
+#[cfg(feature = "tokio")]
+mod places;
 pub mod prefix;
 pub mod seats;
 #[cfg(feature = "self-signed")]
@@ -36,3 +40,5 @@ pub mod self_signed;
 mod test_keys;
 #[cfg(feature = "tls")]
 pub mod tls;
+#[cfg(feature = "tls")]
+mod turns;

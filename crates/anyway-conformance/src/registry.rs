@@ -751,9 +751,9 @@ pub const DEPARTURES: &[Departure] = &[
             "a better master that has qualified is followed at its first Sync, not before; one that announces and sends no Sync is left out for 10 to 60 s while another is known",
             "every qualified master is weighed, and the state decision applies at once",
             "A master with no Syncs gives no time, and the lock on the one before is kept",
-            None,
+            Some("--conformance"),
         ),
-        "Read off Stream's follower, 2026-12-22: the same in every mode",
+        "Off under strict in Stream from 0.1.0-beta.10",
     ),
     d(
         "ptp.records-kept",
@@ -806,21 +806,24 @@ pub const DEPARTURES: &[Departure] = &[
         "A lost first answer does not hold the lock up, for 32 s at the slowest",
         None,
     ),
-    d(
-        "ptp.follower-priority",
-        "(none)",
-        Kind::D,
-        STREAM.with(ROUTE),
-        &[
-            cl(St::Ptp, PTP, "I.3.2", Shall),
-            cl(St::St2059_2, ST2059, "6.5.2", Shall),
-            cl(St::Aes67, AES67, "A.2.2", Shall),
-        ],
-        "a clock that only follows reports priority1 and priority2 255",
-        "128 unless set",
-        "The value of a clock of last resort; it weighs nothing while the clock does not serve",
-        None,
-    ),
+    Departure {
+        retired: &[(Product::Stream, "0.1.0-beta.10")],
+        ..d(
+            "ptp.follower-priority",
+            "(none)",
+            Kind::D,
+            STREAM.with(ROUTE),
+            &[
+                cl(St::Ptp, PTP, "I.3.2", Shall),
+                cl(St::St2059_2, ST2059, "6.5.2", Shall),
+                cl(St::Aes67, AES67, "A.2.2", Shall),
+            ],
+            "a clock that only follows reports priority1 and priority2 255",
+            "128 unless set",
+            "The value of a clock of last resort; it weighs nothing while the clock does not serve",
+            None,
+        )
+    },
     d(
         "ptp.management-read-only",
         "(none)",
@@ -1233,17 +1236,21 @@ pub const DEPARTURES: &[Departure] = &[
         ),
         "Its prefix is the product, as the design names it: no single clause is departed from",
     ),
-    d(
-        "ptp.leap-flags",
-        "(none)",
-        Kind::G,
-        STREAM.with(ROUTE),
-        &[cl(St::Ptp, PTP, "9.4", Shall)],
-        "leap59 and leap61 are always FALSE; a leap second the system's time service knows of is \
-         not read",
-        "a leap second that is known is announced ahead",
-        "Not built",
-        None,
+    noted(
+        d(
+            "ptp.leap-flags",
+            "(none)",
+            Kind::G,
+            STREAM.with(ROUTE),
+            &[cl(St::Ptp, PTP, "9.4", Shall)],
+            "on its own time a clock says leap59 and leap61 FALSE; a leap second the system's time \
+         service knows of is not read",
+            "a leap second that is known is announced ahead",
+            "Not built",
+            None,
+        ),
+        "Stream from 0.1.0-beta.10 announces the leap second of a master it has lost while it \
+         carries that master's time on; before, none in any case",
     ),
     d(
         "ptp.priority2-fixed",
@@ -1262,7 +1269,7 @@ pub const DEPARTURES: &[Departure] = &[
         Kind::G,
         STREAM,
         &[cl(St::St2059_2, ST2059, "6.5.2", Shall)],
-        "announceReceiptTimeout, logAnnounceInterval and logSyncInterval cannot be set under the profile",
+        "logAnnounceInterval and logSyncInterval cannot be set under the profile",
         "each can be set within its range",
         "Not built: the flags are refused, as this clock only follows there",
         None,
