@@ -9,8 +9,8 @@ of [Anyway Audio](https://anyway.audio).
 
 It is not a web framework and not a client. It reads a request under
 fixed bounds, decides whether the request may be served at all, and
-writes an answer. There is no TLS in it yet (a later feature), no HTTP/2,
-no chunked bodies, and no WebSocket: an upgrade that passes the checks is
+writes an answer. HTTPS and access tokens are features, off
+by default. There is no HTTP/2, no chunked bodies, and no WebSocket: an upgrade that passes the checks is
 handed to the program, which brings its own.
 
 With no features it does no I/O and needs no standard library (`alloc`
@@ -70,6 +70,62 @@ The `tokio` feature adds the I/O, on tokio:
   memory with ETags and gzip, per-address bounds that a silent or slow
   client cannot use against other clients, and the WebSocket upgrade,
   checked and then handed over (`Upgrade`).
+- `conn`: `Conn`, an accepted connection, plain or under TLS: what an
+  upgrade is handed over on.
+
+## HTTPS (feature `tls`)
+
+For AMWA BCP-003-01 (v1.0), with rustls and ring:
+
+```rust,ignore
+let tls = Tls::new(vec![Identity::from_files(ecdsa_chain, ecdsa_key)?,
+                        Identity::from_files(rsa_chain, rsa_key)?])?;
+let reload = tls.clone();           // reload.replace(new)? while it runs
+Server::new(options, service).tls(tls).serve(listener).await;
+```
+
+- A listener speaks HTTPS or HTTP, never both. For both, use two ports.
+- TLS 1.3 and 1.2, with the seven of the suites BCP-003-01 lists that
+  rustls has. Its CBC and DHE suites, which it says a server SHOULD have,
+  are not there. Its one mandatory TLS 1.2 suite needs an RSA certificate
+  (`tls::meets_the_mandatory_suite`).
+- `Strict-Transport-Security` is off until asked for: a browser applies
+  it to every port of the name, for as long as it says, and then lets
+  nobody pass a certificate it does not trust. `tls::Hsts` has the whole
+  of it.
+- `self-signed` (a feature of its own) makes a device a certificate where
+  there is no authority. A browser warns of it on a full page; the
+  module `self_signed` says what it is worth.
+- Not here: getting certificates from a plant's server (BCP-003-03),
+  fetching OCSP responses (`Identity::with_ocsp` sends one it is given),
+  client certificates.
+
+## Access tokens (feature `auth`)
+
+The resource server's side of AMWA IS-10 (v1.0) and BCP-003-02 (v1.0),
+over HTTPS only:
+
+```rust,ignore
+let keys = Keys::new(vec![AuthServer::new("https://auth.example.com")?], &plant_ca_pem)?;
+tokio::spawn(keys.clone().run(|issuer, result| log_fetch(issuer, result)));
+let authorizer = Authorizer::new(own_names, keys, |audit| log_line(audit));
+Server::new(options, service).tls_and_tokens(tls, authorizer).serve(listener).await;
+```
+
+Every request needs a token that allows its method and path, but for the
+base paths IS-10 opens and what the program names. When the crate cannot
+tell (no keys yet, no clock), it answers 503 and lets nobody in. Keys
+fetched from an authorization server stay in use while it is away, for
+24 h at most (`Keys::keep_while_away`). Keys the program loads itself, from
+a file say (`Keys::insert`), do not age and no fetch replaces them, unless
+it asks for an end (`Keys::insert_for`). The two are kept apart, whatever
+the keys are called. (Ages stand still while a Linux or macOS machine
+sleeps.) A token good for longer than 24 h is refused
+(`Authorizer::longest_token`). The trusted issuers are named by the
+program: a token of any other is refused, and nothing is looked up for
+it. The module `auth` has the rules in order, and what is left to the program: finding servers by DNS-SD,
+closing a WebSocket at its token's end, and the claims BCP-003-02 asks
+for on what is behind a path.
 
 ## The limits
 
@@ -89,6 +145,11 @@ The `tokio` feature adds the I/O, on tokio:
 | Upgrades in the program's hands, one address | 2 | 503 with `Retry-After: 1` |
 | A place kept by the program after an upgrade | 10 s | the pool takes it back |
 | Seats (`seats::SeatLimits::default`) | 64 an address, 256 an IPv6 /64, 512 in all | 503 (`api::serve`) |
+| TLS handshakes of an API listener | 64 at once, 16 an address, 5 s each | the oldest of the address with the most is closed; none holds a seat |
+| TLS handshake of a page listener | within the 5 s of its head | counts as a connection with no head |
+| Access token | what the request head holds (8 KiB) | 431 |
+| An authorization server's keys | 16 used, 64 KiB, 5 s a fetch; 8 servers | the rest is not used |
+| Fetches a stranger's token can cause | one in 10 s for each issuer | 401 or 503 |
 | Hosts in a `HostList` | 64 | not added |
 
 When all 16 page places are taken and a connection comes: a silent

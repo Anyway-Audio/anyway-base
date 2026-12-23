@@ -3,6 +3,7 @@
 
 use super::*;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
 
 /// A service that counts what reaches it, and has a WebSocket at `/ws`.
 #[derive(Default)]

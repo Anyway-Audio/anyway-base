@@ -13,7 +13,11 @@ extern crate std;
 
 #[cfg(feature = "tokio")]
 pub mod api;
+#[cfg(feature = "auth")]
+pub mod auth;
 pub mod authority;
+#[cfg(feature = "tokio")]
+pub mod conn;
 pub mod guard;
 pub mod head;
 #[cfg(feature = "tokio")]
@@ -26,3 +30,9 @@ pub mod page;
 pub mod peers;
 pub mod prefix;
 pub mod seats;
+#[cfg(feature = "self-signed")]
+pub mod self_signed;
+#[cfg(all(test, feature = "tls"))]
+mod test_keys;
+#[cfg(feature = "tls")]
+pub mod tls;

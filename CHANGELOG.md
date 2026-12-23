@@ -58,6 +58,19 @@ repository and are in
   `nmos.no-reapply` describe faults that Anyway Route is fixing: they
   stay, as Route's released versions have them, and Route retires them
   when its fix is released.
+- **Breaking** `anyway-http`: an upgrade is handed over on a `conn::Conn`,
+  which may be under TLS, where it was a `TcpStream`: in `api::Upgrade`
+  (`Pieces<Conn>`) and `page::Upgraded`. `UncheckedRequest` has a new
+  field, `authorization`; its `Debug` shows neither that nor an
+  `access_token` in the target. Two `Authorization` headers are 400.
+- `anyway-http`: HTTPS as AMWA BCP-003-01 asks (feature `tls`:
+  `api::Server::tls`, `page::Pool::with_tls`), certificates changed with
+  no restart (`Tls::replace`), and a device's own certificate (feature
+  `self-signed`). A connection holds no seat before its handshake is
+  done. Off by default.
+- `anyway-http`: access tokens, the resource server's side of AMWA IS-10
+  (feature `auth`: `auth::Authorizer`, `api::Server::tls_and_tokens`).
+  Over HTTPS only. Off by default.
 
 ## 0.1.0-beta.10
 

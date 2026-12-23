@@ -28,7 +28,10 @@ pub const MAX_HEADERS: usize = 64;
 /// `Host` is one the listener serves, that the page behind its `Origin`
 /// may make it, or that its peer may be answered. A handler is given a
 /// [`crate::guard::Request`], which only [`crate::guard::admit`] makes.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+///
+/// Its `Debug` leaves out what a log must not hold: the `Authorization`
+/// and the value of an `access_token` in the target.
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct UncheckedRequest {
     /// The method.
     pub method: String,
@@ -42,6 +45,8 @@ pub struct UncheckedRequest {
     pub content_type: Option<String>,
     /// `Access-Control-Request-Headers`.
     pub request_headers: Option<String>,
+    /// `Authorization`, whose value shows in no `Debug`.
+    pub authorization: Option<Secret>,
     /// `Sec-WebSocket-Key`, when the request asks to upgrade to WebSocket
     /// (`Upgrade: websocket`, `Connection: Upgrade`,
     /// `Sec-WebSocket-Version: 13`).
@@ -53,6 +58,84 @@ pub struct UncheckedRequest {
     pub expect_continue: bool,
     /// The body.
     pub body: Vec<u8>,
+}
+
+impl core::fmt::Debug for UncheckedRequest {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("UncheckedRequest")
+            .field("method", &self.method)
+            .field("target", &without_token(&self.target))
+            .field("host", &self.host)
+            .field("origin", &self.origin)
+            .field("content_type", &self.content_type)
+            .field("request_headers", &self.request_headers)
+            .field("authorization", &self.authorization)
+            .field("websocket_key", &self.websocket_key)
+            .field("close", &self.close)
+            .field("expect_continue", &self.expect_continue)
+            .field("body", &self.body)
+            .finish()
+    }
+}
+
+/// A text a log must not hold: its `Debug` is `[hidden]`.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Secret(String);
+
+impl Secret {
+    /// Hides `text`.
+    pub fn new(text: String) -> Secret {
+        Secret(text)
+    }
+
+    /// The text itself.
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+}
+
+impl core::fmt::Debug for Secret {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("[hidden]")
+    }
+}
+
+/// A request target without its `access_token` parameters (RFC 6750
+/// section 2.3), whose values are secrets.
+pub fn without_token(target: &str) -> String {
+    let Some((path, query)) = target.split_once('?') else {
+        return target.to_string();
+    };
+    let mut out = path.to_string();
+    let mut sep = '?';
+    for part in query.split('&').filter(|p| !is_token_parameter(p)) {
+        out.push(sep);
+        out.push_str(part);
+        sep = '&';
+    }
+    out
+}
+
+/// Whether a part of a query is named `access_token`, whatever of its name
+/// is percent-encoded.
+pub(crate) fn is_token_parameter(part: &str) -> bool {
+    let name = part.split('=').next().unwrap_or(part).as_bytes();
+    let mut plain = Vec::with_capacity(name.len());
+    let mut i = 0;
+    while let Some(&b) = name.get(i) {
+        let hex = |at: usize| name.get(at).and_then(|&b| char::from(b).to_digit(16));
+        match (b, hex(i + 1), hex(i + 2)) {
+            (b'%', Some(high), Some(low)) => {
+                plain.push((high * 16 + low) as u8);
+                i += 3;
+            }
+            _ => {
+                plain.push(b);
+                i += 1;
+            }
+        }
+    }
+    plain.eq_ignore_ascii_case(b"access_token")
 }
 
 /// Whether a header's value (after the spaces and tabs around it are
@@ -122,6 +205,12 @@ pub fn parse_head(head: &[u8]) -> Result<(UncheckedRequest, usize), u16> {
             }
             "origin" => once(&mut r.origin)?,
             "content-type" => once(&mut r.content_type)?,
+            "authorization" => {
+                let secret = Secret::new(value.to_string());
+                if r.authorization.replace(secret).is_some() {
+                    return Err(400);
+                }
+            }
             "access-control-request-headers" => r.request_headers = Some(value.to_string()),
             "content-length" => {
                 if value.is_empty() || !value.bytes().all(|b| b.is_ascii_digit()) {
@@ -218,6 +307,7 @@ pub fn reason(status: u16) -> &'static str {
         204 => "No Content",
         307 => "Temporary Redirect",
         400 => "Bad Request",
+        401 => "Unauthorized",
         403 => "Forbidden",
         404 => "Not Found",
         405 => "Method Not Allowed",
@@ -380,6 +470,26 @@ mod tests {
         let (r, _) = parse_head(text.as_bytes()).unwrap();
         assert_eq!(r.host.as_deref(), Some("localhost"));
         assert_eq!(r.origin.as_deref(), Some("http://a.example"));
+    }
+
+    #[test]
+    fn a_token_is_read_and_shown_nowhere() {
+        let (r, _) = head(
+            "GET /ws?a=1&access_token=made-up-1&%61ccess_token=made-up-2&b HTTP/1.1\nHost: a\nAuthorization: Bearer made-up-3\n\n",
+        )
+        .unwrap();
+        assert_eq!(
+            r.authorization.as_ref().map(Secret::expose),
+            Some("Bearer made-up-3")
+        );
+        assert_eq!(without_token(&r.target), "/ws?a=1&b");
+        assert_eq!(without_token("/ws?access_token=made-up"), "/ws");
+        assert!(!format!("{r:?}").contains("made-up"));
+        // Two are a request that two readers could read two ways.
+        assert_eq!(
+            head("GET / HTTP/1.1\nHost: a\nAuthorization: Bearer a\nAuthorization: Bearer b\n\n"),
+            Err(400)
+        );
     }
 
     #[test]

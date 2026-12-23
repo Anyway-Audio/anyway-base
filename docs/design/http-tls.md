@@ -1,0 +1,88 @@
+<!--
+SPDX-License-Identifier: AGPL-3.0-or-later
+Copyright (C) 2026 Chase Fiore
+-->
+
+# Design: HTTPS and access tokens in anyway-http (2026-12-22)
+
+What `anyway-http`'s features `tls`, `self-signed` and `auth` do, why, and
+what was measured. The code's own documentation has the details.
+
+Specifications read (AMWA, public): BCP-003-01 v1.0.1, BCP-003-02 v1.0.0,
+BCP-003-03 v1.0.0, IS-10 v1.0.1, each at the head of its `v1.0.x` branch
+of 2026-11-20.
+
+## Choices
+
+| Question | Choice | Why, and what it costs |
+|---|---|---|
+| TLS library | rustls 0.23 on ring, through tokio-rustls | Anyway Control's secure transport has the same two, so a program that has both features builds one TLS library. ring has no post-quantum key exchange (rustls marks its ring provider deprecated for that); traffic recorded now could be read by a large quantum computer later |
+| Suites | The seven BCP-003-01 lists that rustls has, in its order, the server's order deciding | The eight others (CBC, DHE) are SHOULD; rustls leaves them out on purpose. A client with only those cannot connect; one that meets the document has the mandatory suite |
+| HTTP or HTTPS | Said for each listener. Both: two ports. No guessing on one port, no redirect | A program that wants both opens two listeners |
+| Operator's certificates | PEM files, several at once (RSA and ECDSA), replaced while running | The program watches the files or takes a signal; the crate reads no path by itself |
+| No authority on the LAN | A certificate the device makes, only when the program asks | Every browser warns on a full page, and a WebSocket to the device fails without a word until that was passed. It keeps out who listens, not who stands between. So it is not a default, and the routing page stays on plain HTTP unless the operator chooses otherwise |
+| Provisioning (BCP-003-03, EST) | Later. `Tls::replace` is where it will hand its certificates | Certificates are installed by hand until then |
+| HSTS | Off until asked for | BCP-003-01 says SHOULD, and that the user can turn it off. It binds the host name on every port (RFC 6797 section 8.3), so it would shut a routing page on plain HTTP under the same name, and it cannot be taken back by a device that lost its certificate. Left off, the AMWA suite's HSTS test says "optional, not done" |
+| Tokens without TLS | Not possible in the API | A bearer token sent in the clear is anybody's. A test bench without TLS cannot use tokens |
+| Token library | None: ring checks the signature, serde_json and base64ct read the text | IS-10 has one algorithm (RS512) and forbids others, so the choice an attacker gets from a general library is not there. Our own code reads three base64 parts and the claims; it is fuzzed |
+| Which issuers | Those the program names. A token of another is refused with nothing looked up | IS-10 (a SHOULD) would have a device fetch keys from whatever `iss` says when its certificate is good: then every holder of a plant certificate can let anybody in. The AMWA test "No Matching Public Keys" expects that and will warn unless its second server is named too |
+| A server found by DNS-SD | Only where to connect; its certificate must be for the issuer's own host | The found name is anybody's word. A server whose certificate has only the name DNS-SD gives cannot be used until the operator names that as the issuer |
+| Keys while the issuer is away | Used for 24 h after it last gave them, then 503; settable | IS-10 says SHOULD go on, with no end: a stolen signing key would then be good for ever to who blocks the way to the issuer. An issuer down for longer than a day shuts the plant's tokens out |
+| Keys the program loads itself | No age, and no fetch replaces them; an end only if asked for | A plant that works from a file is not shut out after a day. A stolen or withdrawn key of these is taken until the operator changes the file |
+| Longest token | 24 h ahead, settable | IS-10 says SHOULD be an hour at most. An authorization server that gives longer ones needs the setting raised |
+| Path form | A path not in its normal form is refused (400), not normalised | The path checked is then the path the service sees. A client that encodes what needs no encoding is refused |
+| Clock | No grace for `exp`, `iat`, `nbf`; a clock before 2026 is no clock (503) | IS-10 gives no grace. A device a second behind its authorization server refuses a token made that very second, if it has `iat` |
+
+## A slow or flooding client
+
+An API connection holds a handshake place, not a seat, until its
+handshake is done: 64 places, 16 for an address, 5 s each. A newcomer that
+finds none closes the oldest of the address that has the most. On the
+page listener an unfinished handshake is a connection without a head and
+gives way by the rules that were there.
+
+Not bounded: the processor time of whole handshakes. Each costs the
+device a signature, and an address may begin them as fast as it can. The
+peer filter (local subnets) is what stands before it.
+
+## Size
+
+A program of one listener and nothing else, x86-64 Linux, `opt-level =
+"z"`, LTO, one codegen unit, `panic = "abort"`, stripped (rustc 1.100.1):
+
+| Features | Bytes | Added |
+|---|---:|---:|
+| `tokio` | 471,024 | |
+| `tls` | 1,305,008 | 833,984 |
+| `tls`, `self-signed` | 1,359,376 | 54,368 over `tls` |
+| `auth` (has `tls`) | 1,585,544 | 280,536 over `tls` |
+| all | 1,636,152 | 1,165,128 over `tokio` |
+
+Memory for each connection, and a 32-bit or ARM device: not measured.
+
+## Tested with other people's tools
+
+The example `https`, in a network namespace, with an RSA 2048 and an ECDSA
+P-256 certificate under an intermediate authority made for the run, OCSP
+responses stapled, HSTS on:
+
+- testssl.sh 3.2.2, every check: no fault in the server; grade A+ by its
+  own rating. What it marks is the throwaway certificates' short life, no
+  CAA record, and no security headers on the example's JSON.
+- AMWA NMOS Testing Tool 017b7d8, suite BCP-003-01 (testssl.sh 3.0.7): of
+  9 tests 8 pass, none fails, and test_02 (ciphers) says "Not
+  Implemented", its word for a SHOULD: the eight CBC and DHE suites.
+- Chromium, a self-made certificate: refused with
+  `ERR_CERT_AUTHORITY_INVALID`; served when told to ignore that.
+
+testssl.sh found that rustls agreed keys on P-384 with every browser it
+imitates. That costs a second round trip and the dearest arithmetic of
+the three curves, so the crate offers X25519 and P-256 only. A client that
+allows only P-384 cannot connect. rustls's own client on ring begins with
+P-384 and now needs the second round trip.
+
+Not tried: the tool's authorization tests (they need a whole NMOS node),
+a real authorization server, Firefox, Safari and phones.
+
+The fuzz target `http_token` ran 10 minutes in 4 processes (3.3 million
+inputs in the one counted) with no finding.
