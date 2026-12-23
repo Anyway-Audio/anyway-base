@@ -96,6 +96,8 @@
 //!   and `max_events` lost ones) and coalesces: an instance that changes
 //!   twice meanwhile is reported once, as it is then. Nothing blocks the
 //!   thread, and nothing grows without bound.
+//! * [`Mdns::lookup`] looks up one host name; the thread asks, the caller
+//!   waits.
 //! * Each registration has a bounded channel too. Its events are dropped
 //!   when it is full, and counted ([`Registration::dropped_events`]), but
 //!   [`Registration::instance`] and [`Registration::is_live`] are kept
@@ -141,6 +143,7 @@ use std::vec::Vec;
 pub use interfaces::{list_interfaces, InterfaceChoice, InterfaceInfo};
 
 use crate::browser::{BrowseEvent, BrowseLimits, Browser, Dropped, Held};
+use crate::lookup::{self, HostAddresses, LookupError, LookupId, LookupLimits, Lookups};
 use crate::name::Name;
 use crate::responder::{
     Responder, ResponderError, ResponderEvent, ResponderLimits, ServiceId, ServiceSpec,
@@ -229,6 +232,8 @@ pub enum MdnsError {
     Responder(ResponderError),
     /// [`MdnsConfig::max_browses`] browses run already.
     TooManyBrowses,
+    /// A lookup gave no address.
+    Lookup(LookupError),
 }
 
 impl fmt::Display for MdnsError {
@@ -237,6 +242,7 @@ impl fmt::Display for MdnsError {
             MdnsError::Stopped => f.write_str("the multicast DNS driver has stopped"),
             MdnsError::Responder(error) => write!(f, "{error}"),
             MdnsError::TooManyBrowses => f.write_str("too many browses at once"),
+            MdnsError::Lookup(error) => write!(f, "{error}"),
         }
     }
 }
@@ -325,6 +331,11 @@ enum Command {
         reply: SyncSender<Result<u64, MdnsError>>,
     },
     StopBrowse(u64),
+    Lookup {
+        host: Name,
+        deadline: Instant,
+        reply: SyncSender<Outcome>,
+    },
     Register {
         spec: ServiceSpec,
         state: Arc<RegistrationState>,
@@ -438,6 +449,7 @@ impl Mdns {
             None => system_host(),
         };
         let seed = config.seed.unwrap_or_else(|| random_seed(&host));
+        let lookups = Lookups::new(LookupLimits::default(), seed);
         let responder = Responder::new(host, seed, config.responder_limits.clone())
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
         let socket = plan.open()?;
@@ -451,6 +463,8 @@ impl Mdns {
             sending_on: None,
             browses: Vec::new(),
             next_browse: 1,
+            lookups,
+            looking: BTreeMap::new(),
             responder,
             responding: false,
             registrations: BTreeMap::new(),
@@ -519,6 +533,36 @@ impl Mdns {
             state,
             withdrawn: false,
         })
+    }
+
+    /// The addresses of `host`, a name in `local` such as `amp-1.local`,
+    /// asked for on every interface used. Waits for them, for at most
+    /// `within` (cut to a minute): not for a thread that must not wait.
+    ///
+    /// A host that a browse knows is answered from what it holds, at once:
+    /// then its IPv4 addresses only. Any other is asked for, for its A and
+    /// AAAA records (see [`crate::lookup`]): some 300 ms where it
+    /// answers, a second more just after it started. At most [`LookupLimits::max_names`] names are asked for at
+    /// once.
+    ///
+    /// An address is what the network says, which anybody on it can: check
+    /// it as one typed in. **Look at [`HostAddresses::conflict`]**: when
+    /// two devices have the name, both are given.
+    pub fn lookup(&self, host: &str, within: Duration) -> Result<HostAddresses, MdnsError> {
+        let host = Name::new(host).map_err(|_| MdnsError::Lookup(LookupError::NotLocal))?;
+        let within = within.min(Duration::from_millis(lookup::LONGEST));
+        let (reply, answer) = mpsc::sync_channel(1);
+        self.shared.send(Command::Lookup {
+            host,
+            deadline: Instant::now() + within,
+            reply,
+        })?;
+        // The thread answers by the deadline; it is not trusted to.
+        match answer.recv_timeout(within + 4 * COMMAND_POLL) {
+            Ok(outcome) => outcome.map_err(MdnsError::Lookup),
+            Err(mpsc::RecvTimeoutError::Timeout) => Err(MdnsError::Lookup(LookupError::NoAnswer)),
+            Err(mpsc::RecvTimeoutError::Disconnected) => Err(MdnsError::Stopped),
+        }
     }
 
     /// What the thread has counted, and the interfaces it uses now.
@@ -692,6 +736,9 @@ struct Registered {
     events: SyncSender<ResponderEvent>,
 }
 
+/// What a lookup gave.
+type Outcome = Result<HostAddresses, LookupError>;
+
 /// The thread's state.
 struct Driver {
     socket: UdpSocket,
@@ -703,6 +750,9 @@ struct Driver {
     sending_on: Option<IfIndex>,
     browses: Vec<Browse>,
     next_browse: u64,
+    lookups: Lookups,
+    /// Who waits for each.
+    looking: BTreeMap<LookupId, SyncSender<Outcome>>,
     responder: Responder,
     /// A service has been registered: the responder is told of
     /// interfaces from then on.
@@ -765,6 +815,7 @@ impl Driver {
                     .then(|| self.responder.next_deadline())
                     .flatten(),
             )
+            .chain(self.lookups.next_deadline())
             .chain(core::iter::once(self.next_rescan));
         let next = deadlines.min().unwrap_or(u64::MAX);
         let poll = COMMAND_POLL.as_millis() as u64;
@@ -798,6 +849,28 @@ impl Driver {
                     Ok(id)
                 };
                 let _ = reply.send(answer);
+            }
+            Command::Lookup {
+                host,
+                deadline,
+                reply,
+            } => {
+                let known = self.browses.iter();
+                let known = known.flat_map(|b| b.browser.addresses_of(&host, now));
+                if let Some(held) = HostAddresses::held(known) {
+                    let _ = reply.send(Ok(held));
+                    return;
+                }
+                let left = deadline.saturating_duration_since(Instant::now());
+                let left = u64::try_from(left.as_millis()).unwrap_or(u64::MAX);
+                match self.lookups.start(&host, now.saturating_add(left), now) {
+                    Ok(id) => {
+                        self.looking.insert(id, reply);
+                    }
+                    Err(error) => {
+                        let _ = reply.send(Err(error));
+                    }
+                }
             }
             Command::StopBrowse(id) => self.browses.retain(|b| b.id != id),
             Command::Register {
@@ -933,6 +1006,7 @@ impl Driver {
                     for browse in &mut self.browses {
                         browse.browser.interface_up(index, &plain, now);
                     }
+                    self.lookups.interface_up(index);
                     if self.responding {
                         self.responder.interface_up(index, &plain, now);
                     }
@@ -946,6 +1020,7 @@ impl Driver {
         for browse in &mut self.browses {
             browse.browser.interface_down(index, now);
         }
+        self.lookups.interface_down(index);
         if self.responding {
             self.responder.interface_down(index);
         }
@@ -1003,6 +1078,7 @@ impl Driver {
             for browse in &mut self.browses {
                 browse.browser.handle(index, from, bytes, now);
             }
+            self.lookups.handle(index, from, bytes, now);
         }
         if self.responding {
             if direct {
@@ -1023,6 +1099,15 @@ impl Driver {
             deliver(&mut self.browses[slot]);
         }
         self.browses.retain(|b| !b.closed);
+        while let Some(transmit) = self.lookups.poll_transmit(now) {
+            self.send(transmit);
+        }
+        while let Some((id, outcome)) = self.lookups.poll_done() {
+            if let Some(reply) = self.looking.remove(&id) {
+                // Who gave up waiting has gone.
+                let _ = reply.try_send(outcome);
+            }
+        }
         if self.responding {
             while let Some(transmit) = self.responder.poll_transmit(now) {
                 self.send(transmit);
@@ -1094,6 +1179,8 @@ impl Driver {
     /// left.
     fn finish(&mut self) {
         self.browses.clear();
+        // Who waits is told that the driver has stopped.
+        self.looking.clear();
         if self.responding {
             let start = Instant::now();
             let now = self.now();

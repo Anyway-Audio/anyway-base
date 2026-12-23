@@ -28,7 +28,8 @@ use std::net::{IpAddr, Ipv4Addr};
 use std::time::{Duration, Instant};
 
 use anyway_dns::browser::{BrowseEvent, ServiceInfo};
-use anyway_dns::driver::{list_interfaces, BrowseHandle, Mdns, MdnsConfig, TestNetwork};
+use anyway_dns::driver::{list_interfaces, BrowseHandle, Mdns, MdnsConfig, MdnsError, TestNetwork};
+use anyway_dns::lookup::LookupError;
 use anyway_dns::responder::{ResponderEvent, ServiceSpec};
 use anyway_dns::sd::{IfIndex, ServiceType};
 use anyway_dns::{Name, Txt};
@@ -518,4 +519,69 @@ fn a_response_sent_by_unicast_is_not_browsed() {
     let (event, _) = wait_for(&browse, RESOLVE_BOUND, found_named("Spoofed"))
         .expect("the same response sent to the group is browsed");
     assert_eq!(info(event).port, 9000);
+}
+
+/// A host that was never browsed for is found by its name, another waits
+/// for it until its deadline, one that a browse holds is answered at once,
+/// and a driver that stops tells who waits.
+#[test]
+#[ignore = "opens sockets on loopback; run with ANYWAY_STREAM_MDNS_TESTS=1"]
+fn a_host_is_looked_up_by_its_name() {
+    if !enabled() {
+        return;
+    }
+    let host = |label: &str| format!("{label}.local");
+    let amp = driver(61, &host("amp-61"), 1);
+    let registration = amp.register(spec("Amp", 65000, &["x"])).unwrap();
+    let start = Instant::now();
+    while !registration.is_live() {
+        assert!(start.elapsed() < Duration::from_secs(5), "never live");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    // It announces itself twice, a second apart, and says nothing again
+    // within a second of that (RFC 6762 §6, §8.3).
+    std::thread::sleep(Duration::from_millis(2_200));
+    let desk = driver(61, &host("desk-61"), 2);
+    let look = |host: &str, within: u64| {
+        let start = Instant::now();
+        let outcome = desk.lookup(host, Duration::from_millis(within));
+        (outcome, start.elapsed())
+    };
+    let (outcome, took) = look(&host("AMP-61"), 3_000);
+    let outcome = outcome.expect("the host is found");
+    println!("measured: looked up in {took:?}: {outcome:?}");
+    assert_eq!(outcome.addresses.len(), 1);
+    assert_eq!(
+        outcome.addresses[0].address,
+        IpAddr::V4(Ipv4Addr::LOCALHOST)
+    );
+    assert_eq!(outcome.addresses[0].interface, loopback_index());
+    assert!(!outcome.conflict);
+    assert!(took < Duration::from_millis(900), "{took:?}");
+    // Nobody has the name; and what is no name here.
+    let (outcome, took) = look(&host("nobody-61"), 700);
+    assert_eq!(outcome, Err(MdnsError::Lookup(LookupError::NoAnswer)));
+    assert!(took >= Duration::from_millis(690) && took < Duration::from_millis(900));
+    let (outcome, _) = look("amp-61.example", 700);
+    assert_eq!(outcome, Err(MdnsError::Lookup(LookupError::NotLocal)));
+    // From what a browse holds: nothing is waited for.
+    let browse = desk.browse(vec![service_type()]).unwrap();
+    wait_for(&browse, Duration::from_secs(5), found_named("Amp")).expect("found");
+    let (outcome, took) = look(&host("amp-61"), 3_000);
+    assert_eq!(outcome.unwrap().addresses.len(), 1);
+    assert!(took < Duration::from_millis(140), "{took:?}");
+    // Who waits when it stops is told so, and not at the deadline.
+    let waiting = {
+        let (desk, nobody) = (desk.clone(), host("nobody-61"));
+        std::thread::spawn(move || {
+            let start = Instant::now();
+            let outcome = desk.lookup(&nobody, Duration::from_secs(30));
+            (outcome, start.elapsed())
+        })
+    };
+    std::thread::sleep(Duration::from_millis(300));
+    desk.shutdown();
+    let (outcome, took) = waiting.join().unwrap();
+    assert_eq!(outcome, Err(MdnsError::Stopped));
+    assert!(took < Duration::from_secs(3), "{took:?}");
 }

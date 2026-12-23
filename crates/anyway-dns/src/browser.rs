@@ -1363,6 +1363,22 @@ impl Browser {
         (0..self.slots.len()).filter_map(|slot| self.info(slot))
     }
 
+    /// The addresses held of `host`, a host that an SRV record of an
+    /// instance names, at `now`: each with its interface, in that order.
+    /// Without those withdrawn or replaced (in their last second).
+    pub fn addresses_of(&self, host: &Name, now: u64) -> Vec<(IfIndex, Ipv4Addr)> {
+        let name = NameKey(host.clone());
+        let on = |interface: &IfIndex| {
+            let held = self.hosts.get(&(*interface, name.clone()));
+            let live = held.map(|h| h.addresses.iter()).into_iter().flatten();
+            let live = live.filter(|r| !r.doomed && r.expires > now);
+            live.map(|r| (*interface, r.data)).collect::<Vec<_>>()
+        };
+        let mut told: Vec<_> = self.interfaces.keys().flat_map(on).collect();
+        told.sort_unstable();
+        told
+    }
+
     /// What has been dropped at the bounds of [`BrowseLimits`].
     pub fn dropped(&self) -> Dropped {
         self.dropped

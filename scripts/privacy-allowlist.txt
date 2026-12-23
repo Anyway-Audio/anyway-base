@@ -61,13 +61,14 @@ match jane.doe@mailhost.net scripts/test-privacy-scan.sh 1 -- planted case the s
 match host-2.local crates/anyway-dns/README.md 1 -- example host name in the documentation of the responder's naming rule
 match mdns-host.local crates/anyway-dns/README.md 1 -- example host name in the documentation of the responder's naming rule
 match -mdns.local crates/anyway-dns/README.md 1 -- example host name in the documentation of the responder's naming rule
-match amp-1.local crates/anyway-dns/src/driver.rs 1 -- synthetic host name in the unit tests or the naming rule's docs
+match amp-1.local crates/anyway-dns/src/driver.rs 2 -- synthetic host name in the unit tests or the naming rule's docs
 match amp-1-mdns.local crates/anyway-dns/src/driver.rs 1 -- synthetic host name in the unit tests or the naming rule's docs
 match desk-mdns-2.local crates/anyway-dns/src/driver.rs 1 -- synthetic host name in the unit tests or the naming rule's docs
 match desk-mdns.local crates/anyway-dns/src/driver.rs 2 -- synthetic host name in the unit tests or the naming rule's docs
 match mdns-host.local crates/anyway-dns/src/driver.rs 4 -- synthetic host name in the unit tests or the naming rule's docs
 match my-box-mdns.local crates/anyway-dns/src/driver.rs 1 -- synthetic host name in the unit tests or the naming rule's docs
 match rack-mdns.local crates/anyway-dns/src/driver.rs 1 -- synthetic host name in the unit tests or the naming rule's docs
+match amp-1.local crates/anyway-dns/src/lookup.rs 1 -- example host name in the documentation of the lookup
 match a.local crates/anyway-dns/src/message.rs 4 -- synthetic host name in the unit tests or the naming rule's docs
 match example.local crates/anyway-dns/src/message.rs 16 -- synthetic host name in the unit tests or the naming rule's docs
 match myprinter.local crates/anyway-dns/src/message.rs 2 -- synthetic host name in the unit tests or the naming rule's docs

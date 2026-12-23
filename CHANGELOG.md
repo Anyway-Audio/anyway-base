@@ -12,6 +12,13 @@ repository and are in
 
 ## Unreleased
 
+- `anyway-dns`: the addresses of one host name can be looked up, for a
+  program that was given a `.local` name and never browsed for the device:
+  `Mdns::lookup(host, within)`, and `lookup::Lookups`, its state machine
+  with no I/O. It asks for A and AAAA records together, gives each address
+  with its interface, answers from what a browse holds, and asks for at
+  most eight names at once. Two devices with one name are told
+  (`HostAddresses::conflict`), not chosen between.
 - `anyway-dns`, browsing: **devices that lose their power give their
   places to new ones.** An instance's SRV and address live two minutes,
   its PTR and TXT 75, and until those ran out it held its place in a full
