@@ -13,7 +13,8 @@
 //!   simultaneous probes are settled by (RFC 6762 §8.2).
 //! * [`browser`] and [`responder`]: DNS-SD browsing and multicast DNS
 //!   responding, as state machines with no I/O; [`sd`], what they share.
-//! * `driver` (feature `std`): both on real IPv4 UDP sockets, run by
+//! * [`lookup`]: the addresses of one host name, likewise.
+//! * `driver` (feature `std`): all on real IPv4 UDP sockets, run by
 //!   one thread.
 //! * [`wire`], legacy: questions and the pointer, service, text and
 //!   address records, as `anyway-stream-proto` has always offered them (it
@@ -38,6 +39,7 @@ extern crate std;
 pub mod browser;
 #[cfg(feature = "std")]
 pub mod driver;
+pub mod lookup;
 mod message;
 mod name;
 pub mod responder;

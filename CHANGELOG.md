@@ -30,6 +30,14 @@ repository and are in
 - `anyway-conformance`: `aes67.late-burst` is against ST 2110-31 5.6 too,
   which asks for the sender timing of AES67 7.5. Strict for `st2110-31`
   alone now turns it off, and a statement for ST 2110-31 has to name it.
+- `anyway-dns`: the addresses of one host name can be looked up, for a
+  program that was given a `.local` name and never browsed for the device:
+  `Mdns::lookup(host, purpose, within)`, `Mdns::start_lookup`, and
+  `lookup::Lookups`, the state machine with no I/O. It asks for A and AAAA
+  records together and gives every address it is told, with its interface;
+  two IPv4 or two link-local IPv6 addresses on one network are a
+  `conflict`, not chosen between. `LookupFor::Reading` is quick; `LookupFor::Changing` listens for
+  1.1 s, for a caller about to change something on the device.
 - `anyway-dns`, browsing: **devices that lose their power give their
   places to new ones.** An instance's SRV and address live two minutes,
   its PTR and TXT 75, and until those ran out it held its place in a full

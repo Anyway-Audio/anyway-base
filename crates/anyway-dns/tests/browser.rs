@@ -1139,6 +1139,32 @@ fn asking_again_is_paced_whatever_is_refused() {
     assert!((4..=10).contains(&browses), "{browses}");
 }
 
+/// What it holds of a host's addresses, for a lookup of the name: not those
+/// withdrawn, nor another host's.
+#[test]
+fn it_says_the_addresses_it_holds_of_a_host() {
+    let mut browser = browser_with(vec![oca()], BrowseLimits::default());
+    powered_up("amp-1", 0, &mut browser);
+    powered_up("amp-2", 0, &mut browser);
+    let host = |label: &str| format!("{label}.local");
+    let of = |browser: &Browser, now| browser.addresses_of(&name(&host("AMP-1")), now);
+    assert_eq!(of(&browser, 1), [(IF1, AMP, 1)]);
+    assert!(browser.addresses_of(&name(&host("amp-3")), 1).is_empty());
+    let moved = Ipv4Addr::new(198, 51, 100, 9);
+    browser.handle(
+        IF1,
+        peer(),
+        &response(vec![a(&host("amp-1"), moved, 120, true)]),
+        5_000,
+    );
+    assert_eq!(
+        of(&browser, 5_040),
+        [(IF1, moved, 40)],
+        "the old one is replaced"
+    );
+    assert!(of(&browser, 125_000).is_empty(), "expired");
+}
+
 /// Eight devices that say their names first, and the rest when they are
 /// asked for it, get the places of dead ones: none pushes another out.
 #[test]

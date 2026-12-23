@@ -28,7 +28,8 @@ use std::net::{IpAddr, Ipv4Addr};
 use std::time::{Duration, Instant};
 
 use anyway_dns::browser::{BrowseEvent, ServiceInfo};
-use anyway_dns::driver::{list_interfaces, BrowseHandle, Mdns, MdnsConfig, TestNetwork};
+use anyway_dns::driver::{list_interfaces, BrowseHandle, Mdns, MdnsConfig, MdnsError, TestNetwork};
+use anyway_dns::lookup::{LookupError, LookupFor};
 use anyway_dns::responder::{ResponderEvent, ServiceSpec};
 use anyway_dns::sd::{IfIndex, ServiceType};
 use anyway_dns::{Name, Txt};
@@ -518,4 +519,151 @@ fn a_response_sent_by_unicast_is_not_browsed() {
     let (event, _) = wait_for(&browse, RESOLVE_BOUND, found_named("Spoofed"))
         .expect("the same response sent to the group is browsed");
     assert_eq!(info(event).port, 9000);
+}
+
+/// A host that was never browsed for is found by its name, another waits
+/// for it until its deadline, one that a browse holds is answered at once,
+/// and a driver that stops tells who waits.
+#[test]
+#[ignore = "opens sockets on loopback; run with ANYWAY_STREAM_MDNS_TESTS=1"]
+fn a_host_is_looked_up_by_its_name() {
+    if !enabled() {
+        return;
+    }
+    let host = |label: &str| format!("{label}.local");
+    let amp = driver(61, &host("amp-61"), 1);
+    let registration = amp.register(spec("Amp", 65000, &["x"])).unwrap();
+    let start = Instant::now();
+    while !registration.is_live() {
+        assert!(start.elapsed() < Duration::from_secs(5), "never live");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    // It announces itself twice, a second apart, and says nothing again
+    // within a second of that (RFC 6762 §6, §8.3).
+    std::thread::sleep(Duration::from_millis(2_200));
+    let desk = driver(61, &host("desk-61"), 2);
+    let look_for = |purpose, host: &str, within: u64| {
+        let start = Instant::now();
+        let outcome = desk.lookup(host, purpose, Duration::from_millis(within));
+        (outcome, start.elapsed())
+    };
+    let look = |host: &str, within: u64| look_for(LookupFor::Reading, host, within);
+    let (outcome, took) = look(&host("AMP-61"), 3_000);
+    let outcome = outcome.expect("the host is found");
+    println!("measured: looked up in {took:?}: {outcome:?}");
+    assert_eq!(outcome.addresses.len(), 1);
+    assert_eq!(
+        outcome.addresses[0].address,
+        IpAddr::V4(Ipv4Addr::LOCALHOST)
+    );
+    assert_eq!(outcome.addresses[0].interface, loopback_index());
+    assert!(!outcome.conflict);
+    assert!(took < Duration::from_millis(900), "{took:?}");
+    // Before a change it listens for longer, though it knows an address.
+    let (outcome, took) = look_for(LookupFor::Changing, &host("amp-61"), 5_000);
+    println!("measured: looked up before a change in {took:?}");
+    let outcome = outcome.expect("the host is found");
+    assert!(!outcome.conflict && !outcome.cut_short);
+    assert!(took > Duration::from_millis(1_100) && took < Duration::from_millis(2_500));
+    // Nobody has the name; and what is no name here.
+    let (outcome, took) = look(&host("nobody-61"), 700);
+    assert_eq!(outcome, Err(MdnsError::Lookup(LookupError::NoAnswer)));
+    assert!(took >= Duration::from_millis(690) && took < Duration::from_millis(900));
+    let (outcome, _) = look("amp-61.example", 700);
+    assert_eq!(outcome, Err(MdnsError::Lookup(LookupError::NotLocal)));
+    // From what a browse holds: nothing is waited for.
+    let browse = desk.browse(vec![service_type()]).unwrap();
+    wait_for(&browse, Duration::from_secs(5), found_named("Amp")).expect("found");
+    let (outcome, took) = look(&host("amp-61"), 3_000);
+    assert_eq!(outcome.unwrap().addresses.len(), 1);
+    assert!(took < Duration::from_millis(140), "{took:?}");
+    // Who waits when it stops is told so, and not at the deadline.
+    let waiting = {
+        let (desk, nobody) = (desk.clone(), host("nobody-61"));
+        std::thread::spawn(move || {
+            let start = Instant::now();
+            let outcome = desk.lookup(&nobody, LookupFor::Reading, Duration::from_secs(30));
+            (outcome, start.elapsed())
+        })
+    };
+    std::thread::sleep(Duration::from_millis(300));
+    desk.shutdown();
+    let (outcome, took) = waiting.join().unwrap();
+    assert_eq!(outcome, Err(MdnsError::Stopped));
+    assert!(took < Duration::from_secs(3), "{took:?}");
+}
+
+/// Two devices that have one name: a browse holds the one's address, and
+/// the other's is told on the network. Both are given, and that there are
+/// two.
+#[test]
+#[cfg(not(target_os = "macos"))]
+#[ignore = "opens sockets on loopback; run with ANYWAY_STREAM_MDNS_TESTS=1"]
+fn what_a_browse_holds_is_told_beside_what_is_answered() {
+    use anyway_dns::{Message, Record, RecordData};
+    use socket2::{Domain, Protocol, SockAddr, Socket, Type};
+    if !enabled() {
+        return;
+    }
+    let network = network(62);
+    let desk = driver(62, &format!("{}.local", "desk-62"), 2);
+    let browse = desk.browse(vec![service_type()]).unwrap();
+    // From 127.0.0.2 and the test's port (see the test before).
+    let from = SocketAddrV4::new(Ipv4Addr::new(127, 0, 0, 2), network.port);
+    let socket = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP)).unwrap();
+    socket.set_reuse_address(true).unwrap();
+    socket.bind(&SockAddr::from(from)).unwrap();
+    socket.set_multicast_if_v4(&Ipv4Addr::LOCALHOST).unwrap();
+    socket.set_multicast_ttl_v4(0).unwrap();
+    let group = SockAddr::from(SocketAddrV4::new(network.group, network.port));
+    let host = Name::new(&format!("{}.local", "amp-62")).unwrap();
+    let instance = Name::instance("Amp", service_type().instance_parent()).unwrap();
+    let say = |records: Vec<Record>| {
+        let mut message = Message::response();
+        message.answers = records;
+        let bytes = message.write().unwrap();
+        socket.send_to(&bytes, &group).unwrap();
+    };
+    let address = |last: u8, flush: bool| {
+        let data = RecordData::A(Ipv4Addr::new(192, 0, 2, last));
+        let mut record = Record::new(host.clone(), 120, data);
+        record.cache_flush = flush;
+        record
+    };
+    say(vec![
+        Record::new(
+            service_type().browse_name().clone(),
+            4500,
+            RecordData::Ptr(instance.clone()),
+        ),
+        Record::new(
+            instance.clone(),
+            120,
+            RecordData::Srv {
+                priority: 0,
+                weight: 0,
+                port: 9,
+                target: host.clone(),
+            },
+        ),
+        Record::new(instance, 4500, RecordData::Txt(Txt::new(["x"]).unwrap())),
+        address(1, true),
+    ]);
+    wait_for(&browse, Duration::from_secs(5), found_named("Amp")).expect("found");
+    let name = format!("{}.local", "amp-62");
+    let within = Duration::from_secs(4);
+    let quick = desk.lookup(&name, LookupFor::Reading, within).unwrap();
+    assert_eq!((quick.addresses.len(), quick.conflict), (1, false));
+    // The other answers, without taking the first one's place.
+    let mut lookup = desk
+        .start_lookup(&name, LookupFor::Changing, within)
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(400));
+    assert!(lookup.try_wait().is_none());
+    say(vec![address(2, false)]);
+    std::thread::sleep(Duration::from_millis(2_500));
+    let gave = lookup.try_wait().expect("done by now");
+    assert_eq!(lookup.try_wait(), Some(gave), "the same again");
+    let both = lookup.wait().unwrap();
+    assert_eq!((both.addresses.len(), both.conflict), (2, true), "{both:?}");
 }
