@@ -548,6 +548,7 @@ fn room_among_the_handshakes() {
         ip: ip(n),
         known: false,
         silent: false,
+        turned: false,
         slow: false,
     };
     let known = |n: usize| Held {
@@ -609,6 +610,15 @@ fn room_among_the_handshakes() {
     held[9].slow = true;
     assert_eq!(room(&held, ip(1000), false), Room::Of(9));
 
+    // One that has had its turn is left to end, unless it is slow.
+    let mut turned = crowd.clone();
+    turned[last].turned = true;
+    assert_eq!(room(&turned, ip(9), true), Room::Of(last - 1));
+    turned.iter_mut().for_each(|h| h.turned = true);
+    assert_eq!(room(&turned, ip(9), true), Room::None);
+    turned[8].slow = true;
+    assert_eq!(room(&turned, ip(9), false), Room::Of(8));
+
     // Loopback has its own, whatever the others hold, and they not its.
     let local = IpAddr::from([127, 0, 0, 1]);
     assert_eq!(room(&all_known, local, true), Room::Free);
@@ -634,6 +644,14 @@ fn room_among_the_handshakes() {
     assert_eq!(room(&held, six(1, 999), false), Room::None);
     assert_eq!(room(&held, six(2, 1), false), Room::Free);
     assert_eq!(room(&held, ip(1), false), Room::Free);
+    // The shape: one machine with two prefixes fills both halves, and gives
+    // way to every client of another; not to new ones of the same /64.
+    let mut held: Vec<_> = (0..MAX_HANDSHAKES).map(one).collect();
+    let of = |n: usize| six(1 + (n % 2) as u16, n);
+    held.iter_mut().enumerate().for_each(|(n, h)| h.ip = of(n));
+    assert_eq!(room(&held, ip(1), false), Room::Of(MAX_HANDSHAKES - 1));
+    assert!(matches!(room(&held, six(3, 1), false), Room::Of(_)));
+    assert_eq!(room(&held, six(1, 9999), false), Room::None);
 }
 
 /// One byte and then silence: closed for a newcomer, and told why.
@@ -661,4 +679,100 @@ async fn a_request_that_stops_gives_way() {
     let more = timeout(after, held[1].read_u8()).await;
     assert!(more.is_err(), "{more:?}");
     task.abort();
+}
+
+/// So many WebSockets and no more: the next is told why, plain requests go
+/// on, and one that ends makes room.
+#[tokio::test]
+async fn websockets_are_bounded() {
+    /// Keeps each WebSocket until its client goes.
+    struct Keeps;
+    impl Service for Keeps {
+        fn answer(&self, _: &Request, _: SocketAddr) -> Response {
+            Response::new(200)
+        }
+        fn upgrade(&self, _: &Request, _: SocketAddr) -> Option<Upgrade> {
+            Some(Box::new(|_, mut stream, _| {
+                Box::pin(async move {
+                    let head = b"HTTP/1.1 101 Switching Protocols\r\n\r\n";
+                    let _ = stream.write_all(head).await;
+                    let _ = stream.read_u8().await;
+                })
+            }))
+        }
+    }
+    let said = Arc::new(Mutex::new(Vec::new()));
+    let log = said.clone();
+    let make = |s: Server<Keeps>| {
+        s.websockets(3, 2)
+            .websocket_refusals(move |r| log.lock().unwrap().push(r.to_string()))
+    };
+    let (at, counters, task) = run(Keeps, make, ApiOptions::default()).await;
+    let ws = format!("GET /ws HTTP/1.1\r\nHost: 127.0.0.1\r\n{UPGRADE}\r\n");
+    let mut open = Vec::new();
+    for _ in 0..2 {
+        let mut c = TcpStream::connect(at).await.unwrap();
+        assert_eq!(next(&mut c, &ws).await.as_deref(), Some("101"));
+        open.push(c);
+    }
+    let refused = ask(at, &ws).await;
+    assert_eq!(status(&refused), "503");
+    assert!(refused.contains("\r\nRetry-After: 5\r\n"), "{refused}");
+    assert!(
+        refused.ends_with("too many WebSockets are open from this address"),
+        "{refused}"
+    );
+    assert_eq!(status(&ask(at, LAST).await), "200");
+    let counts = counters.read();
+    assert_eq!((counts.websockets, counts.refused()), (1, 1));
+    // Once in the log, with who and why, however often it tries.
+    assert_eq!(status(&ask(at, &ws).await), "503");
+    let lines = said.lock().unwrap().clone();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    let start = "WebSocket refused: too many WebSockets are open from this address; 127.0.0.1:";
+    assert!(
+        lines[0].starts_with(start) && lines[0].ends_with(", 1 since last said"),
+        "{lines:?}"
+    );
+    // Another address has room for one: three in all.
+    if let Some(mut c) = from("127.0.0.2", at).await {
+        assert_eq!(next(&mut c, &ws).await.as_deref(), Some("101"));
+        let mut one_more = from("127.0.0.2", at).await.unwrap();
+        assert_eq!(next(&mut one_more, &ws).await.as_deref(), Some("503"));
+    }
+    open.clear();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let mut c = TcpStream::connect(at).await.unwrap();
+    assert_eq!(next(&mut c, &ws).await.as_deref(), Some("101"));
+    task.abort();
+}
+
+/// An honest site: fifty clients in one /64 that open six connections each
+/// at once. Every one of them has a place, whoever came first.
+#[cfg(feature = "tls")]
+#[test]
+fn an_honest_site_has_waiting_places() {
+    let six = |n: u16| std::net::IpAddr::from([0x2001, 0xdb8, 0, 1, 0, 0, 0, n]);
+    let mut held: Vec<Held> = Vec::new();
+    for client in 1..=50 {
+        for _ in 0..6 {
+            let of = match room(&held, six(client), false) {
+                Room::Free => None,
+                Room::Of(i) => Some(i),
+                Room::None => continue,
+            };
+            of.map(|i| held.remove(i));
+            held.push(Held {
+                ip: six(client),
+                known: false,
+                silent: true,
+                turned: false,
+                slow: false,
+            });
+        }
+    }
+    let least = (1..=50)
+        .map(|c| held.iter().filter(|h| h.ip == six(c)).count())
+        .min();
+    assert!(least >= Some(2), "{least:?} of {}", held.len());
 }
