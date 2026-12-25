@@ -1194,7 +1194,8 @@ impl Domain {
                     // The share of the intervals within 30 %: each held
                     // against the interval its own message stated.
                     let (all, within) = counted.unwrap_or((0, 0));
-                    let share = (all >= INTERVALS_MIN).then(|| within as f64 * 100.0 / all as f64);
+                    let share =
+                        (all >= INTERVALS_MIN).then_some(within as f64 * 100.0 / all as f64);
                     let share_within = share.is_none_or(|p| p >= 90.0);
                     let long = s.max_ns as f64 > 2.0 * stated;
                     let level = if !mean_within || !share_within {

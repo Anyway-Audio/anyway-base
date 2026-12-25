@@ -274,7 +274,7 @@ impl Step {
 impl Run {
     fn measured_rate(&self) -> Option<f64> {
         (self.timed_ns > 0 && self.advanced > 0)
-            .then(|| self.advanced as f64 * 1e9 / self.timed_ns as f64)
+            .then_some(self.advanced as f64 * 1e9 / self.timed_ns as f64)
     }
 
     fn new() -> Run {
