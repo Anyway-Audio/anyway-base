@@ -23,14 +23,15 @@
 //!   choose from. Of a round that takes longer than one answer may (somebody
 //!   is silent), each that is whole is told as it comes.
 //! * A list is asked for again when it is due, whether all in it were asked
-//!   about or not; those who have waited longest are asked about first. So
-//!   many dead names hold back nobody for ever.
+//!   about or not. What is being asked about then goes on, and of the others
+//!   those who have waited longest come first. So names that are dead, or a
+//!   server that is slow, keep nobody out for ever.
 //! * An answer is believed about the name and type that were asked, and
 //!   about nothing else: what a server adds unasked is asked for by itself.
 //! * One question about a name is open at a time.
 //! * A question that gets no answer within [`UnicastLimits::answer_within`]
-//!   is asked again, then of the next server. One whose answer was cut
-//!   short is asked over TCP.
+//!   is asked again, then of the next server, at the end of those before it
+//!   that were not asked. One whose answer was cut short is asked over TCP.
 //! * The next round is due when the shortest-lived record of this one
 //!   ends, not sooner than [`UnicastLimits::soonest`] nor later than
 //!   [`UnicastLimits::latest`]. A time to live of 0 says "for this answer
@@ -38,7 +39,8 @@
 //!   not, as in multicast DNS, that it is gone: the record counts, and is
 //!   asked for again after `soonest`.
 //! * A list that came says who has gone. While no server answers, or there
-//!   is none, what was found stays and is marked
+//!   is none, or a record of the list cannot be read, what was found stays
+//!   and is marked
 //!   ([`DomainService::unconfirmed_since`]): the server may be out, or this
 //!   computer in another network, where its address is somebody else's.
 //! * A domain is asked only of the servers it came with
@@ -60,7 +62,8 @@ use alloc::vec::Vec;
 use core::net::{IpAddr, SocketAddr};
 
 use crate::message::{
-    Edns, Message, Question, RecordData, Txt, TYPE_A, TYPE_AAAA, TYPE_PTR, TYPE_SRV, TYPE_TXT,
+    self, Edns, Message, Question, Record, RecordData, Txt, TYPE_A, TYPE_AAAA, TYPE_PTR, TYPE_SRV,
+    TYPE_TXT,
 };
 use crate::name::Name;
 use crate::sd::ServiceType;
@@ -239,7 +242,8 @@ pub struct DomainService {
     /// The server that gave the list it is in.
     pub server: SocketAddr,
     /// Since when (on the caller's clock) nobody has confirmed it: no server
-    /// of its domain answers any more, or there are others now, or none.
+    /// of its domain answers any more, or there are others now, or none; or
+    /// it is missing from a list that could not be read whole.
     /// It may be there all the same. But this computer may be in another
     /// network, and its address somebody else's: do not call it as if it
     /// were known.
@@ -323,6 +327,8 @@ struct Listed {
     unsure: bool,
     /// Questions about it that are not settled: answered, or given up.
     left: u8,
+    /// The first of them was put.
+    begun: bool,
     /// It was looked at when nothing more was to be learned about it.
     told: bool,
 }
@@ -333,8 +339,25 @@ struct Host {
     addresses: Vec<IpAddr>,
     /// Nobody answered about its IPv4, or its IPv6 addresses.
     unsure: [bool; 2],
+    /// Nobody said anything about one of the two.
+    silent: bool,
     /// Questions about it that are not settled.
     left: u8,
+    /// What is known of it is from the round before.
+    old: bool,
+}
+
+impl Host {
+    fn new(name: Name) -> Host {
+        Host {
+            name,
+            addresses: Vec::new(),
+            unsure: [false; 2],
+            silent: false,
+            left: 2,
+            old: false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -343,6 +366,14 @@ struct Round {
     server: usize,
     /// Who gave the list.
     list_from: Option<SocketAddr>,
+    /// Nobody gave one.
+    no_list: bool,
+    /// The one before ended because its list was due: what it was asking
+    /// about goes on in this one.
+    cut: bool,
+    /// Something was asked since the list came. Before that a round is not
+    /// ended, or with short limits it would ask for lists and nothing else.
+    asked: bool,
     queue: VecDeque<Question>,
     open: usize,
     listed: Vec<Listed>,
@@ -361,6 +392,61 @@ struct Round {
 }
 
 impl Round {
+    /// The next one, begun because the list is due before all were asked about.
+    /// Those that are being asked about are kept, and their questions, or
+    /// where answers are slow nobody would ever be whole.
+    fn go_on(self, list: Question, tell_at: u64) -> Round {
+        let on = |l: &&Listed| l.begun && !self.is_settled(l);
+        let listed: Vec<Listed> = self.listed.iter().filter(on).cloned().collect();
+        let mut next = Round {
+            cut: true,
+            queue: self.queue,
+            open: self.open,
+            hosts: self.hosts,
+            listed,
+            ttl: self.ttl,
+            tell_at,
+            until: u64::MAX,
+            ..Round::default()
+        };
+        next.hosts.iter_mut().for_each(|h| h.old = true);
+        next.keep_listed();
+        next.queue.push_front(list);
+        next
+    }
+
+    /// Leaves out the hosts and questions of those that are listed no more.
+    fn keep_listed(&mut self) {
+        let listed = &self.listed;
+        self.hosts.retain(|h| {
+            let of = |l: &Listed| l.srv.as_ref().is_some_and(|(.., host)| *host == h.name);
+            listed.iter().any(of)
+        });
+        let queue = core::mem::take(&mut self.queue);
+        self.queue = queue.into_iter().filter(|q| self.is_about(q)).collect();
+    }
+
+    /// Whether a question is about one that is listed, or its host.
+    fn is_about(&self, question: &Question) -> bool {
+        match question.record_type {
+            TYPE_SRV | TYPE_TXT => self.listed.iter().any(|l| l.name == question.name),
+            _ => self.hosts.iter().any(|h| h.name == question.name),
+        }
+    }
+
+    /// The place of the question for the list, while that is still to be put.
+    fn list_waits(&self) -> Option<usize> {
+        self.queue.iter().position(|q| q.record_type == TYPE_PTR)
+    }
+
+    /// Whether an instance would not be found without an answer to this: a
+    /// host that has an address is, without the other family's.
+    fn needs(&self, question: &Question) -> bool {
+        let host = self.hosts.iter().find(|h| h.name == question.name);
+        let is_address = matches!(question.record_type, TYPE_A | TYPE_AAAA);
+        !is_address || host.is_some_and(|h| h.addresses.is_empty())
+    }
+
     /// When to ask for the list again: when the shortest-lived record ends,
     /// within the limits. No record says how long: there is none. One that
     /// could not be read may be anything: soon.
@@ -387,9 +473,17 @@ impl Round {
         }
     }
 
-    /// Nobody said anything about this name: what else there is to ask about
-    /// it is given up, or many that are dead would hold back all others.
-    fn give_up(&mut self, name: &Name) {
+    /// Nobody said anything to this question: what else there is to ask about
+    /// an instance is given up, or many that are dead would hold back all
+    /// others. A host's IPv6 addresses are asked for all the same, once: some
+    /// servers are silent about the family that a host does not have.
+    fn give_up(&mut self, question: &Question) {
+        let name = &question.name;
+        if matches!(question.record_type, TYPE_A | TYPE_AAAA) {
+            let host = self.hosts.iter_mut().find(|h| h.name == *name);
+            host.into_iter().for_each(|h| h.silent = true);
+            return;
+        }
         while let Some(at) = self.queue.iter().position(|q| q.name == *name) {
             if let Some(question) = self.queue.remove(at) {
                 self.settle(&question, true);
@@ -421,11 +515,30 @@ struct Domain {
     incomplete: Vec<Incomplete>,
     /// Rounds without any answer, in a row.
     silent: u32,
-    /// Since when each that is listed waits to be asked about.
+    /// Since when each that is listed waits to be asked about: when it was
+    /// listed first, or nothing more was to be learned about it.
     waits: Vec<(Name, u64)>,
+    /// The servers that were asked for the IPv6 addresses of a host that has
+    /// others, and whether they ever answered such a question.
+    v6: Vec<(usize, bool)>,
 }
 
 impl Domain {
+    /// The question for its list.
+    fn list(&self) -> Question {
+        Question::new(self.service.browse_name().clone(), TYPE_PTR)
+    }
+
+    /// Whether it is due, or being asked about, for longer than one answer
+    /// may take.
+    fn is_late(&self, now: u64, within: u64) -> bool {
+        let at = match &self.round {
+            Some(round) => round.tell_at,
+            None => self.next_at.saturating_add(within),
+        };
+        !self.servers.is_empty() && now >= at
+    }
+
     /// What a round knows of one that is listed. Of `before`, what was found
     /// earlier, stays what nobody answered about.
     fn judge(
@@ -495,6 +608,10 @@ struct Open {
     over_tcp: bool,
     /// Without the OPT record: an old server refused it.
     plain: bool,
+    /// The servers that did not answer it.
+    failed: Vec<usize>,
+    /// It is back at one that others were asked instead of.
+    back: bool,
     tries: u32,
     until: u64,
 }
@@ -509,6 +626,8 @@ pub struct UnicastBrowser {
     open: Vec<Open>,
     /// Questions to be put again, before any new one.
     again: VecDeque<Open>,
+    /// Whose turn it is, where a domain takes long.
+    turn: usize,
     next: u64,
     events: VecDeque<UnicastEvent>,
     dropped: u64,
@@ -597,6 +716,7 @@ impl UnicastBrowser {
             domains: Vec::new(),
             open: Vec::new(),
             again: VecDeque::new(),
+            turn: 0,
             next: 0,
             events: VecDeque::new(),
             dropped: 0,
@@ -704,6 +824,7 @@ impl UnicastBrowser {
                     (d.servers, d.state) = (servers, state);
                     (d.round, d.next_at, d.silent) = (None, now, 0);
                     d.incomplete.clear();
+                    d.v6.clear();
                     self.doubt(now, at);
                     changed.push(name);
                 }
@@ -724,6 +845,7 @@ impl UnicastBrowser {
                 incomplete: Vec::new(),
                 silent: 0,
                 waits: Vec::new(),
+                v6: Vec::new(),
             });
         }
         self.open.retain(|o| !changed.contains(&o.domain));
@@ -764,69 +886,106 @@ impl UnicastBrowser {
         if self.open.len() >= self.limits.at_once {
             return None;
         }
+        // A list that is due comes before what else is asked meanwhile.
+        let due = |d: &Domain| {
+            d.round
+                .as_ref()
+                .is_some_and(|r| r.cut && r.list_waits().is_some())
+        };
+        if let Some(at) = self.domains.iter().position(due) {
+            return self.ask_of(at, now, random);
+        }
         let again = (self.again.iter()).position(|o| !self.is_open(&o.question.name));
         if let Some(o) = again.and_then(|at| self.again.remove(at)) {
             return Some(self.put(now, o, random));
         }
-        let mut at = 0;
-        while at < self.domains.len() {
+        // One domain after the other; in turns where one takes long, or its
+        // dead names would keep the others from ever being asked about.
+        let count = self.domains.len();
+        let within = self.limits.answer_within;
+        let late = self.domains.iter().any(|d| d.is_late(now, within));
+        let first = if late { self.turn } else { 0 };
+        for n in 0..count {
+            let at = (first + n) % count;
+            if let Some(ask) = self.ask_of(at, now, random) {
+                self.turn = (at + 1) % count;
+                return Some(ask);
+            }
+        }
+        None
+    }
+
+    /// The next question about a domain, if one may be put now.
+    fn ask_of(&mut self, at: usize, now: u64, random: &mut dyn FnMut() -> u16) -> Option<Ask> {
+        loop {
             let d = &mut self.domains[at];
-            let name = d.name.clone();
             if d.servers.is_empty() {
-                at += 1;
-                continue;
+                return None;
             }
             if d.round.is_none() && now >= d.next_at {
-                let list = Question::new(d.service.browse_name().clone(), TYPE_PTR);
                 d.round = Some(Round {
-                    queue: [list].into(),
+                    queue: [d.list()].into(),
                     tell_at: now.saturating_add(self.limits.answer_within),
                     until: u64::MAX,
                     ..Round::default()
                 });
             }
-            if let Some((question, server)) = self.next_question(at) {
-                let Some(server) = server else {
-                    // (A host that no server here may be asked about: it
-                    // has no address. That may end the round when its list
-                    // is due again: the same domain once more.)
-                    self.end_rounds(now);
-                    continue;
-                };
-                let o = Open {
-                    id: AskId(0),
-                    number: 0,
-                    domain: name,
-                    question,
-                    server,
-                    addr: self.domains[at].servers[server],
-                    over_tcp: false,
-                    plain: false,
-                    tries: 1,
-                    until: 0,
-                };
-                return Some(self.put(now, o, random));
-            }
-            at += 1;
+            let (question, server, tries) = self.next_question(at)?;
+            let Some(server) = server else {
+                // (A host that no server here may be asked about: it has no
+                // address. That may end the round when its list is due
+                // again: the same domain once more.)
+                self.end_rounds(now);
+                continue;
+            };
+            let d = &self.domains[at];
+            let o = Open {
+                id: AskId(0),
+                number: 0,
+                domain: d.name.clone(),
+                question,
+                server,
+                addr: d.servers[server],
+                over_tcp: false,
+                plain: false,
+                failed: Vec::new(),
+                back: false,
+                tries,
+                until: 0,
+            };
+            return Some(self.put(now, o, random));
         }
-        None
     }
 
     /// Takes the next question of a domain that may be put now, with the
-    /// server for it; `None` for the server: none may be asked.
-    fn next_question(&mut self, at: usize) -> Option<(Question, Option<usize>)> {
+    /// server for it (`None`: none may be asked) and which try it is.
+    fn next_question(&mut self, at: usize) -> Option<(Question, Option<usize>, u32)> {
         let round = self.domains[at].round.as_ref()?;
         let (place, from) = (self.askable(round)?, round.server);
         let round = self.domains[at].round.as_mut()?;
         let question = round.queue.remove(place)?;
         let server = self.server_for(&self.domains[at], from, &question.name);
         let round = self.domains[at].round.as_mut()?;
+        let mut tries = 1;
+        match question.record_type {
+            TYPE_SRV => {
+                let l = round.listed.iter_mut().find(|l| l.name == question.name);
+                l.into_iter().for_each(|l| l.begun = true);
+            }
+            TYPE_A | TYPE_AAAA => {
+                let mut hosts = round.hosts.iter();
+                if hosts.any(|h| h.silent && h.name == question.name) {
+                    tries = self.limits.tries;
+                }
+            }
+            _ => {}
+        }
         if server.is_some() {
             round.open += 1;
         } else {
             round.settle(&question, false);
         }
-        Some((question, server))
+        Some((question, server, tries))
     }
 
     /// Whether a question about this name is open. No second one is asked
@@ -835,17 +994,26 @@ impl UnicastBrowser {
         self.open.iter().any(|o| o.question.name == *name)
     }
 
-    /// The first question of a round that may be asked now.
+    /// Whether a question is still open: its answer would be taken. Whoever
+    /// puts the questions may close the socket of one that is not. (Its time
+    /// may be over, or its domain or server another now.)
+    pub fn awaits(&self, id: AskId) -> bool {
+        self.open.iter().any(|o| o.id == id)
+    }
+
+    /// The first question of a round that may be asked now: the list, and
+    /// nothing else until it has come.
     fn askable(&self, round: &Round) -> Option<usize> {
+        if round.list_from.is_none() {
+            return round.list_waits();
+        }
         round.queue.iter().position(|q| !self.is_open(&q.name))
     }
 
     fn put(&mut self, now: u64, mut o: Open, random: &mut dyn FnMut() -> u16) -> Ask {
-        if o.question.record_type == TYPE_SRV {
-            let mut waits = self.domains.iter_mut().flat_map(|d| &mut d.waits);
-            if let Some(waits) = waits.find(|(name, _)| *name == o.question.name) {
-                waits.1 = now;
-            }
+        let d = self.domains.iter_mut().find(|d| d.name == o.domain);
+        if let Some(round) = d.and_then(|d| d.round.as_mut()) {
+            round.asked = round.list_from.is_some();
         }
         self.next += 1;
         o.id = AskId(self.next);
@@ -905,7 +1073,10 @@ impl UnicastBrowser {
             }
             0 if message.truncated => self.no_answer(o, false),
             // "No such name" is an answer.
-            0 | 3 => self.answered(now, &o, &message),
+            0 | 3 => {
+                let part = message.skipped > 0 && message::leaves_out(bytes, &o.question);
+                self.answered(now, &o, &message, part);
+            }
             _ => self.no_answer(o, false),
         }
         self.end_rounds(now);
@@ -947,12 +1118,9 @@ impl UnicastBrowser {
             .then_some(now);
         let open = self.open.iter().map(|o| o.until);
         let rounds = self.domains.iter().filter_map(|d| d.round.as_ref());
-        let rounds = rounds.filter(|r| r.list_from.is_some()).map(|r| {
-            if now < r.tell_at {
-                r.tell_at
-            } else {
-                r.until
-            }
+        let rounds = rounds.filter(|r| r.list_from.is_some()).flat_map(|r| {
+            let tell = (now < r.tell_at).then_some(r.tell_at);
+            tell.into_iter().chain(r.asked.then_some(r.until))
         });
         asks.chain(again).chain(open).chain(rounds).min()
     }
@@ -982,42 +1150,64 @@ impl UnicastBrowser {
         self.dropped
     }
 
-    /// The same server once more, then the next; then nobody. `silent`: it
-    /// said nothing at all, for as long as an answer is waited for.
+    /// The same server once more, then the next, at last those before it that
+    /// were passed over; then nobody. `silent`: it said nothing at all, for
+    /// as long as an answer is waited for.
     fn no_answer(&mut self, mut o: Open, silent: bool) {
         let Some(at) = self.domains.iter().position(|d| d.name == o.domain) else {
             return;
         };
-        let Some(place) = self.domains[at].round.as_ref().map(|r| r.server) else {
+        let d = &self.domains[at];
+        let Some(round) = d.round.as_ref() else {
             return;
         };
-        if o.tries < self.limits.tries && o.server >= place {
+        let place = round.server;
+        if o.tries < self.limits.tries && (o.back || o.server >= place) {
             o.tries += 1;
             self.again.push_back(o);
             return;
         }
+        o.failed.push(o.server);
+        let mut left = (0..d.servers.len())
+            .filter(|n| !o.failed.contains(n) && self.may_ask(d.servers[*n], &o.question.name));
         // (Another question may have found that server silent already.)
-        let d = &self.domains[at];
-        let next = self.server_for(d, (o.server + 1).max(place), &o.question.name);
+        let mut next = left.clone().find(|n| *n >= place);
+        // Those behind may be dead, and the one before only have nothing to
+        // say about the name that led to them.
+        // (Not for IPv6 addresses beside others: some answer about none.)
+        let needs = round.needs(&o.question);
+        let back = next.is_none();
+        if back {
+            next = left.find(|n| needs || !d.v6.contains(&(*n, false)));
+        }
         let next = next.map(|n| (n, d.servers[n]));
-        let Some(round) = self.domains[at].round.as_mut() else {
+        let d = &mut self.domains[at];
+        if !needs && !d.v6.iter().any(|(n, _)| *n == o.server) {
+            d.v6.push((o.server, false));
+        }
+        let Some(round) = d.round.as_mut() else {
             return;
         };
         if let Some((next, addr)) = next {
-            round.server = next;
-            (o.server, o.addr) = (next, addr);
+            // (Who gives this round's list is for the list to find out.)
+            let is_list = o.question.record_type == TYPE_PTR;
+            if !back && (is_list || round.list_from.is_some()) {
+                round.server = next;
+            }
+            (o.server, o.addr, o.back) = (next, addr, back);
             (o.tries, o.over_tcp, o.plain) = (1, false, false);
             self.again.push_back(o);
             return;
         }
         round.open -= 1;
+        round.no_list |= o.question.record_type == TYPE_PTR;
         round.settle(&o.question, true);
         if silent {
-            round.give_up(&o.question.name);
+            round.give_up(&o.question);
         }
     }
 
-    fn answered(&mut self, now: u64, o: &Open, message: &Message) {
+    fn answered(&mut self, now: u64, o: &Open, message: &Message, part: bool) {
         let kinds: &[u16] = if self.no_txt {
             &[TYPE_SRV]
         } else {
@@ -1032,17 +1222,39 @@ impl UnicastBrowser {
         };
         round.open -= 1;
         round.settle(&o.question, false);
-        let answers = message.answers.iter().filter(|r| o.question.answered_by(r));
-        for r in answers.clone() {
-            round.ttl = Some(round.ttl.map_or(r.ttl, |t| t.min(r.ttl)));
+        if o.question.record_type == TYPE_AAAA && !d.v6.contains(&(o.server, true)) {
+            d.v6.retain(|(n, _)| *n != o.server);
+            d.v6.push((o.server, true));
         }
+        if o.back && round.list_from.is_some() {
+            round.server = o.server;
+        }
+        let answers = message.answers.iter().filter(|r| o.question.answered_by(r));
+        let ttl = answers.clone().map(|r| r.ttl).min();
+        let before = core::mem::replace(&mut round.ttl, ttl);
         let is_list = o.question.record_type == TYPE_PTR;
         if is_list {
             round.list_from = Some(o.addr);
-            round.part = message.skipped > 0;
-            round.list_at = now;
+            (round.part, round.list_at) = (part, now);
             round.until = round.due(limits);
+            // Of those that are still being asked about, who is listed now.
+            round.listed.retain(|l| {
+                let is = |r: &Record| matches!(&r.data, RecordData::Ptr(name) if *name == l.name);
+                answers.clone().any(is)
+            });
+            round.keep_listed();
+            self.open.retain(|open| {
+                let stays = open.domain != o.domain || round.is_about(&open.question);
+                round.open -= usize::from(!stays);
+                stays
+            });
+            self.again.retain(|open| {
+                let stays = open.domain != o.domain || round.is_about(&open.question);
+                round.open -= usize::from(!stays);
+                stays
+            });
         }
+        round.ttl = before.into_iter().chain(ttl).min();
         for r in answers {
             match &r.data {
                 RecordData::Ptr(name) => {
@@ -1060,6 +1272,7 @@ impl UnicastBrowser {
                         txt: None,
                         unsure: false,
                         left: if self.no_txt { 1 } else { 2 },
+                        begun: false,
                         told: false,
                     });
                 }
@@ -1120,7 +1333,9 @@ impl UnicastBrowser {
             let names = round.listed.iter().map(|l| &l.name);
             let mut waits: Vec<_> = names.map(|n| (n.clone(), since(n))).collect();
             waits.sort_by_key(|(_, since)| *since);
-            for (name, _) in &waits {
+            let begun = |name: &Name| round.listed.iter().any(|l| l.begun && l.name == *name);
+            let new: Vec<&Name> = waits.iter().map(|w| &w.0).filter(|n| !begun(n)).collect();
+            for name in new {
                 for kind in kinds {
                     round.queue.push_back(Question::new(name.clone(), *kind));
                 }
@@ -1130,19 +1345,19 @@ impl UnicastBrowser {
         if o.question.record_type == TYPE_SRV {
             let l = round.listed.iter().find(|l| l.name == o.question.name);
             let host = l.and_then(|l| l.srv.as_ref()).map(|(.., host)| host);
-            if let Some(host) = host.filter(|h| !round.hosts.iter().any(|o| o.name == **h)) {
-                let host = host.clone();
+            if let Some(host) = host.cloned() {
+                let new = Host::new(host.clone());
+                match round.hosts.iter_mut().find(|h| h.name == host) {
+                    Some(known) if known.old && known.left == 0 => *known = new,
+                    Some(_) => return,
+                    None => round.hosts.push(new),
+                }
                 // (First: one that answers is found before the next is asked
                 // about.)
                 for kind in [TYPE_AAAA, TYPE_A] {
-                    round.queue.push_front(Question::new(host.clone(), kind));
+                    let question = Question::new(host.clone(), kind);
+                    round.queue.push_front(question);
                 }
-                round.hosts.push(Host {
-                    name: host,
-                    addresses: Vec::new(),
-                    unsure: [false; 2],
-                    left: 2,
-                });
             }
         }
     }
@@ -1158,13 +1373,14 @@ impl UnicastBrowser {
                 continue;
             };
             let over = round.queue.is_empty() && round.open == 0;
-            if !over && now < round.until {
+            let due = now >= round.until && round.asked;
+            if !over && !due && !round.no_list {
                 if now >= round.tell_at {
                     self.tell_whole(at);
                 }
                 continue;
             }
-            let Some(round) = d.round.take() else {
+            let Some(mut round) = d.round.take() else {
                 continue;
             };
             let Some(server) = round.list_from else {
@@ -1173,17 +1389,22 @@ impl UnicastBrowser {
                 let wait = limits.after_silence.saturating_mul(longer);
                 d.next_at = now.saturating_add(wait.min(limits.max_silence));
                 d.silent = d.silent.saturating_add(1);
+                let name = &d.name;
+                self.open.retain(|o| o.domain != *name);
+                self.again.retain(|o| o.domain != *name);
                 self.doubt(now, at);
                 continue;
             };
             d.silent = 0;
-            d.next_at = round.due(limits).max(now);
-            if !over {
-                let name = d.name.clone();
-                self.open.retain(|o| o.domain != name);
-                self.again.retain(|o| o.domain != name);
+            if over && now < round.tell_at {
+                // (All answered well: the records are as new as the last.)
+                round.list_at = now;
             }
-            let d = &mut self.domains[at];
+            d.next_at = round.due(limits).max(now);
+            for l in round.listed.iter().filter(|l| round.is_settled(l)) {
+                let waits = d.waits.iter_mut().find(|(name, _)| *name == l.name);
+                waits.into_iter().for_each(|w| w.1 = now);
+            }
             let mut found = Vec::new();
             let mut incomplete = Vec::new();
             let mut waiting = false;
@@ -1191,7 +1412,7 @@ impl UnicastBrowser {
                 let before = d.found.iter().find(|f| f.name == l.name);
                 let unsure = l.unsure || round.host_of(l).is_some_and(|h| h.unsure != [false; 2]);
                 if !round.is_settled(l) {
-                    // Its turn is in the next round: nothing is known against
+                    // It goes on, or has its turn, in the next round: nothing is known against
                     // what was found before.
                     waiting = true;
                     found.extend(before.cloned());
@@ -1222,7 +1443,9 @@ impl UnicastBrowser {
                 }
                 let is_listed = round.listed.iter().any(|l| l.name == f.name);
                 if round.part && !is_listed && found.len() < limits.max_instances {
-                    found.push(f.clone());
+                    let mut kept = f.clone();
+                    kept.unconfirmed_since.get_or_insert(now);
+                    found.push(kept);
                     continue;
                 }
                 let (name, domain) = (f.name.clone(), d.name.clone());
@@ -1242,6 +1465,10 @@ impl UnicastBrowser {
                 (n, _) => DomainState::Has(n),
             };
             (d.found, d.incomplete) = (found, incomplete);
+            if !over {
+                let tell_at = now.saturating_add(limits.answer_within);
+                d.round = Some(round.go_on(d.list(), tell_at));
+            }
             for event in events {
                 self.tell(event);
             }

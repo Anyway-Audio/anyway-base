@@ -698,6 +698,32 @@ impl Message {
     }
 }
 
+/// Whether a record that would answer `question` was left out of the answers
+/// of a message that [`Message::parse`] has read: its data cannot be read,
+/// or its owner. Those that are always left out (NS, SOA, CNAME) are none,
+/// nor is anything in another section.
+pub(crate) fn leaves_out(buf: &[u8], question: &Question) -> bool {
+    let answers = || -> Result<bool, Error> {
+        let mut at = HEADER;
+        for _ in 0..u16_at(buf, 4)? {
+            at = name::extent(buf, at)? + 4;
+        }
+        for _ in 0..u16_at(buf, 6)? {
+            let next = name::extent(buf, at)?;
+            let is = u16_at(buf, next)? == question.record_type
+                && u16_at(buf, next + 2)? & !CLASS_TOP_BIT == question.class
+                && name::read(buf, at).map_or(true, |(name, _)| name == question.name);
+            let (read, end) = read_record(buf, at)?;
+            if is && matches!(read, Read::Skipped) {
+                return Ok(true);
+            }
+            at = end;
+        }
+        Ok(false)
+    };
+    answers().unwrap_or(true)
+}
+
 /// One record at `at`, and where the next begins. Fails only when where
 /// the record ends cannot be found, or a limit is passed.
 fn read_record(buf: &[u8], at: usize) -> Result<(Read, usize), Error> {

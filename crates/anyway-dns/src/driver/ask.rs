@@ -272,6 +272,10 @@ impl Run {
     }
 
     fn put(&mut self, ask: Ask) {
+        // (Those that the browse waits for no more: or there would be more
+        // sockets than questions that may be open at once.)
+        let browser = &self.browser;
+        self.open.retain(|(ask, ..)| browser.awaits(ask.id));
         let way = if ask.over_tcp {
             over_tcp(&ask, self.config.limits.answer_within)
         } else {

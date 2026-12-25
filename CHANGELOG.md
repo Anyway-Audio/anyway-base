@@ -32,14 +32,23 @@ repository and are in
 - `anyway-dns` (`unicast`): names in a zone that nobody answers about hold
   the others back no longer. Until now nothing was told before each had
   timed out. Now what is whole is told once 2 s have passed, the list is
-  asked for again when it is due, and those who have waited longest are asked
-  about first. Where all answer, all is told together, as before.
+  asked for again when it is due: what is being asked about then goes on, and
+  of the others those who have waited longest come first. Where all answer,
+  all is told together, as before.
+- **Fixed** `anyway-dns` (`unicast`): a host that has only an IPv6 address is
+  found through a server that says nothing about IPv4 addresses, and also
+  where nobody answers about one name and the next server is dead: until now
+  all others were then asked of the dead one only.
+- **Added** `anyway-dns`: `UnicastBrowser::awaits`, whether a question is
+  still open. A program that puts the questions itself may close the socket of
+  one that is not; `driver::DnsBrowse` does.
 - **Fixed** `anyway-dns` (`unicast`, in 0.1.0-beta.13 and beta.14): when one
   record of a DNS server's list could not be read, every service missing from
   what was read was taken to be gone. In Anyway Control a registry that is
   there would disappear, for up to five minutes, until a list came that could
-  be read. Now nobody is ended by such a list, and it is asked for
-  again after 30 s.
+  be read. Now nobody is ended by such a list; who is missing from it is
+  marked as not confirmed (`unconfirmed_since`), and it is asked for again
+  after 30 s.
 
 - **Fixed** `anyway-dns`, `anyway-http` (Windows): a card whose address is
   in 169.254/16 is listed: what a computer gives itself on a network with no
