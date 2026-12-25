@@ -12,6 +12,35 @@ repository and are in
 
 ## Unreleased
 
+## 0.1.0-beta.15
+
+Nine crates, at one number; the eight that are published are published
+with this release, by the "Publish" run. `anyway-analyzer` stays for the
+owner to publish by hand. Only `anyway-conformance`, `anyway-dns` and
+`anyway-http` carry a change of their own; the others change their number
+only.
+
+Moving from 0.1.0-beta.14, **Breaking** first:
+
+- `anyway-conformance`, feature `statement`: `Section` has the new public
+  field `document` and is `#[non_exhaustive]` now, so that code that builds
+  a `Section` by a literal no longer compiles, and will not again when a
+  field comes. Read sections with `Facts::parse`; build none yourself.
+- Nothing else breaks. Two things change what a program sees: on Windows
+  `anyway-dns` and `anyway-http` list a card with a 169.254 address (and
+  `if-addrs`' feature `link-local` is on for the whole build, which lists
+  link-local IPv6 addresses everywhere: see the entry), and
+  `anyway-dns` (`unicast`) tells what is whole after 2 s where it waited for
+  the slowest name before.
+
+What is in it: a browse through DNS servers (`unicast`) with a subtype, with
+TXT left out, that is not held back by names nobody answers about, that is
+not ended by a list it could not read, and that keeps to its bound on
+addresses; Windows' cards with a 169.254 address, and its cards that are
+down; a state that is there before the event that tells of it; a statement
+for a family of documents (NMOS) that names its documents.
+
+
 - **Breaking** `anyway-conformance`, feature `statement`: `Section` has the
   new public field `document` and is `#[non_exhaustive]`. **Change:** read
   sections with `Facts::parse`; build none yourself.
