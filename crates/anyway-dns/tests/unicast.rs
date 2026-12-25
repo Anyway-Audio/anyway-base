@@ -597,12 +597,13 @@ fn whatever_the_servers_say_it_holds() {
             }
             n.b.handle_timeout(n.now);
             while let Some(event) = n.b.poll_event() {
-                assert!(match event {
+                let adds_up = match &event {
                     Event::Found(s) => has.insert(s.name.to_string()),
                     Event::Updated(s) => has.contains(&s.name.to_string()),
                     Event::Lost { name, .. } => has.remove(&name.to_string()),
                     _ => true,
-                });
+                };
+                assert!(adds_up, "seed {seed}: {event:?}, and there are {has:?}");
             }
             let now: BTreeSet<String> = n.b.services().map(|s| s.name.to_string()).collect();
             assert_eq!(has, now, "seed {seed}");
