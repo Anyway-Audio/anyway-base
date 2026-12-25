@@ -434,6 +434,8 @@ impl Domain {
         round: &Round,
         server: SocketAddr,
         no_txt: bool,
+        max_addresses: usize,
+        dropped: &mut u64,
     ) -> Result<DomainService, Missing> {
         let host = round.host_of(l);
         let silent = host.map_or([false; 2], |h| h.unsure);
@@ -444,7 +446,17 @@ impl Domain {
         if !addresses.is_empty() {
             let same = |f: &&DomainService| host.is_some_and(|h| h.name == f.host);
             let old = before.filter(same).into_iter().flat_map(|f| &f.addresses);
-            addresses.extend(old.filter(|a| silent[usize::from(a.is_ipv6())]));
+            for a in old.filter(|a| silent[usize::from(a.is_ipv6())]) {
+                // (One it says now as well is there already.)
+                if addresses.contains(a) {
+                    continue;
+                }
+                if addresses.len() < max_addresses {
+                    addresses.push(*a);
+                } else {
+                    *dropped += 1;
+                }
+            }
         }
         addresses.sort_unstable();
         addresses.dedup();
@@ -776,10 +788,9 @@ impl UnicastBrowser {
             if let Some((question, server)) = self.next_question(at) {
                 let Some(server) = server else {
                     // (A host that no server here may be asked about: it
-                    // has no address. That may end a round whose list is due
-                    // again, of any domain: from the first once more.)
+                    // has no address. That may end the round when its list
+                    // is due again: the same domain once more.)
                     self.end_rounds(now);
-                    at = 0;
                     continue;
                 };
                 let o = Open {
@@ -1186,7 +1197,9 @@ impl UnicastBrowser {
                     found.extend(before.cloned());
                     continue;
                 }
-                match (before, d.judge(l, &round, server, self.no_txt)) {
+                let most = limits.max_addresses;
+                let judged = d.judge(l, &round, server, self.no_txt, most, &mut self.dropped);
+                match (before, judged) {
                     (_, Ok(service)) => found.push(service),
                     // Of one that is listed, and of which nobody answered
                     // about something it needs, what was known stays, not
@@ -1258,7 +1271,9 @@ impl UnicastBrowser {
                 if l.told || !round.is_settled(l) {
                     continue;
                 }
-                let judged = d.judge(l, &round, server, self.no_txt);
+                // (What is left out is counted when the round ends.)
+                let most = self.limits.max_addresses;
+                let judged = d.judge(l, &round, server, self.no_txt, most, &mut 0);
                 round.listed[n].told = true;
                 let Ok(new) = judged else {
                     continue;

@@ -40,7 +40,8 @@ base64ct = { version = "1.8.0", default-features = false, features = ["alloc"], 
 # MIT OR Apache-2.0.
 socket2 = { version = "0.6.7", features = ["all"], optional = true }
 # The local subnets of the peer filter. MIT OR BSD-3-Clause.
-if-addrs = { version = "0.16", optional = true }
+# `link-local`: as anyway-dns has it.
+if-addrs = { version = "0.16", features = ["link-local"], optional = true }
 
 # One socket option that socket2 does not have (client::interface).
 [target.'cfg(windows)'.dependencies]
