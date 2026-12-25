@@ -52,6 +52,11 @@ repository and are in
   A link-local IPv6 address with more than zeros between `fe80` and its last
   64 bits (RFC 4291 §2.5.6) is not called: the BSD systems take an
   interface's number from there.
+- **Fixed** `anyway-dns` (`unicast`, in 0.1.0-beta.13 and beta.14): a
+  service could be listed with up to twice as many addresses as
+  `UnicastLimits::max_addresses`, when its server failed for IPv4 or IPv6
+  only and addresses of that kind were known from before. What the server
+  says now comes first, and what was known only as far as there is room.
 
 ## 0.1.0-beta.14
 

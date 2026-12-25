@@ -1014,3 +1014,34 @@ fn a_server_that_fails_for_ipv6_only_holds_nothing_back() {
         assert!(n.b.services().all(|s| s.unconfirmed_since.is_none()));
     }
 }
+
+/// Found by the fuzzer: what stays of the family that a server fails for
+/// counts as an address too, and comes after what it says now.
+#[test]
+fn addresses_that_stay_keep_to_the_bound() {
+    let host = "hall.example.com";
+    let one = |ip: &str| Zone::default().registry("hall", ip, 80);
+    let before = one("2001:db8::1").with(host, 120, address("2001:db8::2"));
+    let two = one("198.51.100.1").with(host, 120, address("198.51.100.2"));
+    for (after, want) in [
+        (two, "198.51.100.1, 198.51.100.2"),
+        (one("198.51.100.1"), "198.51.100.1, 2001:db8::1"),
+    ] {
+        let mut limits = UnicastLimits::default();
+        limits.max_addresses = 2;
+        let mut n = Net::new(&[]);
+        n.b = UnicastBrowser::new(SERVICE, limits).unwrap();
+        n.b.set_network(0, &network(&[server(1)], &[name("example.com")]));
+        assert_eq!(n.zone(1_000, &before).len(), 1);
+        let events = n.run(130_000, &|ask| {
+            let mut m = after.answer(&ask.query);
+            if m.questions[0].record_type == TYPE_AAAA {
+                m.rcode = 2;
+                m.answers.clear();
+            }
+            m.write().ok()
+        });
+        assert_eq!(words(&events), [format!("updated hall at [{want}]:80")]);
+        assert!(n.b.dropped() > 0);
+    }
+}
