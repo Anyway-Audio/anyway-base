@@ -493,4 +493,71 @@ mod tests {
         assert_eq!((&all[0].servers, trouble), (&cafe.servers, None));
         assert_eq!(of("hall.example", Vec::new()).1, None);
     }
+
+    /// Regression (dbb43753): `Found` came a moment before the state had the
+    /// service. While somebody holds the state no event is told, so whoever
+    /// is told finds it there.
+    #[test]
+    fn who_is_told_of_a_service_finds_it_in_the_state() {
+        use crate::{Message, Record, RecordData, Txt};
+        let name = |text: &str| Name::new(text).unwrap();
+        let server = SocketAddr::from(([192, 0, 2, 1], 53));
+        let (list, one, host) = (
+            name("_x._tcp.example.com"),
+            name("hall._x._tcp.example.com"),
+            name("host.example.com"),
+        );
+        let srv = RecordData::Srv {
+            priority: 0,
+            weight: 0,
+            port: 8010,
+            target: host.clone(),
+        };
+        let zone = [
+            Record::new(list, 60, RecordData::Ptr(one.clone())),
+            Record::new(one.clone(), 60, srv),
+            Record::new(one, 60, RecordData::Txt(Txt::new(["pri=1"]).unwrap())),
+            Record::new(host, 60, RecordData::A([198, 51, 100, 3].into())),
+        ];
+
+        let config = DnsBrowseConfig::default();
+        let mut browser = UnicastBrowser::new("_x._tcp", config.limits.clone()).unwrap();
+        let network = DnsNetwork::new([server].into(), [name("example.com")].into());
+        browser.set_network(0, &[network]);
+        let mut number = 0;
+        while let Some(ask) = browser.poll_ask(0, &mut || {
+            number += 1;
+            number
+        }) {
+            let mut m = Message::parse(&ask.query).unwrap();
+            (m.response, m.edns) = (true, None);
+            let its = zone.iter().filter(|r| m.questions[0].answered_by(r));
+            m.answers = its.cloned().collect();
+            browser.answer(0, ask.id, server, &m.write().unwrap());
+        }
+        assert_eq!(browser.services().count(), 1);
+
+        let (told, events) = mpsc::sync_channel(EVENTS);
+        let state = Arc::new(Mutex::new(DnsBrowseState::default()));
+        let mut run = Run {
+            browser,
+            config,
+            open: Vec::new(),
+            random: Random(RandomState::new(), 0),
+            told,
+            waiting: None,
+            state: Arc::clone(&state),
+            began: Instant::now(),
+            trouble: [None, None],
+        };
+        let held = state.lock().unwrap();
+        let telling = std::thread::spawn(move || run.tell());
+        let early = events.recv_timeout(Duration::from_millis(300));
+        assert!(early.is_err(), "told before the state had it: {early:?}");
+        drop(held);
+        let event = events.recv_timeout(Duration::from_secs(20)).unwrap();
+        assert!(matches!(event, UnicastEvent::Found(_)), "{event:?}");
+        assert_eq!(state.lock().unwrap().services.len(), 1);
+        telling.join().unwrap();
+    }
 }
