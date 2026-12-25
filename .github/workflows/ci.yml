@@ -215,7 +215,9 @@ jobs:
           ANYWAY_HTTP_LINK_LOCAL: 169.254.77.1
         run: |
           trap 'sudo ifconfig lo0 -alias 169.254.77.1' EXIT
-          sudo ifconfig lo0 alias 169.254.77.1 255.255.255.255
+          # ("netmask": without that word the second address is a destination, and
+          # the system gives the alias a mask that getifaddrs lists as none.)
+          sudo ifconfig lo0 alias 169.254.77.1 netmask 255.255.255.255
           cargo test -p anyway-http --all-features --lib network_with_no_router
       # XNU's IP_PKTINFO, joins and IP_MULTICAST_IF by address, on lo0 only.
       - name: mDNS drivers on loopback

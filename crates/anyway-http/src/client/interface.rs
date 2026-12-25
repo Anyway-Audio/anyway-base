@@ -368,7 +368,8 @@ mod tests {
         assert!(Through::Interface(by).is_still_there());
         // The list of interfaces has it: for multicast DNS too.
         let subnets = crate::prefix::IpPrefix::local_subnets().unwrap();
-        assert!(subnets.iter().any(|p| p.contains(own.into())));
+        let listed = subnets.iter().any(|p| p.contains(own.into()));
+        assert!(listed, "{own} is not in {subnets:?}");
         let [a, b, c, d] = own.octets();
         let another = Interface::new(index, IpAddr::from([a, b, c, d ^ 1]));
         assert!(socket(to, another).is_err());
