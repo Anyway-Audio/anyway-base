@@ -991,7 +991,17 @@ impl UnicastBrowser {
                 if !addresses.is_empty() {
                     let same = |f: &&DomainService| host.is_some_and(|h| h.name == f.host);
                     let old = before.filter(same).into_iter().flat_map(|f| &f.addresses);
-                    addresses.extend(old.filter(|a| silent[usize::from(a.is_ipv6())]));
+                    for a in old.filter(|a| silent[usize::from(a.is_ipv6())]) {
+                        // (One it says now as well is there already.)
+                        if addresses.contains(a) {
+                            continue;
+                        }
+                        if addresses.len() < limits.max_addresses {
+                            addresses.push(*a);
+                        } else {
+                            self.dropped += 1;
+                        }
+                    }
                 }
                 addresses.sort_unstable();
                 addresses.dedup();
