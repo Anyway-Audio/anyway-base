@@ -98,7 +98,12 @@ fuzz_target!(|data: &[u8]| {
     let mut limits = UnicastLimits::default();
     limits.max_instances = 2;
     limits.max_addresses = 2;
+    // (By the input's length, so that the inputs kept mean what they did.)
+    if data.len() & 2 != 0 {
+        limits.latest = limits.soonest;
+    }
     let mut b = UnicastBrowser::new("_x._tcp", limits).unwrap();
+    b.leave_txt_out(data.len() & 1 != 0);
     let domains = ["example.com", "example.org", "studio.lan"].map(|d| Name::new(d).unwrap());
     let first = DnsNetwork::new([server(1), server(2)].into(), domains[..1].to_vec());
     let mut networks = vec![first];
