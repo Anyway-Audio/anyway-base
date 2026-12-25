@@ -107,6 +107,18 @@ jobs:
           trap 'sudo ip address del 169.254.77.1/32 dev lo' EXIT
           sudo ip address add 169.254.77.1/32 dev lo
           cargo test -p anyway-http --all-features --lib network_with_no_router
+      # Two cards on one switch, the second with a link-local address only.
+      - name: anyway-http with a second card that has only a link-local address
+        env:
+          ANYWAY_HTTP_HAS_FE80: "1"
+        run: |
+          trap 'sudo ip link del card1' EXIT
+          sudo ip link add card1 type veth peer name card2
+          sudo ip address add 192.0.2.1/24 dev card1
+          sudo ip link set card1 up
+          sudo ip link set card2 up
+          sleep 3
+          cargo test -p anyway-http --all-features --lib link_local
       # As a dependant builds it: the tests turn on more of tokio than
       # the crate asks for, and would hide a feature it forgot.
       - name: anyway-http with tokio, as a dependant builds it
@@ -203,7 +215,9 @@ jobs:
           ANYWAY_HTTP_LINK_LOCAL: 169.254.77.1
         run: |
           trap 'sudo ifconfig lo0 -alias 169.254.77.1' EXIT
-          sudo ifconfig lo0 alias 169.254.77.1 255.255.255.255
+          # ("netmask": without that word the second address is a destination, and
+          # the system gives the alias a mask that getifaddrs lists as none.)
+          sudo ifconfig lo0 alias 169.254.77.1 netmask 255.255.255.255
           cargo test -p anyway-http --all-features --lib network_with_no_router
       # XNU's IP_PKTINFO, joins and IP_MULTICAST_IF by address, on lo0 only.
       - name: mDNS drivers on loopback
@@ -306,7 +320,7 @@ jobs:
           FUZZ_TOOLCHAIN: nightly-2026-12-01
         run: |
           failed=0
-          for target in rtp sdp sap ptp rtsp dns_wire dns_message dns_unicast pcm_decode link http_head http_host http_page http_token http_answer pairing_line pairing_messages pairing_limits key_change trust_book analyzer; do
+          for target in rtp sdp sap ptp rtsp dns_wire dns_message dns_unicast dns_unicast_found pcm_decode link http_head http_host http_page http_token http_answer pairing_line pairing_messages pairing_limits key_change trust_book analyzer; do
             scripts/fuzz-quiet.sh "$target" "$SECONDS_EACH" "$RUNNER_TEMP/corpus/$target" || failed=1
           done
           exit "$failed"

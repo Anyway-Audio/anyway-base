@@ -408,4 +408,17 @@ fn main() {
     ] {
         put(&root, "http_token", name, text.as_bytes());
     }
+
+    // Sites of any kind: numbers of a simple generator.
+    let mut x = 0x9E37_79B9_7F4A_7C15u64;
+    for n in 0..12 {
+        let mut bytes = [0u8; 160];
+        for byte in &mut bytes {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            *byte = (x >> 20) as u8;
+        }
+        put(&root, "dns_unicast_found", &format!("site-{n:02}"), &bytes);
+    }
 }

@@ -11,7 +11,7 @@ use anyway_dns::unicast::{
     Ask, DnsNetwork, DomainState, Missing, UnicastBrowser, UnicastError, UnicastEvent as Event,
     UnicastLimits,
 };
-use anyway_dns::{Message, Name, Record, RecordData, Txt, TYPE_AAAA, TYPE_PTR, TYPE_SRV};
+use anyway_dns::{Message, Name, Record, RecordData, Txt, TYPE_AAAA, TYPE_PTR, TYPE_SRV, TYPE_TXT};
 
 const SERVICE: &str = "_nmos-query._tcp";
 
@@ -86,6 +86,8 @@ struct Net {
     now: u64,
     x: u64,
     asked: Vec<(SocketAddr, bool, u16)>,
+    /// Answers on their way, and when they come.
+    coming: Vec<(u64, Ask, Vec<u8>)>,
 }
 
 impl Net {
@@ -98,6 +100,7 @@ impl Net {
             now: 0,
             x: 7,
             asked: Vec::new(),
+            coming: Vec::new(),
         }
     }
 
@@ -1013,4 +1016,722 @@ fn a_server_that_fails_for_ipv6_only_holds_nothing_back() {
         assert_eq!(words(&less), ["updated hall at [192.0.2.1]:80"]);
         assert!(n.b.services().all(|s| s.unconfirmed_since.is_none()));
     }
+}
+
+/// A browse for RAVENNA's sessions, as Anyway Stream makes it.
+fn sessions(limits: UnicastLimits) -> Net {
+    let mut n = Net::new(&[]);
+    n.b = UnicastBrowser::new(SESSIONS, limits).unwrap();
+    n.b.leave_txt_out(true);
+    n.b.set_network(0, &network(&[server(1)], &[name("example.com")]));
+    n
+}
+
+const SESSIONS: &str = "_ravenna_session._sub._rtsp._tcp";
+
+fn many() -> UnicastLimits {
+    let mut limits = UnicastLimits::default();
+    (limits.max_instances, limits.at_once) = (1_024, 16);
+    limits.latest = limits.soonest;
+    limits
+}
+
+impl Zone {
+    /// A session as RAVENNA's zones have it: listed by its subtype, and
+    /// without a TXT record.
+    fn session(self, label: &str, ip: &str) -> Zone {
+        let (instance, host) = (
+            format!("{label}._rtsp._tcp.example.com"),
+            "desk.example.com",
+        );
+        self.listed(label)
+            .with(&instance, 0, srv(0, 8554, host))
+            .with(host, 0, address(ip))
+    }
+
+    fn listed(self, label: &str) -> Zone {
+        let instance = format!("{label}._rtsp._tcp.example.com");
+        let list = format!("{SESSIONS}.example.com");
+        self.with(&list, 0, RecordData::Ptr(name(&instance)))
+    }
+
+    /// Answers as a server that says nothing about names it does not have.
+    fn or_silence(&self, query: &[u8]) -> Option<Vec<u8>> {
+        let m = self.answer(query);
+        (m.rcode == 0).then(|| m.write().unwrap())
+    }
+}
+
+#[test]
+fn a_subtype_is_browsed_and_txt_records_may_be_left_out() {
+    let zone = Zone::default().session("Mix", "198.51.100.7");
+    let mut n = sessions(UnicastLimits::default());
+    let events = n.zone(100_000, &zone);
+    assert_eq!(words(&events), ["found Mix at [198.51.100.7]:8554"]);
+    let Event::Found(found) = &events[0] else {
+        panic!()
+    };
+    assert_eq!(found.txt, Txt::default());
+    let txt = |n: &Net| n.asked.iter().any(|(.., kind)| *kind == TYPE_TXT);
+    assert!(!txt(&n), "nor is it asked for");
+    // Else it is a zone half made.
+    let mut n = sessions(UnicastLimits::default());
+    n.b.leave_txt_out(false);
+    assert_eq!(n.zone(100_000, &zone), []);
+    assert!(txt(&n));
+    assert_eq!(n.b.incomplete().next().unwrap().missing, Missing::Txt);
+    for bad in [
+        "._sub._rtsp._tcp",
+        "a.b._sub._rtsp._tcp",
+        "_a._sub._rtsp",
+        "_a._sub._b._sub._rtsp._tcp",
+    ] {
+        let made = UnicastBrowser::new(bad, UnicastLimits::default());
+        assert_eq!(made.err(), Some(UnicastError::BadService), "{bad}");
+    }
+}
+
+/// A caller that takes the best has them all to choose from; but a name that
+/// is dead does not hold back the others for longer than an answer may take.
+#[test]
+fn what_is_whole_is_told_together_or_as_it_comes() {
+    let two = Zone::default()
+        .registry("hall", "198.51.100.3", 8010)
+        .registry("van", "198.51.100.4", 8010);
+    // All answer, each after 100 ms: nothing is told before all is known.
+    let mut n = Net::new(&[1]);
+    let mut open: Vec<(u64, Ask)> = Vec::new();
+    for now in (0..1_000).step_by(50) {
+        n.now = now;
+        let (due, later) = open.into_iter().partition(|(at, _)| now >= at + 100);
+        open = later;
+        for (_, ask) in due {
+            let answer = two.answer(&ask.query).write().unwrap();
+            n.b.answer(now, ask.id, ask.server, &answer);
+        }
+        open.extend(std::iter::from_fn(|| n.next()).map(|ask| (now, ask)));
+        let told = std::iter::from_fn(|| n.b.poll_event()).count();
+        assert!(told == 0 || (told == 2 && open.is_empty()), "{now}: {told}");
+    }
+    assert_eq!(n.state(), DomainState::Has(2));
+
+    // One is dead.
+    let list = format!("{SERVICE}.example.com");
+    let dead = RecordData::Ptr(name(&format!("dead.{SERVICE}.example.com")));
+    let zone = two.clone().with(&list, 120, dead);
+    let mut n = Net::new(&[1]);
+    assert_eq!(n.run(1_999, &|a| zone.or_silence(&a.query)), []);
+    let events = n.run(2_000, &|a| zone.or_silence(&a.query));
+    assert_eq!(events.len(), 2, "{events:?}");
+    assert_eq!(n.state(), DomainState::Has(2));
+    // It is said to lack what it lacks once it was asked for twice, and
+    // nothing is told twice.
+    assert_eq!(n.b.incomplete().count(), 0);
+    assert_eq!(n.run(5_000, &|a| zone.or_silence(&a.query)), []);
+    assert_eq!(n.b.incomplete().next().unwrap().missing, Missing::Srv);
+    let of_dead = n.asked.iter().filter(|(.., kind)| *kind == TYPE_SRV);
+    assert_eq!(of_dead.count(), 4, "the dead one twice, and not its TXT");
+    // One of the good ones goes: that is told early too.
+    let left = Zone::default().registry("van", "198.51.100.4", 8010);
+    let dead = RecordData::Ptr(name(&format!("dead.{SERVICE}.example.com")));
+    let left = left.with(&list, 120, dead);
+    let events = n.run(122_500, &|a| left.or_silence(&a.query));
+    assert_eq!(words(&events), ["lost hall._nmos-query._tcp.example.com"]);
+}
+
+/// A list with a record that cannot be read may name whoever is missing.
+#[test]
+fn a_list_that_is_not_read_whole_loses_nobody() {
+    let zone = Zone::default().session("Mix", "198.51.100.7");
+    for dead in [false, true] {
+        let mut n = sessions(UnicastLimits::default());
+        assert_eq!(n.zone(1_000, &zone).len(), 1);
+        let whole = std::cell::Cell::new(false);
+        let says = |ask: &Ask| {
+            let mut m = zone.answer(&ask.query);
+            if m.questions[0].record_type != TYPE_PTR {
+                return (m.rcode == 0).then(|| m.write().unwrap());
+            }
+            if dead {
+                m.answers = Zone::default().listed("Dead").listed("Mix").0;
+            }
+            if whole.get() {
+                m.answers.pop();
+                return m.write().ok();
+            }
+            let mut bytes = m.write().unwrap();
+            // Its last name ends in a pointer past the message's end.
+            let end = bytes.len();
+            bytes[end - 2..].copy_from_slice(&[0xff, 0xff]);
+            let read = Message::parse(&bytes).unwrap();
+            assert_eq!((read.answers.len(), read.skipped), (usize::from(dead), 1));
+            Some(bytes)
+        };
+        // It is said that nobody confirms it: once, and since when.
+        assert_eq!(words(&n.run(100_000, &says)), ["in doubt Mix"], "{dead}");
+        assert_eq!(n.state(), DomainState::Has(1));
+        let since = n.b.services().next().unwrap().unconfirmed_since;
+        assert_eq!(since, Some(if dead { 34_000 } else { 30_000 }));
+        whole.set(true);
+        let events = n.run(200_000, &says);
+        assert_eq!(
+            words(&events),
+            ["lost Mix._rtsp._tcp.example.com"],
+            "{dead}"
+        );
+    }
+}
+
+/// Names that nobody answers about at all; and names whose service is
+/// answered and whose hosts are silent.
+#[test]
+fn dead_names_keep_nobody_out() {
+    let good = Zone::default().session("Mix", "198.51.100.7");
+    for half_dead in [false, true] {
+        let mut dead = Zone::default();
+        for k in 0..400 {
+            dead = dead.listed(&format!("Dead {k}"));
+        }
+        let lists = std::cell::Cell::new(0);
+        let says = |ask: &Ask| {
+            let mut m = good.answer(&ask.query);
+            let question = m.questions[0].clone();
+            if question.record_type == TYPE_PTR {
+                lists.set(lists.get() + 1);
+                // It comes with the second list.
+                let first = lists.get() == 1;
+                m.answers = dead.0.clone();
+                m.answers
+                    .extend(good.0[..1].iter().filter(|_| !first).cloned());
+                return m.write().ok();
+            }
+            if m.rcode != 0 && half_dead && question.record_type == TYPE_SRV {
+                let host = format!("silent.{}", question.name);
+                let service = Record::new(question.name, 0, srv(0, 8554, &host));
+                (m.rcode, m.answers) = (0, vec![service]);
+            }
+            (m.rcode == 0).then(|| m.write().unwrap())
+        };
+        let mut n = sessions(many());
+        let mut at = 0;
+        while n.b.services().next().is_none() {
+            at += 1_000;
+            // (It is behind 400: 16 at a time, 4 s each, from 30 s on. Of a
+            // host that is silent both families are asked for: 6 s.)
+            let bound = if half_dead { 220_000 } else { 170_000 };
+            assert!(at <= bound, "half dead {half_dead}: not found");
+            assert!(n.run(at, &says).len() <= 1);
+        }
+        println!("half dead {half_dead}: found after {} s", at / 1_000);
+        // The list was asked for all the while.
+        assert!(lists.get() as u64 >= at / 34_000, "{}", lists.get());
+        // And it stays, confirmed.
+        assert_eq!(n.run(at + 300_000, &says), []);
+        assert_eq!(n.b.services().next().unwrap().unconfirmed_since, None);
+    }
+}
+
+/// For any mix: each that is listed is asked about within a time that follows
+/// from how many there are, and whoever answers is found.
+#[test]
+fn every_name_is_asked_about_in_time_whatever_the_others_are() {
+    let mut worst = (0, 0);
+    for seed in 1..=16u64 {
+        let mut x = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        let mut below = |n: u64| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            (x >> 20) % n
+        };
+        let most = [1_000, 40, 40, 300, 300, 300, 100, 17][(seed % 8) as usize];
+        let whole = below(101);
+        let half = whole + below(101 - whole);
+        let change = [0, 1, 30][below(3) as usize];
+        let kind = |n: u64| n * 37 % 100;
+        // Each is silent for at most 6 s (the service, or both families of
+        // the host), 16 at once; and once more for those that were open when
+        // a list was due.
+        let bound = 2 * (most / 16 + 2) * 6_000 + 30_000;
+        let mut names: Vec<u64> = (0..most).collect();
+        let mut new = most;
+        let mut n = sessions(many());
+        let mut waits: std::collections::BTreeMap<u64, u64> = Default::default();
+        let mut open: Vec<(u64, Ask)> = Vec::new();
+        let mut last_list = 0;
+        for step in 0..(2 * bound / 200) {
+            n.now = step * 200;
+            let now = n.now;
+            for (_, ask) in std::mem::take(&mut open) {
+                let mut m = Message::parse(&ask.query).unwrap();
+                (m.response, m.edns) = (true, None);
+                let question = m.questions[0].clone();
+                let text = question.name.to_string();
+                let digits: String = text[1..].chars().take_while(char::is_ascii_digit).collect();
+                let of = digits.parse::<u64>().unwrap_or_default();
+                m.answers = match question.record_type {
+                    TYPE_PTR => {
+                        assert!(now - last_list <= 35_000, "seed {seed}: the list waits: {last_list} to {now}, {most} {whole} {half} {change}");
+                        last_list = now;
+                        for _ in 0..change {
+                            let at = below(most) as usize;
+                            waits.remove(&names[at]);
+                            names[at] = new;
+                            new += 1;
+                        }
+                        for one in &names {
+                            waits.entry(*one).or_insert(now);
+                        }
+                        let all = names
+                            .iter()
+                            .map(|n| Zone::default().listed(&format!("s{n}")));
+                        all.flat_map(|z| z.0).collect()
+                    }
+                    TYPE_SRV if kind(of) < half => {
+                        let host = srv(0, 8554, &format!("h{of}.example.com"));
+                        vec![Record::new(question.name, 0, host)]
+                    }
+                    TYPE_SRV => continue,
+                    _ if text.starts_with('s') => Vec::new(),
+                    _ if kind(of) >= whole => continue,
+                    TYPE_AAAA => Vec::new(),
+                    _ => vec![Record::new(question.name, 0, address("198.51.100.7"))],
+                };
+                n.b.answer(now, ask.id, ask.server, &m.write().unwrap());
+            }
+            while let Some(ask) = n.next() {
+                let question = Message::parse(&ask.query).unwrap().questions[0].clone();
+                if question.record_type == TYPE_SRV {
+                    let text = question.name.to_string();
+                    let digits: String =
+                        text[1..].chars().take_while(char::is_ascii_digit).collect();
+                    let since = waits.insert(digits.parse().unwrap(), now);
+                    worst = worst.max((now - since.unwrap_or(now), seed));
+                }
+                open.push((now, ask));
+            }
+            n.b.handle_timeout(now);
+            while n.b.poll_event().is_some() {}
+            for (one, since) in &waits {
+                assert!(
+                    now - since <= bound,
+                    "seed {seed}: s{one} of {most} waits for {} s, {whole} whole, {half} answer \
+                     about the service, {change} change",
+                    (now - since) / 1_000
+                );
+            }
+        }
+        if change == 0 {
+            let good = names.iter().filter(|n| kind(**n) < whole).count();
+            assert_eq!(n.b.services().count(), good, "seed {seed}");
+        }
+    }
+    println!("the longest wait: {} s (seed {})", worst.0 / 1_000, worst.1);
+}
+
+/// Who was asked last when a list fell due is not believed afterwards.
+#[test]
+fn an_answer_to_a_round_that_is_over_is_not_taken() {
+    let mut zone = Zone::default();
+    for k in 0..200 {
+        zone = zone.listed(&format!("Dead {k}"));
+    }
+    let mut n = sessions(many());
+    let old = std::cell::RefCell::new(Vec::new());
+    n.run(29_500, &|ask| {
+        old.borrow_mut().push(ask.clone());
+        zone.or_silence(&ask.query)
+    });
+    n.run(30_500, &|ask| zone.or_silence(&ask.query));
+    for ask in old.into_inner() {
+        let empty = Zone::default().answer(&ask.query).write().unwrap();
+        assert!(!n.b.answer(n.now, ask.id, ask.server, &empty));
+    }
+}
+
+/// Found by the fuzzer: the last question of a round is one that no server
+/// may be asked, and the shortest-lived record has ended by then.
+#[test]
+fn a_round_that_ends_with_a_name_nobody_may_be_asked_begins_anew_at_once() {
+    let list = format!("{SESSIONS}.example.com");
+    let mix = "Mix._rtsp._tcp.example.com";
+    let zone = Zone::default()
+        .with(&list, 300, RecordData::Ptr(name(mix)))
+        .with(mix, 0, srv(0, 8554, "desk.local"));
+    let mut limits = many();
+    limits.latest = 300_000;
+    limits.answer_within = 35_000;
+    let mut n = sessions(limits);
+    let says = |ask: &Ask| zone.answer(&ask.query).write().unwrap();
+    let ask = n.next().unwrap();
+    assert!(n.b.answer(0, ask.id, ask.server, &says(&ask)));
+    n.next().unwrap();
+    // (Silent at first, so that the round takes long.)
+    n.now = 35_000;
+    let ask = n.next().unwrap();
+    n.now = 40_000;
+    assert!(n.b.answer(n.now, ask.id, ask.server, &says(&ask)));
+    let ask = n.next().expect("the list again");
+    assert_eq!(n.asked.last().unwrap().2, TYPE_PTR);
+    assert_eq!(n.next(), None);
+    assert_eq!(n.b.incomplete().next().unwrap().missing, Missing::Address);
+    assert!(n.b.answer(n.now, ask.id, ask.server, &says(&ask)));
+}
+
+/// Found by the fuzzer: what stays of the family that a server fails for
+/// counts as an address too, and comes after what it says now.
+#[test]
+fn addresses_that_stay_keep_to_the_bound() {
+    let host = "hall.example.com";
+    let one = |ip: &str| Zone::default().registry("hall", ip, 80);
+    let before = one("2001:db8::1").with(host, 120, address("2001:db8::2"));
+    let two = one("198.51.100.1").with(host, 120, address("198.51.100.2"));
+    for (after, want) in [
+        (two, "198.51.100.1, 198.51.100.2"),
+        (one("198.51.100.1"), "198.51.100.1, 2001:db8::1"),
+    ] {
+        let mut limits = UnicastLimits::default();
+        limits.max_addresses = 2;
+        let mut n = Net::new(&[]);
+        n.b = UnicastBrowser::new(SERVICE, limits).unwrap();
+        n.b.set_network(0, &network(&[server(1)], &[name("example.com")]));
+        assert_eq!(n.zone(1_000, &before).len(), 1);
+        let events = n.run(130_000, &|ask| {
+            let mut m = after.answer(&ask.query);
+            if m.questions[0].record_type == TYPE_AAAA {
+                m.rcode = 2;
+                m.answers.clear();
+            }
+            m.write().ok()
+        });
+        assert_eq!(words(&events), [format!("updated hall at [{want}]:80")]);
+        assert!(n.b.dropped() > 0);
+    }
+}
+
+impl Net {
+    /// Runs until `until`, each answer coming after `latency`. Gives what was
+    /// told when, and the most questions that were waited for at once: also
+    /// the sockets of a driver, which has one for each.
+    fn run_late(
+        &mut self,
+        until: u64,
+        latency: u64,
+        says: &dyn Fn(&Ask) -> Option<Vec<u8>>,
+    ) -> (Vec<(u64, Event)>, usize) {
+        let (mut events, mut most) = (Vec::new(), 0);
+        let mut sockets = Vec::new();
+        loop {
+            while let Some(ask) = self.next() {
+                sockets.retain(|id| self.b.awaits(*id));
+                sockets.push(ask.id);
+                most = most.max(sockets.len());
+                if let Some(bytes) = says(&ask) {
+                    self.coming.push((self.now + latency, ask, bytes));
+                }
+            }
+            let now = self.now;
+            events.extend(std::iter::from_fn(|| self.b.poll_event()).map(|e| (now, e)));
+            let answer = self.coming.iter().map(|c| c.0).min().unwrap_or(u64::MAX);
+            let next = self.b.next_deadline(now).unwrap_or(u64::MAX);
+            assert!(next > now, "it would spin");
+            self.now = next.min(answer).min(until);
+            if self.now == until {
+                return (events, most);
+            }
+            let coming = std::mem::take(&mut self.coming);
+            let (due, later) = coming.into_iter().partition(|c| c.0 <= self.now);
+            self.coming = later;
+            for (_, ask, bytes) in due {
+                self.b.answer(self.now, ask.id, ask.server, &bytes);
+            }
+        }
+    }
+}
+
+/// A message with NS and SOA records in the authority section, as BIND and
+/// others send them, or a CNAME among the answers: this crate reads none of
+/// these, and nothing is missing without them.
+fn with_other_records(m: &Message) -> Vec<u8> {
+    let mut bytes = m.write().unwrap();
+    let owner: &[u8] = b"\x07example\x03com\x00";
+    let soa = [b"\x02ns", owner, b"\x04root", owner, &[0; 20]].concat();
+    for (section, kind, data) in [
+        (6, 5, [b"\x05other", owner].concat()),
+        (8, 2, [b"\x02ns", owner].concat()),
+        (8, 6, soa),
+    ] {
+        bytes.extend(
+            [
+                owner,
+                &[0, kind, 0, 1, 0, 0, 0, 120, 0, data.len() as u8],
+                &data,
+            ]
+            .concat(),
+        );
+        bytes[section + 1] += 1;
+    }
+    let read = Message::parse(&bytes).unwrap();
+    assert_eq!((read.answers.len(), read.skipped), (m.answers.len(), 3));
+    bytes
+}
+
+/// Found by a review: such an answer counted as one that was not read whole,
+/// and a registry that was taken out was there for ever.
+#[test]
+fn records_of_other_types_do_not_keep_who_has_gone() {
+    let van = Zone::default().registry("van", "198.51.100.4", 80);
+    let both = van.clone().registry("hall", "198.51.100.3", 8010);
+    let mut n = Net::new(&[1]);
+    let says = |zone: Zone| move |ask: &Ask| Some(with_other_records(&zone.answer(&ask.query)));
+    assert_eq!(n.run(119_000, &says(both)).len(), 2);
+    assert_eq!(n.asked.len(), 1 + 2 * 4);
+    let events = n.run(121_000, &says(van));
+    assert_eq!(words(&events), ["lost hall._nmos-query._tcp.example.com"]);
+    // The last one, by "no such name".
+    let events = n.run(241_000, &says(Zone::default()));
+    assert_eq!(words(&events), ["lost van._nmos-query._tcp.example.com"]);
+    // Nor is the list asked for sooner than its records say.
+    let asked = n.asked.len();
+    n.run(539_000, &says(Zone::default()));
+    assert_eq!(n.asked.len(), asked);
+}
+
+/// `count` registries, whose records live `ttl` seconds.
+fn registries(count: u32, ttl: u32) -> Zone {
+    let mut zone = Zone::default();
+    for k in 0..count {
+        zone = zone.registry(&format!("hall{k}"), &format!("198.51.100.{k}"), 80);
+    }
+    zone.0.iter_mut().for_each(|r| r.ttl = ttl);
+    zone
+}
+
+/// Found by a review: whoever was being asked about when the list fell due
+/// went to the back of the queue, each time.
+#[test]
+fn a_server_silent_about_ipv6_keeps_nobody_out() {
+    for (servers, latency) in [(1, 5), (3, 5), (3, 300), (1, 700)] {
+        for count in [8, 16, 24, 32, 40, 48, 56, 60, 64] {
+            let zone = registries(count, 0);
+            let mut n = Net::new(&[1, 2, 3][..servers]);
+            let (events, most) = n.run_late(61_000, latency, &|ask| {
+                let m = zone.answer(&ask.query);
+                (m.questions[0].record_type != TYPE_AAAA).then(|| m.write().unwrap())
+            });
+            let what = format!("{count} of {servers} servers after {latency} ms");
+            assert_eq!(n.b.services().count(), count as usize, "{what}");
+            assert_eq!(events.len(), count as usize, "{what}: each told once");
+            assert!(most <= 8, "{what}");
+        }
+    }
+}
+
+/// Found by a review: with short limits no round was ever whole, and there
+/// were twice as many sockets as questions that may be open.
+#[test]
+fn short_limits_find_all_too() {
+    for (soonest, latency) in [
+        (1, 60),
+        (100, 60),
+        (1_000, 60),
+        (100, 1_900),
+        (1_000, 1_900),
+    ] {
+        let mut limits = UnicastLimits::default();
+        (limits.soonest, limits.latest) = (soonest, soonest.max(2_000));
+        let mut n = Net::new(&[]);
+        n.b = UnicastBrowser::new(SERVICE, limits).unwrap();
+        n.b.set_network(0, &network(&[server(1)], &[name("example.com")]));
+        let zone = registries(20, 0);
+        let (_, most) = n.run_late(120_000, latency, &|ask| {
+            let m = zone.answer(&ask.query);
+            (m.questions[0].record_type != TYPE_AAAA).then(|| m.write().unwrap())
+        });
+        assert_eq!(n.b.services().count(), 20, "{soonest} {latency}");
+        assert!(most <= 8, "{soonest} {latency}: {most} sockets");
+    }
+}
+
+/// The other one's questions have their turn too, however many names in the
+/// first are dead.
+#[test]
+fn a_domain_full_of_dead_names_does_not_keep_the_next_one_waiting() {
+    let mut zone = Zone::default().registry("hall", "198.51.100.3", 80);
+    for r in &mut zone.0 {
+        let text = r.name.to_string().replace("example.com", "example.org");
+        r.name = name(&text);
+        if let RecordData::Ptr(to) | RecordData::Srv { target: to, .. } = &mut r.data {
+            *to = name(&to.to_string().replace("example.com", "example.org"));
+        }
+    }
+    for k in 0..64 {
+        let dead = format!("dead{k}.{SERVICE}.example.com");
+        zone = zone.with(
+            &format!("{SERVICE}.example.com"),
+            0,
+            RecordData::Ptr(name(&dead)),
+        );
+    }
+    let mut n = Net::new(&[]);
+    let domains = [name("example.com"), name("example.org")];
+    n.b.set_network(0, &network(&[server(1)], &domains));
+    let events = n.run(15_000, &|ask| zone.or_silence(&ask.query));
+    assert_eq!(words(&events), ["found hall at [198.51.100.3]:80"]);
+}
+
+/// A server that says nothing about IPv4 addresses, or not when there are
+/// none; and one that is silent about a name, before one that is dead.
+#[test]
+fn a_silent_answer_condemns_neither_the_host_nor_the_server() {
+    let v6 = Zone::default().registry("hall", "2001:db8::5", 80);
+    let mut n = Net::new(&[1]);
+    let events = n.run(10_000, &|ask| {
+        let m = v6.answer(&ask.query);
+        (!m.answers.is_empty()).then(|| m.write().unwrap())
+    });
+    assert_eq!(words(&events), ["found hall at [2001:db8::5]:80"]);
+
+    let list = format!("{SERVICE}.example.com");
+    let mut zone = Zone::default();
+    for k in 0..16 {
+        let dead = format!("dead{k}.{SERVICE}.example.com");
+        zone = zone.with(&list, 120, RecordData::Ptr(name(&dead)));
+    }
+    zone = zone.registry("hall", "198.51.100.3", 80);
+    let mut n = Net::new(&[1, 2]);
+    let (events, _) = n.run_late(60_000, 100, &|ask| {
+        let good = ask.server == server(1);
+        good.then(|| zone.or_silence(&ask.query)).flatten()
+    });
+    assert_eq!(events.len(), 1, "{events:?}");
+}
+
+/// Where every server answers well, what is told of a domain, and in which
+/// order, is what 0.1.0-beta.14 told: the number was made by this very
+/// function with that release (`KEEP=1` prints the lines, to compare).
+#[test]
+fn where_all_answer_well_the_events_are_those_of_beta_14() {
+    let mut digest = 0xcbf2_9ce4_8422_2325u64;
+    let mut lines = 0;
+    for seed in 1..=60u64 {
+        let mut x = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        let mut below = |n: u64| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            (x >> 20) % n
+        };
+        let mut n = Net::new(&[]);
+        let domains = [name("example.com"), name("example.org")];
+        let domains = &domains[..1 + below(2) as usize];
+        n.b.set_network(0, &network(&[server(1), server(2)], domains));
+        let latency = 1 + below(20);
+        let mut there: std::collections::BTreeMap<u64, u64> = Default::default();
+        for step in 1..=12 {
+            for _ in 0..[0, 3, 40][below(3) as usize] {
+                let one = below(48);
+                if below(3) == 0 {
+                    there.remove(&one);
+                } else {
+                    there.insert(one, below(200));
+                }
+            }
+            let ttl = [0, 40, 120, 9_000][below(4) as usize];
+            let mut zone = Zone::default();
+            for (one, ip) in &there {
+                let mut all = Zone::default().registry(&format!("hall{one}"), "198.51.100.3", 80);
+                all.0[3].data = address(&format!("198.51.100.{ip}"));
+                if one % 3 == 0 {
+                    let host = format!("hall{one}.example.com");
+                    all = all.with(&host, 60, address(&format!("2001:db8::{ip}")));
+                }
+                if one % 2 == 1 {
+                    // (In the other domain; its host stays where it is.)
+                    let list = format!("{SERVICE}.example.org");
+                    let instance = format!("hall{one}.{list}");
+                    all.0[0] = Record::new(name(&list), 0, RecordData::Ptr(name(&instance)));
+                    all.0[1].name = name(&instance);
+                    all.0[2].name = name(&instance);
+                }
+                zone.0.extend(all.0);
+            }
+            zone.0.iter_mut().for_each(|r| r.ttl = ttl);
+            let says = |ask: &Ask| zone.answer(&ask.query).write().ok();
+            let (mut events, _) = n.run_late(step * 200_000 + below(200_000), latency, &says);
+            // (On to a time when nothing is due for a while: the two differ
+            // by some ms.)
+            while n
+                .b
+                .next_deadline(n.now)
+                .is_some_and(|at| at < n.now + 9_000)
+            {
+                events.extend(n.run_late(n.now + 1_000, latency, &says).0);
+            }
+            let domain = |e: &(u64, Event)| match &e.1 {
+                Event::Found(s) | Event::Updated(s) => s.domain.to_string(),
+                Event::Lost { domain, .. } => domain.to_string(),
+                other => panic!("{other:?}"),
+            };
+            events.sort_by_key(domain);
+            for (_, event) in events {
+                let line = format!("{seed} {step} {}", words(&[event])[0]);
+                if std::env::var_os("KEEP").is_some() {
+                    println!("{line}");
+                }
+                lines += 1;
+                for byte in line.bytes() {
+                    digest = (digest ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
+                }
+            }
+        }
+    }
+    assert_eq!((lines, digest), (3_957, 12_039_271_365_423_641_576));
+}
+
+#[path = "support/dns_site.rs"]
+mod dns_site;
+
+/// The rule that the fuzz target `dns_unicast_found` holds too: once the
+/// servers answer honestly, each in its way, whoever is there is found and
+/// whoever has gone is told as gone, within a stated time. (`DNS_SITES`: how
+/// many, `DNS_SITE`: that one alone.)
+#[test]
+fn at_any_site_all_are_found_and_lost_in_time() {
+    let number = |key: &str| std::env::var(key).ok()?.parse::<u64>().ok();
+    let seeds = match number("DNS_SITE") {
+        Some(one) => one..=one,
+        None => 1..=number("DNS_SITES").unwrap_or(if cfg!(debug_assertions) { 20 } else { 300 }),
+    };
+    let mut worst = [(0.0, 0, 0), (0.0, 0, 0)];
+    let mut failed = Vec::new();
+    for seed in seeds {
+        let mut x = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        let mut below = |n: u64| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            (x >> 20) % n
+        };
+        match dns_site::Site::new(&mut below).run(&mut below) {
+            Err(why) => failed.push(format!("site {seed}: {why}")),
+            Ok(o) => {
+                let both = [
+                    (o.found_after, o.found_within),
+                    (o.gone_after, o.gone_within),
+                ];
+                for (worst, (after, within)) in worst.iter_mut().zip(both) {
+                    let part = after as f64 / within as f64;
+                    if part > worst.0 {
+                        *worst = (part, seed, after / 1_000);
+                    }
+                }
+            }
+        }
+    }
+    println!("nearest to the bound (part of it, site, s): found {worst:?} gone");
+    for why in failed.iter().take(12) {
+        println!("{why}");
+    }
+    assert!(failed.is_empty(), "{} sites", failed.len());
 }

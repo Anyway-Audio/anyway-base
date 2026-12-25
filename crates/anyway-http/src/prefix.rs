@@ -166,10 +166,9 @@ impl IpPrefix {
     /// The prefixes of this machine's interfaces now: one per address,
     /// from its netmask, loopback included, IPv4 and IPv6. Read with the
     /// `if-addrs` crate (`getifaddrs` on Linux and macOS,
-    /// `GetAdaptersAddresses` on Windows). Link-local addresses
-    /// (169.254.0.0/16, fe80::/10) are not listed (`if-addrs` leaves
-    /// them out); a peer filter accepts link-local peers by
-    /// its own rule. A prefix shorter than /8 (IPv4) or /16 (IPv6) is left
+    /// `GetAdaptersAddresses` on Windows). Link-local IPv6 addresses
+    /// (fe80::/10) are left out, every interface having one: a peer filter
+    /// accepts link-local peers by its own rule. A prefix shorter than /8 (IPv4) or /16 (IPv6) is left
     /// out: no interface on a local network has one, and it would let in
     /// a large part of the Internet.
     pub fn local_subnets() -> std::io::Result<std::vec::Vec<IpPrefix>> {
@@ -179,6 +178,7 @@ impl IpPrefix {
                 if_addrs::IfAddr::V4(v4) => {
                     IpPrefix::from_netmask(IpAddr::V4(v4.ip), IpAddr::V4(v4.netmask))
                 }
+                if_addrs::IfAddr::V6(v6) if v6.is_link_local() => continue,
                 if_addrs::IfAddr::V6(v6) => {
                     IpPrefix::from_netmask(IpAddr::V6(v6.ip), IpAddr::V6(v6.netmask))
                 }
@@ -276,5 +276,6 @@ mod tests {
                 .iter()
                 .all(|p| p.prefix_len() >= if p.addr().is_ipv4() { 8 } else { 16 })
         );
+        assert!(!subnets.iter().any(|p| p.contains(ip("fe80::1"))));
     }
 }

@@ -59,6 +59,9 @@ pub struct DnsBrowseConfig {
     /// it, or of the only ones there are. Where there are several and none
     /// is for it, it is not asked, and [`DnsBrowseState::trouble`] says so.
     pub domains: Option<Vec<Name>>,
+    /// Whether TXT records are left out
+    /// ([`UnicastBrowser::leave_txt_out`]). Default: no.
+    pub no_txt: bool,
     /// The bounds.
     pub limits: UnicastLimits,
 }
@@ -97,7 +100,8 @@ pub struct DnsBrowse {
 }
 
 impl DnsBrowse {
-    /// Looks for `service` (`_nmos-query._tcp`). It starts without a
+    /// Looks for `service` (`_nmos-query._tcp`, or with a subtype
+    /// `_ravenna_session._sub._rtsp._tcp`). It starts without a
     /// network too, and asks until there is one. Nothing is sent to a
     /// multicast group. Events that nobody takes are left out from some
     /// number on, and [`UnicastEvent::EventsDropped`] says so.
@@ -114,6 +118,7 @@ impl DnsBrowse {
         // A person's own word for both is enough.
         let named = config.servers.is_some() && config.domains.is_some();
         browser.ask_private_names_anywhere(named);
+        browser.leave_txt_out(config.no_txt);
         let mut run = Run {
             browser,
             config,
@@ -267,6 +272,10 @@ impl Run {
     }
 
     fn put(&mut self, ask: Ask) {
+        // (Those that the browse waits for no more: or there would be more
+        // sockets than questions that may be open at once.)
+        let browser = &self.browser;
+        self.open.retain(|(ask, ..)| browser.awaits(ask.id));
         let way = if ask.over_tcp {
             over_tcp(&ask, self.config.limits.answer_within)
         } else {
@@ -339,13 +348,7 @@ impl Run {
     }
 
     fn tell(&mut self) {
-        while let Some(event) = self.waiting.take().or_else(|| self.browser.poll_event()) {
-            // (Or nobody listens any more: it is being dropped.)
-            if let Err(TrySendError::Full(event)) = self.told.try_send(event) {
-                self.waiting = Some(event);
-                break;
-            }
-        }
+        // The state first: who is told of a service finds it there.
         let at = self.now();
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let domains = self.browser.domains();
@@ -355,6 +358,14 @@ impl Run {
         state.at = at;
         state.trouble = self.trouble.iter().flatten().next().cloned();
         state.dropped = self.browser.dropped();
+        drop(state);
+        while let Some(event) = self.waiting.take().or_else(|| self.browser.poll_event()) {
+            // (Or nobody listens any more: it is being dropped.)
+            if let Err(TrySendError::Full(event)) = self.told.try_send(event) {
+                self.waiting = Some(event);
+                break;
+            }
+        }
     }
 }
 

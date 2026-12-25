@@ -12,6 +12,106 @@ repository and are in
 
 ## Unreleased
 
+## 0.1.0-beta.15
+
+Nine crates, at one number; the eight that are published are published
+with this release, by the "Publish" run. `anyway-analyzer` stays for the
+owner to publish by hand. Only `anyway-conformance`, `anyway-dns` and
+`anyway-http` carry a change of their own; the others change their number
+only.
+
+Moving from 0.1.0-beta.14, **Breaking** first:
+
+- `anyway-conformance`, feature `statement`: `Section` has the new public
+  field `document` and is `#[non_exhaustive]` now, so that code that builds
+  a `Section` by a literal no longer compiles, and will not again when a
+  field comes. Read sections with `Facts::parse`; build none yourself.
+- Nothing else breaks. Two things change what a program sees: on Windows
+  `anyway-dns` and `anyway-http` list a card with a 169.254 address (and
+  `if-addrs`' feature `link-local` is on for the whole build, which lists
+  link-local IPv6 addresses everywhere: see the entry), and
+  `anyway-dns` (`unicast`) tells what is whole after 2 s where it waited for
+  the slowest name before.
+
+What is in it: a browse through DNS servers (`unicast`) with a subtype, with
+TXT left out, that is not held back by names nobody answers about, that is
+not ended by a list it could not read, and that keeps to its bound on
+addresses; Windows' cards with a 169.254 address, and its cards that are
+down; a state that is there before the event that tells of it; a statement
+for a family of documents (NMOS) that names its documents.
+
+
+- **Breaking** `anyway-conformance`, feature `statement`: `Section` has the
+  new public field `document` and is `#[non_exhaustive]`. **Change:** read
+  sections with `Facts::parse`; build none yourself.
+- `anyway-conformance` (`statement`): where a standard is a family of
+  documents, a section says with `document` which one it is of. The title
+  names every document with rows; the claim, as delivered and under strict,
+  those with at least one requirement answered yes on evidence there; a line
+  "Not implemented" (every answer no) or "Not claimed" the others. Pages of facts without `document` stay as
+  they were.
+- `anyway-conformance`: `Standard::Nmos.document()` is "AMWA NMOS", where it
+  was a list of documents that went stale. A statement for NMOS names its
+  documents in its facts.
+- **Added** `anyway-dns`: a browse through DNS servers (`unicast`,
+  `driver::DnsBrowse`) takes a subtype, as the service's whole name:
+  `_ravenna_session._sub._rtsp._tcp`. And it can leave TXT records out
+  (`UnicastBrowser::leave_txt_out`, `DnsBrowseConfig::no_txt`), for services
+  whose zones have none.
+- `anyway-dns` (`unicast`): names in a zone that nobody answers about hold
+  the others back no longer. Until now nothing was told before each had
+  timed out. Now what is whole is told once 2 s have passed, the list is
+  asked for again when it is due: what is being asked about then goes on, and
+  of the others those who have waited longest come first. Where all answer,
+  all is told together, as before.
+- **Fixed** `anyway-dns` (`unicast`): a host that has only an IPv6 address is
+  found through a server that says nothing about IPv4 addresses, and also
+  where nobody answers about one name and the next server is dead: until now
+  all others were then asked of the dead one only.
+- **Added** `anyway-dns`: `UnicastBrowser::awaits`, whether a question is
+  still open. A program that puts the questions itself may close the socket of
+  one that is not; `driver::DnsBrowse` does.
+- **Fixed** `anyway-dns` (`unicast`, in 0.1.0-beta.13 and beta.14): when one
+  record of a DNS server's list could not be read, every service missing from
+  what was read was taken to be gone. In Anyway Control a registry that is
+  there would disappear, for up to five minutes, until a list came that could
+  be read. Now nobody is ended by such a list; who is missing from it is
+  marked as not confirmed (`unconfirmed_since`), and it is asked for again
+  after 30 s.
+
+- **Fixed** `anyway-dns`, `anyway-http` (Windows): a card whose address is
+  in 169.254/16 is listed: what a computer gives itself on a network with no
+  router, a switch and some devices. Multicast DNS did not use such a card at
+  all, so nothing was found there and nothing was announced. Linux and macOS
+  had it.
+  **For a program that uses `if-addrs` 0.16 itself:** both crates turn on its
+  feature `link-local`, for the whole build. `get_if_addrs` then lists
+  link-local IPv6 addresses on every system, and 169.254 ones on Windows:
+  look at what you do with an IPv6 address from it. A peer filter that takes
+  each address's subnet as local admits every link-local IPv6 peer from then
+  on. Of ours: Anyway Control (`anyway-control-nmos-net` and
+  `anyway-control-net`, `peer.rs`) and Anyway Clock (`http.rs`) have to leave
+  them out first; Anyway Route's phone app would take link-local IPv6
+  devices from an engine's list, which is to be decided there; Anyway Stream
+  lists such cards on Windows too, also one with nothing connected if the
+  system gives it (`net::interfaces`).
+- **Fixed** `anyway-dns` (`std`): `DnsBrowse::state` has a service by the time
+  its `Found` event arrives. For a moment it could still say `Asking`.
+- `anyway-dns` (Windows): an interface that the system calls down (nothing
+  plugged in) is not used. It was taken to be up.
+- **Fixed** `anyway-http` (`client`): this machine's link-local IPv6 address
+  on an interface that has no other address is known as its own, called
+  through another interface too. And of an `Interface` whose address is a
+  link-local one it is noticed that its link was lost while a connect waited.
+  A link-local IPv6 address with more than zeros between `fe80` and its last
+  64 bits (RFC 4291 §2.5.6) is not called: the BSD systems take an
+  interface's number from there.
+- **Fixed** `anyway-dns` (`unicast`, in 0.1.0-beta.13 and beta.14): a
+  service could be listed with up to twice as many addresses as
+  `UnicastLimits::max_addresses`, when its server failed for IPv4 or IPv6
+  only and addresses of that kind were known from before. What the server
+  says now comes first, and what was known only as far as there is room.
+
 ## 0.1.0-beta.14
 
 Nine crates, at one number; the eight that are published are published

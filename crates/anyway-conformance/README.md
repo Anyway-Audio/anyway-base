@@ -55,6 +55,14 @@ cargo run --features statement -- statement \
   standard with no form there never gets the word, and one with no facts
   gets no claim. A part that may be left out (`[[optional]]`) is said to
   be when it is.
+- Where the standard is a family of documents (NMOS), each section names
+  its own with `document`, `IS-08 v1.0` say. The title then names every
+  document with rows, and the claim, in each column, those with at least
+  one requirement answered yes on evidence there; or one recommendation,
+  where the facts have a `part` with no requirement of it. The others
+  stand in a line, "Not implemented" where every answer is no and else
+  "Not claimed". Once one section names its document, each does
+  that has more than information, under one name for each document.
 - Facts about one part of a standard only say so with `part`: the claim
   then names that part, and is never "conforms to". `part_asks` lists the
   numbers of all that the part asks: the claim and the index say how many of

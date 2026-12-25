@@ -57,26 +57,25 @@ impl Reach {
 }
 
 /// Whether an address is one host's: not the unspecified one (which
-/// systems take for this machine), a group, a broadcast, or an address of
-/// a form no longer used (`::/96`).
+/// systems take for this machine), a group, a broadcast, an address of
+/// a form no longer used (`::/96`), or a link-local one of no form in use.
 fn is_a_host(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(ip) => !ip.is_multicast() && !matches!(ip.octets()[0], 0 | 240..),
+        // (The 54 bits after fe80::/10 are zero, RFC 4291 §2.5.6. The BSD
+        // systems read an interface's number there.)
+        IpAddr::V6(ip) if ip.is_unicast_link_local() => ip.segments()[..4] == [0xfe80, 0, 0, 0],
         IpAddr::V6(ip) => {
             ip == Ipv6Addr::LOCALHOST || (!ip.is_multicast() && ip.segments()[..6] != [0; 6])
         }
     }
 }
 
-/// Whether a link-local address is one of this machine's. The list of its
-/// addresses lacks them (`if-addrs` leaves out fe80::/10, and on Windows
-/// 169.254/16), so the system is asked: a socket is bound to an address only
-/// where the machine has it. (One set up to bind to any, `ip_nonlocal_bind` on
-/// Linux, calls all of them its own, and none is called.)
-///
-/// Not known as its own is that of a second interface which has no other
-/// address (a second port on the same switch that has got none yet), called
-/// through the first: which interfaces there are is taken from the same list.
+/// Whether a link-local address is one of this machine's. An IPv6 one
+/// counts by its interface too, which the list of addresses does not say, so
+/// the system is asked: a socket is bound to an address only where the machine
+/// has it. (One set up to bind to any, `ip_nonlocal_bind` on Linux, calls all
+/// of them its own, and none is called.)
 ///
 /// With an interface named the connection's two ends would not tell: another
 /// address of this machine is the one it is made from.
@@ -112,10 +111,17 @@ fn is_own_link_local(addr: SocketAddr) -> bool {
     }
 }
 
-/// This machine's addresses, but for link-local ones
-/// ([`is_own_link_local`]).
+/// This machine's addresses, but for link-local IPv6 ones, which others may
+/// have on another interface's network ([`is_own_link_local`]).
 pub(super) fn own_addresses() -> io::Result<Vec<IpAddr>> {
-    Ok(if_addrs::get_if_addrs()?.iter().map(|i| i.ip()).collect())
+    let all = if_addrs::get_if_addrs()?;
+    let all = all.iter().map(|i| i.ip());
+    Ok(all.filter(|ip| !is_fe80(*ip)).collect())
+}
+
+/// Whether it is a link-local IPv6 address.
+pub(super) fn is_fe80(ip: IpAddr) -> bool {
+    matches!(ip, IpAddr::V6(ip) if ip.is_unicast_link_local())
 }
 
 #[cfg(test)]
@@ -137,6 +143,32 @@ mod tests {
         assert!(is_own_link_local(at(loopback)));
         for i in all.iter().filter(|i| i.index != Some(loopback)) {
             assert!(!is_own_link_local(at(i.index.unwrap())), "{}", i.name);
+        }
+    }
+
+    /// The list has them, and they are not in this one: a router may have
+    /// the fe80::1 of a Mac's loopback interface.
+    #[test]
+    fn the_own_addresses_that_count_everywhere_have_no_fe80() {
+        assert!(own_addresses().unwrap().iter().all(|ip| !is_fe80(*ip)));
+    }
+
+    /// By whatever interface it is to be called: two of them may be on one
+    /// switch, and one may have no other address yet.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_link_local_address_is_this_machines_through_each_interface() {
+        let all = if_addrs::get_if_addrs().unwrap();
+        for own in all.iter().filter(|i| is_fe80(i.ip())) {
+            let IpAddr::V6(ip) = own.ip() else { continue };
+            // (One that is not ready is not bound: no address of ours yet.)
+            let at = |zone| SocketAddrV6::new(ip, 80, 0, zone);
+            if UdpSocket::bind(SocketAddrV6::new(ip, 0, 0, own.index.unwrap())).is_err() {
+                continue;
+            }
+            for by in all.iter().filter_map(|i| i.index) {
+                assert!(is_own_link_local(at(by).into()), "{} by {by}", own.name);
+            }
         }
     }
 
