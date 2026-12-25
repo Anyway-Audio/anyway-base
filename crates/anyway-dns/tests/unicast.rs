@@ -1607,6 +1607,52 @@ fn a_silent_answer_condemns_neither_the_host_nor_the_server() {
     assert_eq!(events.len(), 1, "{events:?}");
 }
 
+/// Servers that answer about the list only, and with an error about all in it,
+/// are somebody's: what they are asked in an hour, and in a second.
+#[test]
+fn servers_that_answer_with_errors_are_not_asked_more_for_that() {
+    // (Three servers, 64 services. 0.1.0-beta.14: 8,670 and 34,680.)
+    for (ttl, most) in [(120, 9_000), (0, 36_000)] {
+        let zone = registries(64, ttl);
+        let mut n = Net::new(&[1, 2, 3]);
+        let mut a_second = 0;
+        for second in 1..=3_600 {
+            let before = n.asked.len();
+            n.run_late(second * 1_000, 5, &|ask| {
+                let mut m = zone.answer(&ask.query);
+                if m.questions[0].record_type != TYPE_PTR {
+                    m.rcode = 2;
+                    m.answers.clear();
+                }
+                m.write().ok()
+            });
+            a_second = a_second.max(n.asked.len() - before);
+        }
+        let hour = n.asked.len();
+        println!("ttl {ttl}: {hour} questions in an hour, {a_second} in a second at most");
+        assert!(hour <= most && a_second <= 400, "{ttl}: {hour}, {a_second}");
+    }
+}
+
+/// Some names that the first server fails for, and the next server is dead:
+/// the others are found.
+#[test]
+fn names_that_servers_fail_for_hide_nobody() {
+    let zone = registries(20, 120);
+    let mut n = Net::new(&[1, 2]);
+    n.run_late(200_000, 5, &|ask| {
+        let mut m = zone.answer(&ask.query);
+        let of = m.questions[0].name.to_string();
+        let broken = (0..12).any(|k| of.starts_with(&format!("hall{k}.")));
+        if broken && m.questions[0].record_type != TYPE_PTR {
+            m.rcode = 2;
+            m.answers.clear();
+        }
+        (ask.server == server(1)).then(|| m.write().unwrap())
+    });
+    assert_eq!(n.b.services().count(), 8);
+}
+
 /// Where every server answers well, what is told of a domain, and in which
 /// order, is what 0.1.0-beta.14 told: the number was made by this very
 /// function with that release (`KEEP=1` prints the lines, to compare).

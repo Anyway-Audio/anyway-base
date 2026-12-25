@@ -129,6 +129,10 @@ impl Default for UnicastLimits {
     }
 }
 
+/// So many questions for one type that a server answers with an error, one
+/// after the other, are its own fault and not the names'.
+const ERRORS: usize = 16;
+
 /// The longest time that a limit may be: a year, in ms.
 const LONGEST: u64 = 366 * 86_400_000;
 
@@ -329,6 +333,8 @@ struct Listed {
     left: u8,
     /// The first of them was put.
     begun: bool,
+    /// A server that might know was not asked: it comes first next time.
+    passed_over: bool,
     /// It was looked at when nothing more was to be learned about it.
     told: bool,
 }
@@ -491,6 +497,14 @@ impl Round {
         }
     }
 
+    /// An instance, or those at a host, of this name.
+    fn pass_over(&mut self, name: &Name) {
+        for l in &mut self.listed {
+            let at = l.srv.as_ref().is_some_and(|(.., host)| host == name);
+            l.passed_over |= at || l.name == *name;
+        }
+    }
+
     fn host_of(&self, l: &Listed) -> Option<&Host> {
         let (.., name) = l.srv.as_ref()?;
         self.hosts.iter().find(|h| h.name == *name)
@@ -521,6 +535,9 @@ struct Domain {
     /// The servers that were asked for the IPv6 addresses of a host that has
     /// others, and whether they ever answered such a question.
     v6: Vec<(usize, bool)>,
+    /// How many questions for records of a type a server answered with an
+    /// error, one after the other.
+    errors: Vec<(usize, u16, usize)>,
 }
 
 impl Domain {
@@ -825,6 +842,7 @@ impl UnicastBrowser {
                     (d.round, d.next_at, d.silent) = (None, now, 0);
                     d.incomplete.clear();
                     d.v6.clear();
+                    d.errors.clear();
                     self.doubt(now, at);
                     changed.push(name);
                 }
@@ -846,6 +864,7 @@ impl UnicastBrowser {
                 silent: 0,
                 waits: Vec::new(),
                 v6: Vec::new(),
+                errors: Vec::new(),
             });
         }
         self.open.retain(|o| !changed.contains(&o.domain));
@@ -1176,12 +1195,28 @@ impl UnicastBrowser {
         // say about the name that led to them.
         // (Not for IPv6 addresses beside others: some answer about none.)
         let needs = round.needs(&o.question);
+        // (Nor of one that answers with errors only: where all do, that would
+        // be three times the questions, at once, for somebody's servers.)
         let back = next.is_none();
+        let kind = o.question.record_type;
+        let mut passed_over = false;
         if back {
-            next = left.find(|n| needs || !d.v6.contains(&(*n, false)));
+            next = left.find(|n| {
+                let fails = |e: &(usize, u16, usize)| (e.0, e.1) == (*n, kind) && e.2 >= ERRORS;
+                let error = d.errors.iter().any(fails);
+                passed_over |= needs && error;
+                !error && (needs || !d.v6.contains(&(*n, false)))
+            });
         }
         let next = next.map(|n| (n, d.servers[n]));
         let d = &mut self.domains[at];
+        if !silent {
+            let mut known = d.errors.iter_mut();
+            match known.find(|e| (e.0, e.1) == (o.server, kind)) {
+                Some(e) => e.2 = e.2.saturating_add(1),
+                None => d.errors.push((o.server, kind, 1)),
+            }
+        }
         if !needs && !d.v6.iter().any(|(n, _)| *n == o.server) {
             d.v6.push((o.server, false));
         }
@@ -1201,6 +1236,9 @@ impl UnicastBrowser {
         }
         round.open -= 1;
         round.no_list |= o.question.record_type == TYPE_PTR;
+        if passed_over {
+            round.pass_over(&o.question.name);
+        }
         round.settle(&o.question, true);
         if silent {
             round.give_up(&o.question);
@@ -1222,6 +1260,8 @@ impl UnicastBrowser {
         };
         round.open -= 1;
         round.settle(&o.question, false);
+        let answered = (o.server, o.question.record_type);
+        d.errors.retain(|e| (e.0, e.1) != answered);
         if o.question.record_type == TYPE_AAAA && !d.v6.contains(&(o.server, true)) {
             d.v6.retain(|(n, _)| *n != o.server);
             d.v6.push((o.server, true));
@@ -1273,6 +1313,7 @@ impl UnicastBrowser {
                         unsure: false,
                         left: if self.no_txt { 1 } else { 2 },
                         begun: false,
+                        passed_over: false,
                         told: false,
                     });
                 }
@@ -1401,7 +1442,8 @@ impl UnicastBrowser {
                 round.list_at = now;
             }
             d.next_at = round.due(limits).max(now);
-            for l in round.listed.iter().filter(|l| round.is_settled(l)) {
+            let asked = |l: &&Listed| round.is_settled(l) && !l.passed_over;
+            for l in round.listed.iter().filter(asked) {
                 let waits = d.waits.iter_mut().find(|(name, _)| *name == l.name);
                 waits.into_iter().for_each(|w| w.1 = now);
             }

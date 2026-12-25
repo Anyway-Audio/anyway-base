@@ -36,6 +36,8 @@ enum Kind {
     SilentHost,
     /// There is no record of its service.
     Half,
+    /// All servers answer SERVFAIL about its service.
+    Error,
 }
 
 #[derive(Debug, Clone)]
@@ -174,7 +176,7 @@ impl Site {
         self.next_id += 1;
         let kind = match below(100) {
             n if n >= bad => Kind::Live,
-            _ => [Kind::Silent, Kind::SilentHost, Kind::Half][below(3) as usize],
+            _ => [Kind::Silent, Kind::SilentHost, Kind::Half, Kind::Error][below(4) as usize],
         };
         let host = if shared && kind == Kind::Live {
             1_000 + id % 3
@@ -309,6 +311,7 @@ impl Site {
             }
             TYPE_SRV | TYPE_TXT => match service {
                 Some(one) if one.kind == Kind::Silent => silent = true,
+                Some(one) if one.kind == Kind::Error => m.rcode = 2,
                 Some(one) if question.record_type == TYPE_SRV && one.kind != Kind::Half => {
                     let target = name(&format!("h{}.example.net", one.host));
                     let (priority, weight, port) = (0, 0, 80);

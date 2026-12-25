@@ -102,7 +102,10 @@ A zone may list many names that nobody answers about. What is told, and when:
 - A question that got no answer goes on to the next server, and so do those
   after it. If that one is no better, those before it are asked after all:
   they may only have nothing to say about one name. (An IPv6 address is not
-  asked for so widely where there is an IPv4 one.)
+  asked for so widely where there is an IPv4 one. Nor is a server that
+  answered 16 such questions in a row with an error: where three servers fail
+  for all of 64 services they get 8,766 questions an hour, at a time to live
+  of 0 34,776.)
 - A list with a record that could not be read ends nobody: it may be the one
   that names whoever is missing. They are marked as not confirmed, and it is
   asked for again after 30 s. Only a PTR record of the list counts: NS, SOA

@@ -409,9 +409,14 @@ fn main() {
         put(&root, "http_token", name, text.as_bytes());
     }
 
-    // Sites of any kind: numbers of a simple generator.
+    // Sites of any kind: numbers of a simple generator. The first few, four
+    // where who has gone was not told as gone while NS records made a list
+    // count as not read whole, and three where some were never found while
+    // those being asked about went to the back of the queue: so each run finds
+    // both faults, if they come back, before it searches.
+    let faults = [19, 24, 33, 38, 110, 112, 244];
     let mut x = 0x9E37_79B9_7F4A_7C15u64;
-    for n in 0..12 {
+    for n in 0..245 {
         let mut bytes = [0u8; 160];
         for byte in &mut bytes {
             x ^= x << 13;
@@ -419,6 +424,8 @@ fn main() {
             x ^= x << 17;
             *byte = (x >> 20) as u8;
         }
-        put(&root, "dns_unicast_found", &format!("site-{n:02}"), &bytes);
+        if n < 12 || faults.contains(&n) {
+            put(&root, "dns_unicast_found", &format!("site-{n:03}"), &bytes);
+        }
     }
 }
