@@ -531,7 +531,8 @@ struct Domain {
     silent: u32,
     /// Since when each that is listed waits to be asked about: when it was
     /// listed first, or nothing more was to be learned about it.
-    waits: Vec<(Name, u64)>,
+    /// And whether it was passed over last time.
+    waits: Vec<(Name, u64, bool)>,
     /// The servers that were asked for the IPv6 addresses of a host that has
     /// others, and whether they ever answered such a question.
     v6: Vec<(usize, bool)>,
@@ -1367,13 +1368,12 @@ impl UnicastBrowser {
         if is_list {
             // Those who have waited longest come first: where many are dead
             // the list is due again before all were asked about.
-            let since = |name: &Name| {
-                let known = d.waits.iter().find(|(n, _)| n == name);
-                known.map_or(now, |(_, since)| *since)
+            let wait = |l: &Listed| {
+                let known = d.waits.iter().find(|w| w.0 == l.name);
+                known.cloned().unwrap_or((l.name.clone(), now, false))
             };
-            let names = round.listed.iter().map(|l| &l.name);
-            let mut waits: Vec<_> = names.map(|n| (n.clone(), since(n))).collect();
-            waits.sort_by_key(|(_, since)| *since);
+            let mut waits: Vec<_> = round.listed.iter().map(wait).collect();
+            waits.sort_by_key(|w| w.1);
             let begun = |name: &Name| round.listed.iter().any(|l| l.begun && l.name == *name);
             let new: Vec<&Name> = waits.iter().map(|w| &w.0).filter(|n| !begun(n)).collect();
             for name in new {
@@ -1442,10 +1442,15 @@ impl UnicastBrowser {
                 round.list_at = now;
             }
             d.next_at = round.due(limits).max(now);
-            let asked = |l: &&Listed| round.is_settled(l) && !l.passed_over;
-            for l in round.listed.iter().filter(asked) {
-                let waits = d.waits.iter_mut().find(|(name, _)| *name == l.name);
-                waits.into_iter().for_each(|w| w.1 = now);
+            for l in round.listed.iter().filter(|l| round.is_settled(l)) {
+                let Some(w) = d.waits.iter_mut().find(|w| w.0 == l.name) else {
+                    continue;
+                };
+                // (Once: else a few would be first for ever.)
+                w.2 = l.passed_over && !w.2;
+                if !w.2 {
+                    w.1 = now;
+                }
             }
             let mut found = Vec::new();
             let mut incomplete = Vec::new();

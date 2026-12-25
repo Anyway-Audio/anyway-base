@@ -1745,10 +1745,13 @@ mod dns_site;
 #[test]
 fn at_any_site_all_are_found_and_lost_in_time() {
     let number = |key: &str| std::env::var(key).ok()?.parse::<u64>().ok();
-    let seeds = match number("DNS_SITE") {
-        Some(one) => one..=one,
-        None => 1..=number("DNS_SITES").unwrap_or(if cfg!(debug_assertions) { 20 } else { 300 }),
-    };
+    let few = if cfg!(debug_assertions) { 20 } else { 300 };
+    let mut seeds: Vec<u64> = (1..=number("DNS_SITES").unwrap_or(few)).collect();
+    // (There names that were passed over were first for ever.)
+    seeds.push(3_998);
+    if let Some(one) = number("DNS_SITE") {
+        seeds = vec![one];
+    }
     let mut worst = [(0.0, 0, 0), (0.0, 0, 0)];
     let mut failed = Vec::new();
     for seed in seeds {
