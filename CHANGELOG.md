@@ -14,6 +14,12 @@ repository and are in
 
 - **Fixed** (`anyway-dns`, `std`, Linux) two drivers on two interfaces of one computer, in one program or in two of the same user: each could be given the other's multicast DNS packets and not its own, and then found nothing and was not found (the packets were dropped, never listed). The driver's socket has no `SO_REUSEPORT` on Linux now; it shares port 5353 by `SO_REUSEADDR`, as before with Avahi, systemd-resolved and every program that shares it.
 
+- `anyway-stream-proto`: `ptp::signaling` reads and writes PTP Signaling
+  messages and the four TLVs by which a clock asks another for messages
+  sent to it alone (IEEE 1588-2019 13.12, 16.1.4), and tells whom one is
+  for (`is_for`). New constants `ptp::SIGNALING` and `ptp::FLAG_UNICAST`.
+  `ptp::parse` still reads such a message as `Message::Other`.
+
 ## 0.1.0-beta.15
 
 Nine crates, at one number; the eight that are published are published
