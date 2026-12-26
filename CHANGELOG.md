@@ -17,8 +17,9 @@ repository and are in
   written without allocation. For the keep-alive of unicast streams
   (AES67-2023 6.3).
 - `anyway-conformance`: `aes67.unicast-keepalive` is narrower and has a
-  switch: only a send whose receiver *never* gave a sign of life goes on,
-  and strict stops it. `aes67.rtcp` is narrower: multicast streams only.
+  switch: a send whose receiver *never* gave a sign of life goes on, and
+  strict stops it; one to a machine that answers pings but never says that
+  a port is closed goes on under strict too. `aes67.rtcp` is narrower: multicast streams only.
   A Stream older than the release after this one still departs as the rows
   said before.
 

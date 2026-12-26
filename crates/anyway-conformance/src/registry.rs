@@ -633,7 +633,7 @@ pub const DEPARTURES: &[Departure] = &[
         Kind::D,
         STREAM,
         &[row(St::Aes67, AES67, "6.3", "6.3-13", Should)],
-        "a unicast send whose receiver never gave a sign of life goes on, with a standing warning (one that was heard and falls silent is stopped)",
+        "a unicast send whose receiver never gave a sign of life goes on, with a standing warning; so does one to a machine that is there but never says that a port is closed, also under strict",
         "stops within 60 s",
         "A firewall that drops every answer looks the same as a device that is not there, and a right receiver must not go silent",
         Some("--conformance"),

@@ -236,7 +236,7 @@ Numbers in the "Was" column are the scorecard's 3.2 row labels.
 | `aes67.sync-fallback` | S13 | Stream, Route | AES67-2023 4.0 | Falls back to stream timing after 15 s without a lock | Time from PTP | Keeps playing | `--sync-failure` |
 | `aes67.domain-mismatch` | S14 | Stream, Route | AES67-2023 8.2 (row 8.2-4, should) | Joins the stream's domain | Does not connect | Works with no set-up | none |
 | `aes67.rtcp` | S17 | Stream, Route | AES67-2023 6.3 (6.3-11/12, should) | RTCP on unicast streams only, none on multicast ones | RTCP per RFC 3550 clause 6 on every stream | On multicast every receiver would report to the whole group; nothing here needs it | none |
-| `aes67.unicast-keepalive` | S17 | Stream | AES67-2023 6.3 (6.3-13, should) | A unicast send whose receiver never gave a sign of life goes on, with a standing warning (one that was heard and falls silent is stopped) | Stops within 60 s | A firewall that drops every answer looks the same as a device that is not there | `--conformance` (in Stream from its next release after this row) |
+| `aes67.unicast-keepalive` | S17 | Stream | AES67-2023 6.3 (6.3-13, should) | A unicast send whose receiver never gave a sign of life goes on, with a standing warning; so does one to a machine that is there but never says that a port is closed, also under strict | Stops within 60 s | A firewall that drops every answer looks the same as a device that is not there | `--conformance` (in Stream from its next release after this row) |
 | `aes67.late-burst` | S29 | Stream, Route | AES67-2023 7.5 (7.5-5, shall); ST 2110-31:2022 5.6 (shall) | A sender woken late sends every packet that is due, up to 100 ms late (then it skips) | Never later than 17 packet times, or 17 ms if less: later ones are skipped | A receiver whose buffer is deep enough loses nothing; a skip is a gap for every receiver. Under the clause's limit an ordinary computer would skip often | `--conformance` (in Stream from its next release after this row) |
 | `st2110-10.tsmode` | S16 | Stream, Route | ST 2110-10 8.7 (should) | Not written | Written | Older readers | `--timestamp-mode` |
 | `st2110-10.ipv4-only` | S19 | all | ST 2110-10 6.1 (should) | IPv4 only | IPv6 too | Not built | none |
@@ -545,7 +545,7 @@ The phone never runs PTP. It plays packet-timed (owner rule, 12-17).
 | `aes70-2018.control-network-empty` | Route implements `Host::control_network` (`face/src/host.rs:90`) |
 | `nmos.bcp-003-01`, `nmos.is-10` | TLS and authorization (F4 secure control) |
 | `aes67.rtcp` | RTCP on multicast streams. Residual; on unicast streams it is built (Stream, `keepalive.rs`) |
-| `aes67.unicast-keepalive` | Under strict, a unicast send whose receiver gave no sign of life stops within 60 s and looks for it from then on |
+| `aes67.unicast-keepalive` | Under strict, a unicast send whose receiver gave no sign of life stops within 60 s and looks for it from then on. A machine that answers pings but never says that a port is closed keeps the stream |
 | `st2110-10.ipv4-only` | IPv6: residual |
 | `ptp.manufacturer-identity` | No code: needs a registered CID. Residual |
 | Route has no switch at all (scorecard R1) | Route passes `Resolved` to Stream's `PtpConfig` and to Control's `FaceOptions` and `Limits`. Today it always runs Stream's default AES67 mode |
