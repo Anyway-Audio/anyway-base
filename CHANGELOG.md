@@ -12,6 +12,12 @@ repository and are in
 
 ## Unreleased
 
+- `anyway-stream-proto`: `ptp::signaling` reads and writes PTP Signaling
+  messages and the four TLVs by which a clock asks another for messages
+  sent to it alone (IEEE 1588-2019 13.12, 16.1.4), and tells whom one is
+  for (`is_for`). New constants `ptp::SIGNALING` and `ptp::FLAG_UNICAST`.
+  `ptp::parse` still reads such a message as `Message::Other`.
+
 ## 0.1.0-beta.15
 
 Nine crates, at one number; the eight that are published are published

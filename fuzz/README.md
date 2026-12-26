@@ -52,7 +52,7 @@ and the two values must be equal.
 | `rtp` | `rtp::RtpPacket::parse` | header `write` |
 | `sdp` | `sdp::Sdp::parse`, then `streams`, `left_out`, `groups`, `duplicates`, `include_sources` | each `StreamInfo::to_sdp` |
 | `sap` | `sap::SapPacket::parse` | `sap::write` (IPv4 origins) |
-| `ptp` | `ptp::parse` | `ptp::write` (not `Message::Other`) |
+| `ptp` | `ptp::parse`; `ptp::signaling::parse` and every TLV | `ptp::write` (not `Message::Other`); `ptp::signaling::write` |
 | `rtsp` | `rtsp::Response::parse` | none (no writer) |
 | `pcm_decode` | `pcm::Encoding::whole_frames` and `decode_f32_counted`, any encoding, channel count and payload | `encode_f32_counted` |
 | `analyzer` | `anyway_analyzer::analyze_capture` on a capture file's bytes (pcap, pcapng), and `Analyzer::frame` of frames of any link type at any times, with and without a session description; then `report` and its text. Also records through a `live::tap` into a `LiveAnalyzer` | none; every frame given is counted once (the capture's counts add up); every record is measured or counted as missed |

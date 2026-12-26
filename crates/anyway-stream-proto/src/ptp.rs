@@ -9,7 +9,8 @@
 //! peer-to-peer delay mechanism, IEEE 1588-2008 11.4; 1588-2019 11.4).
 //! Other message types parse to
 //! [`Message::Other`]; PTP management messages (IEEE 1588-2019 clause 15)
-//! are read and written by [`management`]. Times are nanoseconds on the PTP timescale (TAI) held
+//! are read and written by [`management`], and Signaling messages (13.12)
+//! by [`signaling`]. Times are nanoseconds on the PTP timescale (TAI) held
 //! in an `i64`, which is good until the year 2262.
 
 use alloc::vec::Vec;
@@ -32,6 +33,9 @@ pub const PDELAY_MULTICAST: Ipv4Addr = Ipv4Addr::new(224, 0, 0, 107);
 pub const HEADER_LEN: usize = 34;
 /// Flag: the Sync's precise time follows in a Follow_Up.
 pub const FLAG_TWO_STEP: u16 = 0x0200;
+/// Flag: the message was sent to one address, not to a group (unicastFlag,
+/// IEEE 1588-2019 13.3.2.8, Table 37).
+pub const FLAG_UNICAST: u16 = 0x0400;
 
 /// `messageType` of a Sync message.
 pub const SYNC: u8 = 0x0;
@@ -49,11 +53,14 @@ pub const DELAY_RESP: u8 = 0x9;
 pub const PDELAY_RESP_FOLLOW_UP: u8 = 0xa;
 /// `messageType` of an Announce message.
 pub const ANNOUNCE: u8 = 0xb;
+/// `messageType` of a Signaling message (see [`signaling`]).
+pub const SIGNALING: u8 = 0xc;
 /// `messageType` of a PTP management message (see [`management`]).
 pub const MANAGEMENT: u8 = 0xd;
 
 pub mod management;
 pub mod quality;
+pub mod signaling;
 
 /// Why a PTP message could not be read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
