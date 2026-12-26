@@ -12,6 +12,8 @@ repository and are in
 
 ## Unreleased
 
+- **Fixed** (`anyway-dns`, `std`, Linux) two drivers on two interfaces of one computer, in one program or in two of the same user: each could be given the other's multicast DNS packets and not its own, and then found nothing and was not found (the packets were dropped, never listed). The driver's socket has no `SO_REUSEPORT` on Linux now; it shares port 5353 by `SO_REUSEADDR`, as before with Avahi, systemd-resolved and every program that shares it.
+
 ## 0.1.0-beta.15
 
 Nine crates, at one number; the eight that are published are published

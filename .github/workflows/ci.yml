@@ -136,6 +136,10 @@ jobs:
         env:
           ANYWAY_STREAM_MDNS_TESTS: "1"
         run: cargo test -p anyway-dns --features test-hooks --test driver_loopback -- --include-ignored --nocapture
+      # On port 5353 in network namespaces of the script's own, beside a real
+      # avahi-daemon and systemd-resolved where the machine has them.
+      - name: mDNS on two interfaces of one computer
+        run: scripts/two-interfaces.sh --sudo
       # The browse through DNS servers, against one of the test's own on
       # loopback; and the reading of this machine's own servers.
       - name: Browsing through a DNS server, on loopback

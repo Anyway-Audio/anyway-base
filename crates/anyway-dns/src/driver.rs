@@ -29,8 +29,9 @@
 //! One socket per driver, opened by the plan in `socket.rs`, each option
 //! checked by a unit test there:
 //!
-//! * bound to port 5353 with `SO_REUSEADDR`, and `SO_REUSEPORT` on Unix,
-//!   so that it shares the port with the system's responder (Avahi,
+//! * bound to port 5353 with `SO_REUSEADDR`, and `SO_REUSEPORT` on macOS
+//!   (on Linux it would let two drivers on two interfaces be given each
+//!   other's packets), so that it shares the port with the system's responder (Avahi,
 //!   systemd-resolved, mDNSResponder). On Linux it is bound to the group
 //!   224.0.0.251 itself, so that unicast to port 5353, which the system
 //!   delivers to one of the sockets sharing it, is never taken from the
