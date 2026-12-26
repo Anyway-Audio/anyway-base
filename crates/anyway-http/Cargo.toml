@@ -87,6 +87,10 @@ name = "https"
 required-features = ["self-signed"]
 
 [[test]]
+name = "client_hostile"
+required-features = ["client"]
+
+[[test]]
 name = "memory"
 required-features = ["self-signed"]
 
