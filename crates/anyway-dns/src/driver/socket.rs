@@ -44,7 +44,13 @@ pub struct SocketPlan {
     pub multicast_loop: bool,
     /// `SO_REUSEADDR`.
     pub reuse_address: bool,
-    /// `SO_REUSEPORT` (Unix only).
+    /// `SO_REUSEPORT` (Unix, but not Linux). Linux (measured on 7.2) gives a
+    /// multicast packet that one socket alone is to have to any one of the
+    /// same user's sockets on that address and port that have it, by a hash
+    /// of its addresses, whatever they joined: of two drivers on two
+    /// interfaces each may get the other's packets and not its own.
+    /// `SO_REUSEADDR` is enough there to share the port, with sockets that
+    /// have both too (Avahi's) or that alone (systemd-resolved's).
     pub reuse_port: bool,
     /// `IP_MULTICAST_ALL` (Linux only): off, so that the socket hears
     /// only the groups it joined itself, on the interfaces it joined
@@ -84,7 +90,7 @@ impl SocketPlan {
             unicast_ttl: LINK_TTL,
             multicast_loop: true,
             reuse_address: true,
-            reuse_port: cfg!(unix),
+            reuse_port: cfg!(unix) && !cfg!(target_os = "linux"),
             multicast_all: cfg!(target_os = "linux").then_some(false),
             packet_info: cfg!(any(unix, windows)),
             loopback_only: false,
@@ -175,7 +181,17 @@ impl SocketPlan {
         #[cfg(windows)]
         let _ = sys::ignore_port_unreachable(&SockRef::from(&socket));
         let _ = socket.set_recv_buffer_size(1 << 18);
-        socket.bind(&SockAddr::from(self.bind))?;
+        let bound = socket.bind(&SockAddr::from(self.bind));
+        // The port held by a program that shares it by SO_REUSEPORT alone.
+        #[cfg(target_os = "linux")]
+        let bound = match bound {
+            Err(error) if error.kind() == io::ErrorKind::AddrInUse && self.reuse_address => {
+                socket.set_reuse_port(true)?;
+                socket.bind(&SockAddr::from(self.bind))
+            }
+            bound => bound,
+        };
+        bound?;
         Ok(socket.into())
     }
 }
@@ -707,11 +723,32 @@ mod tests {
             assert_eq!(plan.multicast_all, None);
         }
         if cfg!(unix) {
-            assert!(plan.reuse_port && plan.packet_info);
+            // Linux hands packets to the wrong socket with it.
+            assert_eq!(plan.reuse_port, !cfg!(target_os = "linux"));
+            assert!(plan.packet_info);
         }
         // Windows reads it with WSARecvMsg.
         if cfg!(windows) {
             assert!(!plan.reuse_port && plan.packet_info);
+        }
+    }
+
+    /// The port is shared with programs that share it by either option.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn the_port_is_shared_with_every_program_that_shares_it() {
+        let group = Ipv4Addr::new(239, 255, 83, 92);
+        for (reuse_address, reuse_port) in [(true, false), (true, true), (false, true)] {
+            let theirs = Socket::new(Domain::IPV4, Type::DGRAM, None).unwrap();
+            theirs.set_reuse_address(reuse_address).unwrap();
+            theirs.set_reuse_port(reuse_port).unwrap();
+            theirs
+                .bind(&SockAddr::from(SocketAddrV4::new(group, 0)))
+                .unwrap();
+            let port = theirs.local_addr().unwrap().as_socket_ipv4().unwrap();
+            SocketPlan::loopback_test(group, port.port())
+                .open()
+                .unwrap_or_else(|e| panic!("{reuse_address} {reuse_port}: {e}"));
         }
     }
 
