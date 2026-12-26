@@ -20,6 +20,17 @@ repository and are in
   for (`is_for`). New constants `ptp::SIGNALING` and `ptp::FLAG_UNICAST`.
   `ptp::parse` still reads such a message as `Message::Other`.
 
+- **Added** `anyway-stream-proto`: the module `rtcp`, sender and receiver
+  reports with their CNAME and the goodbye (RFC 3550 section 6), read and
+  written without allocation. For the keep-alive of unicast streams
+  (AES67-2023 6.3).
+- `anyway-conformance`: `aes67.unicast-keepalive` is narrower and has a
+  switch: a send whose receiver *never* gave a sign of life goes on, and
+  strict stops it; one to a machine that answers pings but never says that
+  a port is closed goes on under strict too. `aes67.rtcp` is narrower: multicast streams only.
+  A Stream older than the release after this one still departs as the rows
+  said before.
+
 ## 0.1.0-beta.15
 
 Nine crates, at one number; the eight that are published are published

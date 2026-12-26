@@ -5,6 +5,7 @@
 //! `anyway-dns`, which holds the DNS messages.
 //!
 //! * [`rtp`]: the RTP fixed header (RFC 3550)
+//! * [`rtcp`]: sender and receiver reports and the goodbye (RFC 3550 section 6)
 //! * [`pcm`]: L16, L20 and L24 linear PCM payloads (RFC 3551, RFC 3190), and Anyway Stream's 32-bit float
 //! * [`am824`]: the SMPTE ST 2110-31 AM824 subframe layout (clause 5.4)
 //! * [`sdp`]: session descriptions, with the AES67 clock attributes (RFC 4566, RFC 7273)
@@ -35,6 +36,7 @@ pub mod describe;
 pub mod fmtp;
 pub mod pcm;
 pub mod ptp;
+pub mod rtcp;
 pub mod rtp;
 pub mod rtsp;
 pub mod sap;
