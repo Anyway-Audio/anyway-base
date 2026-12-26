@@ -50,6 +50,7 @@ and the two values must be equal.
 | Target | Entry point | Round trip |
 | --- | --- | --- |
 | `rtp` | `rtp::RtpPacket::parse` | header `write` |
+| `rtcp` | `rtcp::Compound::read` | none: RTCP is written from figures, not from bytes; what is read is inside the input |
 | `sdp` | `sdp::Sdp::parse`, then `streams`, `left_out`, `groups`, `duplicates`, `include_sources` | each `StreamInfo::to_sdp` |
 | `sap` | `sap::SapPacket::parse` | `sap::write` (IPv4 origins) |
 | `ptp` | `ptp::parse` | `ptp::write` (not `Message::Other`) |

@@ -502,6 +502,25 @@ fn the_burst_after_a_late_wake_is_given_up_under_strict() {
     assert!(!on("anyway", Product::Clock), "it sends no audio");
 }
 
+/// A unicast send to a receiver never heard (AES67-2023 6.3): goes on by
+/// default, stops under strict, and is its own switch.
+#[test]
+fn a_send_to_a_receiver_never_heard_stops_under_strict() {
+    let row = id("aes67.unicast-keepalive");
+    for (spec, on) in [
+        ("anyway", true),
+        ("ptp=strict", true),
+        ("strict", false),
+        ("anyway,aes67=strict", false),
+        ("strict,aes67.unicast-keepalive=on", true),
+        ("aes67.unicast-keepalive=off", false),
+    ] {
+        let r = resolve(&setting(spec), Product::Stream, DepartureSet::EMPTY).unwrap();
+        assert_eq!(r.is_on(row), on, "{spec}");
+        assert!(!r.residual().contains(row), "{spec}: it has a switch");
+    }
+}
+
 /// Review of #4, A3: each election row is its own switch, and its text
 /// says so.
 #[test]
