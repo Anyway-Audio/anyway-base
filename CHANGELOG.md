@@ -12,7 +12,7 @@ repository and are in
 
 ## Unreleased
 
-- **Fixed** (`anyway-dns`, `std`, Linux) two drivers on two interfaces of one computer, in one program or in two of the same user: each could be given the other's multicast DNS packets and not its own, and then found nothing and was not found (the packets were dropped, never listed). The driver's socket has no `SO_REUSEPORT` on Linux now; it shares port 5353 by `SO_REUSEADDR`, as before with Avahi, systemd-resolved and every program that shares it.
+- **Fixed** (`anyway-dns`, `std`, Linux and Android) two drivers on two interfaces of one computer, in one program or in two of the same user: each could be given the other's multicast DNS packets and not its own, and then found nothing and was not found (the packets were dropped, never listed). The driver's socket has no `SO_REUSEPORT` on Linux and Android now; it shares port 5353 by `SO_REUSEADDR`, as before with Avahi and systemd-resolved, and with a program that has both options. **Changed:** a program that shares port 5353 by `SO_REUSEPORT` alone and starts after ours can no longer bind it (its bind is refused). One that started before ours is still shared with: the driver then sets `SO_REUSEPORT` too, and says so once on standard error and in `DriverStats::port_shared_by_reuse_port_only`; in that case the fault above can come back.
 
 - `anyway-stream-proto`: `ptp::signaling` reads and writes PTP Signaling
   messages and the four TLVs by which a clock asks another for messages

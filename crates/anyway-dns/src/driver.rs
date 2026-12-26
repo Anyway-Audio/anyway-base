@@ -291,6 +291,11 @@ pub struct DriverStats {
     pub join_errors: u64,
     /// Interface listings that failed (the interfaces in use are kept).
     pub rescan_errors: u64,
+    /// The port 5353 was held by a program that shares it by
+    /// `SO_REUSEPORT` alone (Linux, Android), so that the socket had to set
+    /// it too. Then packets for one socket alone may be given to another
+    /// of the same user that has it. Said once on standard error, too.
+    pub port_shared_by_reuse_port_only: bool,
     /// Rescans done.
     pub rescans: u64,
     /// Passes of the thread's loop.
@@ -462,7 +467,18 @@ impl Mdns {
         let lookups = Lookups::new(LookupLimits::default(), seed);
         let responder = Responder::new(host, seed, config.responder_limits.clone())
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
-        let socket = plan.open()?;
+        let (socket, fell_back) = plan.open_noting()?;
+        if fell_back {
+            static SAID: std::sync::Once = std::sync::Once::new();
+            SAID.call_once(|| {
+                std::eprintln!(
+                    "anyway-dns: port {} is held by a program that shares it by SO_REUSEPORT \
+                     alone; this socket shares it that way too, so another program of this \
+                     user that has the port may be given packets meant for this one",
+                    plan.port
+                );
+            });
+        }
         let (commands, inbox) = mpsc::sync_channel(COMMAND_QUEUE);
         let capacity = config.event_capacity.max(1);
         let mut driver = Driver {
@@ -478,7 +494,10 @@ impl Mdns {
             responder,
             responding: false,
             registrations: BTreeMap::new(),
-            stats: DriverStats::default(),
+            stats: DriverStats {
+                port_shared_by_reuse_port_only: fell_back,
+                ..DriverStats::default()
+            },
             next_rescan: 0,
             config,
         };

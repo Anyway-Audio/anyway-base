@@ -44,7 +44,7 @@ pub struct SocketPlan {
     pub multicast_loop: bool,
     /// `SO_REUSEADDR`.
     pub reuse_address: bool,
-    /// `SO_REUSEPORT` (Unix, but not Linux). Linux (measured on 7.2) gives a
+    /// `SO_REUSEPORT` (Unix, but not Linux or Android). Linux (measured on 7.2) gives a
     /// multicast packet that one socket alone is to have to any one of the
     /// same user's sockets on that address and port that have it, by a hash
     /// of its addresses, whatever they joined: of two drivers on two
@@ -90,7 +90,7 @@ impl SocketPlan {
             unicast_ttl: LINK_TTL,
             multicast_loop: true,
             reuse_address: true,
-            reuse_port: cfg!(unix) && !cfg!(target_os = "linux"),
+            reuse_port: cfg!(unix) && !cfg!(any(target_os = "linux", target_os = "android")),
             multicast_all: cfg!(target_os = "linux").then_some(false),
             packet_info: cfg!(any(unix, windows)),
             loopback_only: false,
@@ -158,8 +158,10 @@ impl SocketPlan {
         SocketAddr::V4(SocketAddrV4::new(*from.ip(), port))
     }
 
-    /// Opens and binds the socket with these options.
-    pub fn open(&self) -> io::Result<UdpSocket> {
+    /// Opens and binds the socket with these options, and says whether the port was held by a program
+    /// that shares it by `SO_REUSEPORT` alone, so that this socket had to
+    /// set it too (Linux and Android only).
+    pub(crate) fn open_noting(&self) -> io::Result<(UdpSocket, bool)> {
         let socket = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))?;
         socket.set_reuse_address(self.reuse_address)?;
         #[cfg(unix)]
@@ -183,16 +185,19 @@ impl SocketPlan {
         let _ = socket.set_recv_buffer_size(1 << 18);
         let bound = socket.bind(&SockAddr::from(self.bind));
         // The port held by a program that shares it by SO_REUSEPORT alone.
-        #[cfg(target_os = "linux")]
+        #[allow(unused_mut)]
+        let mut fell_back = false;
+        #[cfg(any(target_os = "linux", target_os = "android"))]
         let bound = match bound {
             Err(error) if error.kind() == io::ErrorKind::AddrInUse && self.reuse_address => {
                 socket.set_reuse_port(true)?;
+                fell_back = true;
                 socket.bind(&SockAddr::from(self.bind))
             }
             bound => bound,
         };
         bound?;
-        Ok(socket.into())
+        Ok((socket.into(), fell_back))
     }
 }
 
@@ -724,7 +729,10 @@ mod tests {
         }
         if cfg!(unix) {
             // Linux hands packets to the wrong socket with it.
-            assert_eq!(plan.reuse_port, !cfg!(target_os = "linux"));
+            assert_eq!(
+                plan.reuse_port,
+                !cfg!(any(target_os = "linux", target_os = "android"))
+            );
             assert!(plan.packet_info);
         }
         // Windows reads it with WSARecvMsg.
@@ -735,7 +743,7 @@ mod tests {
 
     /// The port is shared with programs that share it by either option.
     #[test]
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     fn the_port_is_shared_with_every_program_that_shares_it() {
         let group = Ipv4Addr::new(239, 255, 83, 92);
         for (reuse_address, reuse_port) in [(true, false), (true, true), (false, true)] {
@@ -746,9 +754,11 @@ mod tests {
                 .bind(&SockAddr::from(SocketAddrV4::new(group, 0)))
                 .unwrap();
             let port = theirs.local_addr().unwrap().as_socket_ipv4().unwrap();
-            SocketPlan::loopback_test(group, port.port())
-                .open()
+            let (_socket, fell_back) = SocketPlan::loopback_test(group, port.port())
+                .open_noting()
                 .unwrap_or_else(|e| panic!("{reuse_address} {reuse_port}: {e}"));
+            // Only a port held by SO_REUSEPORT alone needs the fall-back.
+            assert_eq!(fell_back, !reuse_address, "{reuse_address} {reuse_port}");
         }
     }
 
@@ -757,7 +767,7 @@ mod tests {
     #[cfg(windows)]
     fn loopback_pair(group: Ipv4Addr, port: u16) -> (UdpSocket, UdpSocket) {
         let plan = SocketPlan::loopback_test(group, port);
-        let socket = plan.open().unwrap();
+        let (socket, _) = plan.open_noting().unwrap();
         join(&socket, group, IfIndex(1), Ipv4Addr::LOCALHOST).unwrap();
         let sender = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         SockRef::from(&sender)
