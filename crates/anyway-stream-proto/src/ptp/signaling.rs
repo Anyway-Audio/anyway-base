@@ -14,7 +14,7 @@
 //! reading goes on after it (14.1).
 //!
 //! **The number of TLVs is not limited here.** A message of 65535 octets
-//! can hold more than 10000 requests: a caller that answers them must
+//! can hold 6549 requests: a caller that answers them must
 //! stop after a few (`signaling.tlvs().take(4)`).
 
 use alloc::vec::Vec;
