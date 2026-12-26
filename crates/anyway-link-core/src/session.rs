@@ -590,7 +590,12 @@ impl Link {
         if from == up.path || recent {
             return;
         }
-        let probe = random();
+        // Asked again, the same number: the answer to the check before may
+        // still be on its way, on a line longer than from one to the next.
+        let probe = match up.candidate {
+            Some((asked, probe, _)) if asked == from => probe,
+            _ => random(),
+        };
         let proof = prove(up.session, probe, Use::Check);
         up.candidate = Some((from, probe, now_ns));
         self.answer(now_ns, from, Message::PathCheck { probe, proof });
@@ -733,6 +738,8 @@ mod tests {
         now: i64,
         delay: i64,
         up: bool,
+        /// Datagrams in a thousand lost, each way.
+        lost: u64,
         wire: Vec<(i64, bool, SocketAddr, Vec<u8>)>,
         events: Vec<(char, Event)>,
         random: std::boxed::Box<dyn FnMut() -> u64>,
@@ -748,6 +755,7 @@ mod tests {
                 now: 0,
                 delay: 20 * MS,
                 up: true,
+                lost: 0,
                 wire: Vec::new(),
                 events: Vec::new(),
                 random: std::boxed::Box::new(random),
@@ -760,13 +768,13 @@ mod tests {
                 let mut out = [0; MAX_BYTES];
                 while let Some((length, to)) = self.a.poll(self.now, &mut out, &mut self.random) {
                     assert_eq!(to, at(B));
-                    if self.up {
+                    if self.up && !self.loses() {
                         let due = self.now + self.delay;
                         self.wire.push((due, true, self.a_at, out[..length].into()));
                     }
                 }
                 while let Some((length, to)) = self.b.poll(self.now, &mut out, &mut self.random) {
-                    if self.up && to == self.a_at {
+                    if self.up && to == self.a_at && !self.loses() {
                         let due = self.now + self.delay;
                         self.wire.push((due, false, at(B), out[..length].into()));
                     }
@@ -792,6 +800,10 @@ mod tests {
                     }
                 }
             }
+        }
+
+        fn loses(&mut self) -> bool {
+            self.lost > 0 && (self.random)() % 1000 < self.lost
         }
 
         fn take(&mut self) -> Vec<(char, Event)> {
@@ -980,6 +992,143 @@ mod tests {
         pair.b.allowed.push(Host::of(at("127.0.0.7:4000")).unwrap());
         pair.run(500);
         assert_eq!(pair.take(), [('b', Event::Moved)]);
+    }
+
+    impl Pair {
+        /// Up, on a line of this round trip.
+        fn on_a_line(round_trip_ms: i64) -> Pair {
+            let mut pair = Pair::new();
+            pair.delay = round_trip_ms * MS / 2;
+            pair.run(5_000);
+            assert_eq!(pair.b.path(), Some(at(A)));
+            pair.take();
+            pair
+        }
+
+        /// A's packets come from `new` from now on, and its audio, a packet
+        /// each millisecond, arrives from there for `ms`, or until B sends
+        /// there: how long that took. So the check is made again and again
+        /// before its answer can be here.
+        fn moved_to(&mut self, new: SocketAddr, ms: i64) -> Option<i64> {
+            self.a_at = new;
+            for took in 1..=ms {
+                self.run(1);
+                if self.b.path() == Some(new) {
+                    return Some(took);
+                }
+                if took * MS >= self.delay {
+                    self.b.heard_elsewhere(self.now, new, &mut self.random);
+                }
+            }
+            None
+        }
+    }
+
+    const ROUND_TRIPS_MS: [i64; 5] = [20, 60, 120, 300, 600];
+
+    /// The first audio from there, the check, and its answer.
+    fn at_most(round_trip_ms: i64) -> i64 {
+        round_trip_ms * 3 / 2 + 5
+    }
+
+    #[test]
+    fn a_line_of_any_length_follows_to_a_new_path_and_to_the_next() {
+        for trip in ROUND_TRIPS_MS {
+            let mut pair = Pair::on_a_line(trip);
+            let session = pair.b.up.as_ref().unwrap().session;
+            for new in ["127.0.0.1:4999", "127.0.0.1:5001", A] {
+                let took = pair.moved_to(at(new), 40_000).unwrap();
+                assert!(took <= at_most(trip), "{trip} ms round trip: {took} ms");
+                assert_eq!(pair.take(), [('b', Event::Moved)]);
+            }
+            assert_eq!(pair.b.up.as_ref().unwrap().session, session);
+        }
+    }
+
+    /// The first new path is gone before its check was answered.
+    #[test]
+    fn a_path_that_changes_again_while_it_is_checked_is_followed() {
+        for trip in ROUND_TRIPS_MS {
+            let mut pair = Pair::on_a_line(trip);
+            assert_eq!(pair.moved_to(at("127.0.0.1:4999"), trip), None);
+            let took = pair.moved_to(at("127.0.0.1:5001"), 40_000).unwrap();
+            // The answer that was on its way may have moved it to the first,
+            // and the second is checked 50 ms after the first was.
+            assert!(took <= at_most(trip) + 50, "{trip} ms: {took} ms");
+        }
+    }
+
+    #[test]
+    fn a_new_path_that_loses_packets_is_followed() {
+        for trip in ROUND_TRIPS_MS {
+            for seed in 1..=20 {
+                let mut pair = Pair::on_a_line(trip);
+                pair.lost = 200;
+                pair.random = std::boxed::Box::new(random(seed));
+                let took = pair.moved_to(at("127.0.0.1:4999"), 40_000).unwrap();
+                // Each check is a chance of its own, 50 ms after the last.
+                assert!(took <= at_most(trip) + 500, "{trip} ms: {took} ms");
+            }
+        }
+    }
+
+    /// A check made again tells no more than the first did, and an answer
+    /// counts once, from the address asked, for the check it was given to.
+    #[test]
+    fn a_check_made_again_is_no_easier_to_answer_falsely() {
+        let mut pair = Pair::on_a_line(120);
+        let (new, other) = (at("127.0.0.1:4999"), at("127.0.0.1:9"));
+        let mut out = [0; MAX_BYTES];
+        let mut check = |pair: &mut Pair, from| {
+            // Only checks are looked at here, not the states between them.
+            pair.now += PATH_CHECK_EVERY_NS;
+            pair.b.heard_elsewhere(pair.now, from, &mut pair.random);
+            let (length, to) = pair.b.poll(pair.now, &mut out, &mut pair.random).unwrap();
+            assert_eq!(to, from);
+            let Some(Message::PathCheck { probe, proof }) = Message::read(&out[..length]) else {
+                panic!("no check");
+            };
+            (probe, proof)
+        };
+        let answer = |pair: &mut Pair, from, probe, proof| {
+            let mut out = [0; MAX_BYTES];
+            let length = Message::PathAnswer { probe, proof }.write(&mut out);
+            pair.b
+                .receive(pair.now, from, &out[..length], &mut pair.random)
+        };
+        let session = pair.b.up.as_ref().unwrap().session;
+        let first = check(&mut pair, new);
+        for guess in 0..1_000u64 {
+            // The very same datagram: nothing new to learn from it.
+            assert_eq!(check(&mut pair, new), first);
+            for proof in [first.1, guess, first.1 ^ guess] {
+                assert_eq!(answer(&mut pair, new, first.0, proof), None);
+            }
+        }
+        // The right answer, but from an address that was not asked.
+        let right = prove(session, first.0, Use::Answer);
+        assert_eq!(answer(&mut pair, other, first.0, right), None);
+        // Another address is given a number of its own, and then so is this.
+        let second = check(&mut pair, other);
+        assert_ne!(second.0, first.0);
+        assert_eq!(answer(&mut pair, other, first.0, right), None);
+        let third = check(&mut pair, new);
+        assert_ne!(third.0, first.0);
+        assert_eq!(answer(&mut pair, new, first.0, right), None);
+        assert_eq!(pair.b.path(), Some(at(A)));
+        // The answer to the last check counts, and once.
+        let right = prove(session, third.0, Use::Answer);
+        assert_eq!(answer(&mut pair, new, third.0, right), Some(Event::Moved));
+        assert_eq!(answer(&mut pair, new, third.0, right), None);
+        // Back, and to the same address again: a new number.
+        let back = check(&mut pair, at(A));
+        let right = prove(session, back.0, Use::Answer);
+        assert_eq!(answer(&mut pair, at(A), back.0, right), Some(Event::Moved));
+        let again = check(&mut pair, new);
+        assert_ne!(again.0, third.0);
+        let replayed = prove(session, third.0, Use::Answer);
+        assert_eq!(answer(&mut pair, new, third.0, replayed), None);
+        assert_eq!(pair.b.path(), Some(at(A)));
     }
 
     #[test]
