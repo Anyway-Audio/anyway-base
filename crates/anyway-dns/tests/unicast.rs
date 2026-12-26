@@ -13,6 +13,10 @@ use anyway_dns::unicast::{
 };
 use anyway_dns::{Message, Name, Record, RecordData, Txt, TYPE_AAAA, TYPE_PTR, TYPE_SRV, TYPE_TXT};
 
+#[path = "support/seeds.rs"]
+mod random;
+use random::seeds;
+
 const SERVICE: &str = "_nmos-query._tcp";
 
 fn name(text: &str) -> Name {
@@ -542,7 +546,9 @@ fn whatever_the_servers_say_it_holds() {
     let honest = Zone::default()
         .registry("hall", "198.51.100.3", 8010)
         .registry("van", "198.51.100.4", 80);
-    for seed in 1..400u64 {
+    // One name in capitals or not: a changed byte may be a letter's case.
+    let key = |name: &Name| name.to_string().to_ascii_lowercase();
+    for seed in seeds(1, 399) {
         let mut x = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
         let mut below = |n: u64| {
             x ^= x << 13;
@@ -593,14 +599,15 @@ fn whatever_the_servers_say_it_holds() {
             }
             n.b.handle_timeout(n.now);
             while let Some(event) = n.b.poll_event() {
-                assert!(match event {
-                    Event::Found(s) => has.insert(s.name.to_string()),
-                    Event::Updated(s) => has.contains(&s.name.to_string()),
-                    Event::Lost { name, .. } => has.remove(&name.to_string()),
+                let adds_up = match &event {
+                    Event::Found(s) => has.insert(key(&s.name)),
+                    Event::Updated(s) => has.contains(&key(&s.name)),
+                    Event::Lost { name, .. } => has.remove(&key(name)),
                     _ => true,
-                });
+                };
+                assert!(adds_up, "seed {seed}: {event:?}, and there are {has:?}");
             }
-            let now: BTreeSet<String> = n.b.services().map(|s| s.name.to_string()).collect();
+            let now: BTreeSet<String> = n.b.services().map(|s| key(&s.name)).collect();
             assert_eq!(has, now, "seed {seed}");
         }
         // The network is well again: all is found.
@@ -1236,7 +1243,7 @@ fn dead_names_keep_nobody_out() {
 #[test]
 fn every_name_is_asked_about_in_time_whatever_the_others_are() {
     let mut worst = (0, 0);
-    for seed in 1..=16u64 {
+    for seed in seeds(1, 16) {
         let mut x = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
         let mut below = |n: u64| {
             x ^= x << 13;
@@ -1701,7 +1708,11 @@ fn at_any_site_all_are_found_and_lost_in_time() {
     let number = |key: &str| std::env::var(key).ok()?.parse::<u64>().ok();
     let seeds = match number("DNS_SITE") {
         Some(one) => one..=one,
-        None => 1..=number("DNS_SITES").unwrap_or(if cfg!(debug_assertions) { 20 } else { 300 }),
+        None => {
+            let many = if cfg!(debug_assertions) { 20 } else { 300 };
+            let all = seeds(1, number("DNS_SITES").unwrap_or(many));
+            all.start..=all.end - 1
+        }
     };
     let mut worst = [(0.0, 0, 0), (0.0, 0, 0)];
     let mut failed = Vec::new();

@@ -18,7 +18,8 @@ one crate.
 - `describe` and `rtsp`: serving a session description over HTTP and
   RTSP, and fetching one over RTSP.
 - `ptp`: PTPv2 messages (IEEE 1588), `ptp::management` (management
-  messages and their data fields), `ptp::quality` (clock class, accuracy
+  messages and their data fields), `ptp::signaling` (Signaling messages
+  and the unicast negotiation TLVs), `ptp::quality` (clock class, accuracy
   and variance: the encodings and their text) and `ptp::Rank` (which
   clock is better).
 - `ts_df`: the time-stamped delay factor of a stream's arrivals (EBU

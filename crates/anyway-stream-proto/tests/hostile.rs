@@ -695,6 +695,108 @@ fn ptp_never_panics_and_refuses_what_its_length_does_not_hold() {
     }
 }
 
+/// Everything reading a Signaling message can do, and what it must keep:
+/// one item for every four octets at most, and the message of what was
+/// read is read the same.
+fn read_signaling(bytes: &[u8]) {
+    let Ok(message) = ptp::signaling::parse(bytes) else {
+        return;
+    };
+    let mut kept = Vec::new();
+    let mut items = 0;
+    for tlv in message.tlvs() {
+        items += 1;
+        kept.extend(tlv);
+    }
+    assert!(items <= bytes.len() / 4);
+    let again = ptp::signaling::write(&message.header, message.target, &kept)
+        .expect("what fitted a message fits one again");
+    let read = ptp::signaling::parse(&again).unwrap();
+    assert_eq!(read.target, message.target);
+    assert_eq!(read.header.source, message.header.source);
+    assert!(read.tlvs().eq(kept.into_iter().map(Ok)));
+}
+
+#[test]
+fn signaling_never_panics_and_reads_only_what_its_length_holds() {
+    use ptp::signaling::{self, Tlv};
+    let source = PortIdentity {
+        clock: ClockIdentity([0x02, 0, 0, 0xff, 0xfe, 0, 0, 1]),
+        port: 1,
+    };
+    let header = Header {
+        message_type: ptp::SIGNALING,
+        domain: 110,
+        flags: ptp::FLAG_UNICAST,
+        correction: 0,
+        source,
+        sequence_id: 7,
+        log_interval: 0x7f,
+    };
+    let tlvs = [
+        Tlv::Request {
+            message_type: ptp::ANNOUNCE,
+            log_interval: 1,
+            duration_s: 300,
+        },
+        Tlv::Grant {
+            message_type: ptp::SYNC,
+            log_interval: -3,
+            duration_s: 300,
+            renewal_invited: true,
+        },
+        Tlv::Other {
+            tlv_type: 0x0003,
+            value: &[1, 2, 3, 4, 5, 6],
+        },
+        Tlv::Cancel {
+            message_type: ptp::DELAY_RESP,
+            maintain_request: false,
+            maintain_grant: true,
+        },
+        Tlv::AcknowledgeCancel {
+            message_type: ptp::DELAY_RESP,
+            maintain_request: true,
+            maintain_grant: false,
+        },
+    ];
+    for count in 0..=tlvs.len() {
+        let valid = signaling::write(&header, PortIdentity::ALL, &tlvs[..count]).unwrap();
+        assert!(signaling::parse(&valid)
+            .unwrap()
+            .tlvs()
+            .eq(tlvs[..count].iter().copied().map(Ok)));
+        for cut in 0..valid.len() {
+            assert!(signaling::parse(&valid[..cut]).is_err(), "cut {cut}");
+            // The same cut, with a length that admits it.
+            let mut short = valid[..cut].to_vec();
+            if cut >= ptp::HEADER_LEN {
+                short[2..4].copy_from_slice(&(cut as u16).to_be_bytes());
+            }
+            read_signaling(&short);
+        }
+        hammer("Signaling", &valid, 0x5eed_0200 + count as u64, |bytes| {
+            read_signaling(bytes);
+        });
+        // Each octet of the TLVs, at each value.
+        for at in signaling::SIGNALING_HEADER_LEN..valid.len() {
+            for value in 0..=u8::MAX {
+                let mut changed = valid.clone();
+                changed[at] = value;
+                read_signaling(&changed);
+            }
+        }
+    }
+    // The most that fits: nothing is set aside while reading it.
+    let many = vec![tlvs[0]; 6549];
+    let full = signaling::write(&header, PortIdentity::ALL, &many).unwrap();
+    let asked = total_of(|| {
+        let message = signaling::parse(&full).unwrap();
+        assert_eq!(message.tlvs().filter(Result::is_ok).count(), 6549);
+    });
+    assert_eq!(asked, 0, "octets allocated while reading");
+}
+
 // RTSP.
 
 const RTSP_RESPONSE: &[u8] = b"RTSP/1.0 200 OK\r\nCSeq: 1\r\n\

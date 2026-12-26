@@ -56,6 +56,9 @@ cargo test -p anyway-stream-proto --release --lib -- --ignored --exact pcm::test
 step "mDNS drivers on loopback"
 ANYWAY_STREAM_MDNS_TESTS=1 cargo test -p anyway-dns --features test-hooks --test driver_loopback -- --include-ignored
 
+step "mDNS on two interfaces, in namespaces"
+scripts/two-interfaces.sh
+
 step "The analyzer without its features"
 cargo test -p anyway-analyzer --no-default-features
 

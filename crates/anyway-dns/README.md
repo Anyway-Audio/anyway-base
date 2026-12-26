@@ -108,8 +108,8 @@ dropped, its goodbye goes out), `lookup(host, purpose, within)`
 (waits for the addresses of one name), `stats`, `shutdown`. Cloning an `Mdns`
 shares it; it stops with the last handle.
 
-- The socket: port 5353 with `SO_REUSEADDR` and `SO_REUSEPORT`, to share
-  it with the system's responder; bound to 224.0.0.251 on Linux, so that
+- The socket: port 5353 with `SO_REUSEADDR` (and `SO_REUSEPORT` on
+  macOS), to share it with the system's responder; bound to 224.0.0.251 on Linux, so that
   no unicast to port 5353 meant for the system's responder is taken
   (RFC 6762 §15), to 0.0.0.0 on macOS; `IP_MULTICAST_ALL` off (Linux);
   the group joined on each interface used; `IP_PKTINFO` for the

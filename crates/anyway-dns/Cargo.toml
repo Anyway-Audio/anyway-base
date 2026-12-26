@@ -62,6 +62,11 @@ required-features = ["test-hooks"]
 name = "unicast_driver"
 required-features = ["std"]
 
+# In network namespaces of its own: scripts/two-interfaces.sh.
+[[test]]
+name = "driver_two_interfaces"
+required-features = ["std"]
+
 # On port 5353 beside the system's responder: run by hand only (see the
 # file).
 [[test]]

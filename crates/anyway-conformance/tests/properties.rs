@@ -101,7 +101,6 @@ fn residual_snapshot(p: Product) -> DepartureSet {
             "ptp.manufacturer-identity",
             "aes67.domain-mismatch",
             "aes67.rtcp",
-            "aes67.unicast-keepalive",
             "st2110-10.ipv4-only",
             "sap.interval",
             "sap.hold-cap",

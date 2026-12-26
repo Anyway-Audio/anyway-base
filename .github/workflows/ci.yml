@@ -66,7 +66,7 @@ jobs:
   linux:
     name: Linux
     if: ${{ github.event_name != 'pull_request' || (!github.event.pull_request.draft && github.event.pull_request.user.login != 'dependabot[bot]') }}
-    runs-on: ${{ (github.event_name == 'schedule' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork)) && 'ubuntu-latest' || 'warp-ubuntu-2604-x64-4x' }}
+    runs-on: ${{ (vars.RUNNERS == 'github' || github.event_name == 'schedule' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork)) && 'ubuntu-latest' || 'warp-ubuntu-2604-x64-4x' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -136,6 +136,10 @@ jobs:
         env:
           ANYWAY_STREAM_MDNS_TESTS: "1"
         run: cargo test -p anyway-dns --features test-hooks --test driver_loopback -- --include-ignored --nocapture
+      # On port 5353 in network namespaces of the script's own, beside a real
+      # avahi-daemon and systemd-resolved where the machine has them.
+      - name: mDNS on two interfaces of one computer
+        run: scripts/two-interfaces.sh --sudo
       # The browse through DNS servers, against one of the test's own on
       # loopback; and the reading of this machine's own servers.
       - name: Browsing through a DNS server, on loopback
@@ -186,7 +190,7 @@ jobs:
   macos:
     name: macOS
     if: ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && !github.event.pull_request.draft && github.event.pull_request.user.login != 'dependabot[bot]') }}
-    runs-on: ${{ (github.event_name == 'schedule' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork)) && 'macos-latest' || 'warp-macos-26-arm64-6x' }}
+    runs-on: ${{ (vars.RUNNERS == 'github' || github.event_name == 'schedule' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork)) && 'macos-latest' || 'warp-macos-26-arm64-6x' }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -233,7 +237,7 @@ jobs:
   windows:
     name: Windows
     if: ${{ github.event_name != 'pull_request' || (!github.event.pull_request.draft && github.event.pull_request.user.login != 'dependabot[bot]') }}
-    runs-on: ${{ (github.event_name == 'schedule' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork)) && 'windows-latest' || 'warp-windows-latest-x64-4x' }}
+    runs-on: ${{ (vars.RUNNERS == 'github' || github.event_name == 'schedule' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork)) && 'windows-latest' || 'warp-windows-latest-x64-4x' }}
     timeout-minutes: 45
     # Every step in bash, which GitHub runs as `bash --noprofile --norc -e
     # -o pipefail`, so a command that fails fails its step.
@@ -290,7 +294,7 @@ jobs:
   fuzz:
     name: Fuzz targets (${{ github.event_name == 'pull_request' && '10' || '60' }} s each)
     if: ${{ github.event_name != 'pull_request' || (!github.event.pull_request.draft && github.event.pull_request.user.login != 'dependabot[bot]') }}
-    runs-on: ${{ (github.event_name == 'schedule' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork)) && 'ubuntu-latest' || 'warp-ubuntu-2604-x64-4x' }}
+    runs-on: ${{ (vars.RUNNERS == 'github' || github.event_name == 'schedule' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork)) && 'ubuntu-latest' || 'warp-ubuntu-2604-x64-4x' }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -320,7 +324,7 @@ jobs:
           FUZZ_TOOLCHAIN: nightly-2026-12-01
         run: |
           failed=0
-          for target in rtp sdp sap ptp rtsp dns_wire dns_message dns_unicast dns_unicast_found pcm_decode link http_head http_host http_page http_token http_answer pairing_line pairing_messages pairing_limits key_change trust_book analyzer; do
+          for target in rtp rtcp sdp sap ptp rtsp dns_wire dns_message dns_unicast dns_unicast_found pcm_decode link http_head http_host http_page http_token http_answer pairing_line pairing_messages pairing_limits key_change trust_book analyzer; do
             scripts/fuzz-quiet.sh "$target" "$SECONDS_EACH" "$RUNNER_TEMP/corpus/$target" || failed=1
           done
           exit "$failed"
@@ -328,7 +332,7 @@ jobs:
   sign-off:
     name: Commits are signed off
     if: ${{ github.event_name == 'pull_request' && !github.event.pull_request.draft && github.event.pull_request.user.login != 'dependabot[bot]' }}
-    runs-on: ${{ (github.event_name == 'schedule' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork)) && 'ubuntu-latest' || 'warp-ubuntu-2604-x64-2x' }}
+    runs-on: ${{ (vars.RUNNERS == 'github' || github.event_name == 'schedule' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork)) && 'ubuntu-latest' || 'warp-ubuntu-2604-x64-2x' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -371,7 +375,7 @@ jobs:
   cla:
     name: CLA signatures
     if: ${{ github.event_name == 'pull_request' && !github.event.pull_request.draft && github.event.pull_request.user.login != 'dependabot[bot]' }}
-    runs-on: ${{ (github.event_name == 'schedule' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork)) && 'ubuntu-latest' || 'warp-ubuntu-2604-x64-4x' }}
+    runs-on: ${{ (vars.RUNNERS == 'github' || github.event_name == 'schedule' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork)) && 'ubuntu-latest' || 'warp-ubuntu-2604-x64-4x' }}
     permissions:
       contents: read
       pull-requests: read
@@ -409,7 +413,7 @@ jobs:
   privacy:
     name: Privacy scan and licence notices
     if: ${{ github.event_name != 'pull_request' || (!github.event.pull_request.draft && github.event.pull_request.user.login != 'dependabot[bot]') }}
-    runs-on: ${{ (github.event_name == 'schedule' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork)) && 'ubuntu-latest' || 'warp-ubuntu-2604-x64-4x' }}
+    runs-on: ${{ (vars.RUNNERS == 'github' || github.event_name == 'schedule' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork)) && 'ubuntu-latest' || 'warp-ubuntu-2604-x64-4x' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -455,7 +459,7 @@ jobs:
   msrv:
     name: MSRV
     if: ${{ github.event_name != 'pull_request' || (!github.event.pull_request.draft && github.event.pull_request.user.login != 'dependabot[bot]') }}
-    runs-on: ${{ (github.event_name == 'schedule' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork)) && 'ubuntu-latest' || 'warp-ubuntu-2604-x64-4x' }}
+    runs-on: ${{ (vars.RUNNERS == 'github' || github.event_name == 'schedule' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork)) && 'ubuntu-latest' || 'warp-ubuntu-2604-x64-4x' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -487,7 +491,7 @@ jobs:
   deny:
     name: Dependency audit (cargo-deny)
     if: ${{ github.event_name != 'pull_request' || (!github.event.pull_request.draft && github.event.pull_request.user.login != 'dependabot[bot]') }}
-    runs-on: ${{ (github.event_name == 'schedule' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork)) && 'ubuntu-latest' || 'warp-ubuntu-2604-x64-4x' }}
+    runs-on: ${{ (vars.RUNNERS == 'github' || github.event_name == 'schedule' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork)) && 'ubuntu-latest' || 'warp-ubuntu-2604-x64-4x' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -515,7 +519,7 @@ jobs:
   semver:
     name: Semver
     if: ${{ github.event_name != 'pull_request' || (!github.event.pull_request.draft && github.event.pull_request.user.login != 'dependabot[bot]') }}
-    runs-on: ${{ (github.event_name == 'schedule' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork)) && 'ubuntu-latest' || 'warp-ubuntu-2604-x64-4x' }}
+    runs-on: ${{ (vars.RUNNERS == 'github' || github.event_name == 'schedule' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork)) && 'ubuntu-latest' || 'warp-ubuntu-2604-x64-4x' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -543,7 +547,7 @@ jobs:
     # by an ordinary requirement (not by path, not with `=`), which each
     # does once its switch to Anyway Base has merged.
     if: github.event_name != 'pull_request' && vars.DOWNSTREAM_CHECK == 'on'
-    runs-on: ${{ (github.event_name == 'schedule' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork)) && 'ubuntu-latest' || 'warp-ubuntu-2604-x64-4x' }}
+    runs-on: ${{ (vars.RUNNERS == 'github' || github.event_name == 'schedule' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork)) && 'ubuntu-latest' || 'warp-ubuntu-2604-x64-4x' }}
     # Pinned by digest (the tag is for people; the digest is what is pulled).
     container: fedora:45@sha256:a7d72ba2745b100a3351087472e5ee7b2450af7cf331e7673007e3817612839c
     strategy:

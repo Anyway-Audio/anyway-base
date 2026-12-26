@@ -800,6 +800,15 @@ async fn random_run(seed: u64) {
     assert!(state.waiting.is_empty() && state.holders.is_empty() && state.timer.is_none());
 }
 
+/// The seeds of a random test: `runs` from `first` on; or those given,
+/// `ANYWAY_TEST_RUNS` from `ANYWAY_TEST_SEED` on (each night's are new ones; a
+/// failure names its seed).
+fn seeds(first: u64, runs: u64) -> std::ops::Range<u64> {
+    let given = |name| Some(std::env::var(name).ok()?.parse::<u64>().expect("a number"));
+    let first = given("ANYWAY_TEST_SEED").unwrap_or(first);
+    first..first + given("ANYWAY_TEST_RUNS").unwrap_or(runs)
+}
+
 /// The review's: whoever comes, goes, stops or is ended, at whatever time.
 /// `RUNS` for more of them.
 #[test]
@@ -809,7 +818,7 @@ fn random_waits() {
     let threads: Vec<_> = (0..4)
         .map(|t| {
             std::thread::spawn(move || {
-                for seed in (1 + t..=runs).step_by(4) {
+                for seed in seeds(1, runs).skip(t).step_by(4) {
                     let runtime = tokio::runtime::Builder::new_current_thread()
                         .enable_time()
                         .start_paused(true)

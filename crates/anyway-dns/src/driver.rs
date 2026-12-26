@@ -29,8 +29,9 @@
 //! One socket per driver, opened by the plan in `socket.rs`, each option
 //! checked by a unit test there:
 //!
-//! * bound to port 5353 with `SO_REUSEADDR`, and `SO_REUSEPORT` on Unix,
-//!   so that it shares the port with the system's responder (Avahi,
+//! * bound to port 5353 with `SO_REUSEADDR`, and `SO_REUSEPORT` on macOS
+//!   (on Linux it would let two drivers on two interfaces be given each
+//!   other's packets), so that it shares the port with the system's responder (Avahi,
 //!   systemd-resolved, mDNSResponder). On Linux it is bound to the group
 //!   224.0.0.251 itself, so that unicast to port 5353, which the system
 //!   delivers to one of the sockets sharing it, is never taken from the
@@ -290,6 +291,12 @@ pub struct DriverStats {
     pub join_errors: u64,
     /// Interface listings that failed (the interfaces in use are kept).
     pub rescan_errors: u64,
+    /// The port 5353 was held by a program that shares it by
+    /// `SO_REUSEPORT` alone (Linux, Android), so that the socket had to set
+    /// it too. Then packets for one socket alone may be given to another
+    /// of the same user that has it. The library says nothing itself: the
+    /// program says it in its own log.
+    pub port_shared_by_reuse_port_only: bool,
     /// Rescans done.
     pub rescans: u64,
     /// Passes of the thread's loop.
@@ -461,7 +468,7 @@ impl Mdns {
         let lookups = Lookups::new(LookupLimits::default(), seed);
         let responder = Responder::new(host, seed, config.responder_limits.clone())
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
-        let socket = plan.open()?;
+        let (socket, fell_back) = plan.open_noting()?;
         let (commands, inbox) = mpsc::sync_channel(COMMAND_QUEUE);
         let capacity = config.event_capacity.max(1);
         let mut driver = Driver {
@@ -477,7 +484,10 @@ impl Mdns {
             responder,
             responding: false,
             registrations: BTreeMap::new(),
-            stats: DriverStats::default(),
+            stats: DriverStats {
+                port_shared_by_reuse_port_only: fell_back,
+                ..DriverStats::default()
+            },
             next_rescan: 0,
             config,
         };

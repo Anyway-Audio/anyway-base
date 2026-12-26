@@ -12,6 +12,49 @@ repository and are in
 
 ## Unreleased
 
+## 0.1.0-beta.16
+
+Nine crates, at one number; the eight that are published are published
+with this release, by the "Publish" run. `anyway-analyzer` stays for the
+owner to publish by hand. Only `anyway-dns`, `anyway-stream-proto`,
+`anyway-link-core` and `anyway-conformance` carry a change of their own;
+the others change their number only.
+
+Moving from 0.1.0-beta.15, nothing breaks (`cargo semver-checks`: no break
+found). Two things change what a program sees: `anyway-dns` on Linux and
+Android no longer sets `SO_REUSEPORT` on port 5353, so a program that shares
+the port by that option alone and starts after ours can no longer bind it
+(`DriverStats::port_shared_by_reuse_port_only` says when one that started
+before ours is shared with), and the conformance row
+`aes67.unicast-keepalive` is narrower and has a switch.
+
+What is in it: two multicast DNS drivers on two interfaces of one computer
+that no longer take each other's packets; a link over a long line that
+follows the other end to a new path; PTP Signaling messages and the unicast
+TLVs (`ptp::signaling`); RTCP reports for the keep-alive of unicast streams
+(`rtcp`).
+
+- **Fixed** (`anyway-link-core`) a link with a round trip of 50 ms or more did not follow the other end to a new address or port, as a router gives one: the check of the new address was made again every 50 ms with a new number, and each answer came to the number before. Audio one way was gone for 2 to 31 s, until the link was called again. A check made again keeps its number now, for ten seconds from the first, and the link moves within a round trip and a half. When both ends moved at once, one or both could stay with the old address on a line of any length, because an end's own check used up its answer to the other's: the two are limited apart now, checks to twenty a second and answers to fifty as before.
+
+- **Fixed** (`anyway-dns`, `std`, Linux and Android) two drivers on two interfaces of one computer, in one program or in two of the same user: each could be given the other's multicast DNS packets and not its own, and then found nothing and was not found (the packets were dropped, never listed). The driver's socket has no `SO_REUSEPORT` on Linux and Android now; it shares port 5353 by `SO_REUSEADDR`, as before with Avahi and systemd-resolved, and with a program that has both options. **Changed:** a program that shares port 5353 by `SO_REUSEPORT` alone and starts after ours can no longer bind it (its bind is refused). One that started before ours is still shared with: the driver then sets `SO_REUSEPORT` too and says so in `DriverStats::port_shared_by_reuse_port_only` (the library writes nothing itself; a program should say it in its own log); in that case the fault above can come back.
+
+- `anyway-stream-proto`: `ptp::signaling` reads and writes PTP Signaling
+  messages and the four TLVs by which a clock asks another for messages
+  sent to it alone (IEEE 1588-2019 13.12, 16.1.4), and tells whom one is
+  for (`is_for`). New constants `ptp::SIGNALING` and `ptp::FLAG_UNICAST`.
+  `ptp::parse` still reads such a message as `Message::Other`.
+
+- **Added** `anyway-stream-proto`: the module `rtcp`, sender and receiver
+  reports with their CNAME and the goodbye (RFC 3550 section 6), read and
+  written without allocation. For the keep-alive of unicast streams
+  (AES67-2023 6.3).
+- `anyway-conformance`: `aes67.unicast-keepalive` is narrower and has a
+  switch: a send whose receiver *never* gave a sign of life goes on, and
+  strict stops it; one to a machine that answers pings but never says that
+  a port is closed goes on under strict too. `aes67.rtcp` is narrower: multicast streams only.
+  A Stream older than the release after this one still departs as the rows
+  said before.
+
 ## 0.1.0-beta.15
 
 Nine crates, at one number; the eight that are published are published

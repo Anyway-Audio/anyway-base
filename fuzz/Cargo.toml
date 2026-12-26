@@ -186,3 +186,10 @@ path = "fuzz_targets/analyzer.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "rtcp"
+path = "fuzz_targets/rtcp.rs"
+test = false
+doc = false
+bench = false
