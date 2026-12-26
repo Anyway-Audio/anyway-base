@@ -66,7 +66,7 @@ jobs:
   linux:
     name: Linux
     if: ${{ github.event_name != 'pull_request' || (!github.event.pull_request.draft && github.event.pull_request.user.login != 'dependabot[bot]') }}
-    runs-on: ${{ (github.event_name == 'schedule' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork)) && 'ubuntu-latest' || 'warp-ubuntu-2604-x64-4x' }}
+    runs-on: ${{ (vars.RUNNERS == 'github' || github.event_name == 'schedule' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork)) && 'ubuntu-latest' || 'warp-ubuntu-2604-x64-4x' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -190,7 +190,7 @@ jobs:
   macos:
     name: macOS
     if: ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && !github.event.pull_request.draft && github.event.pull_request.user.login != 'dependabot[bot]') }}
-    runs-on: ${{ (github.event_name == 'schedule' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork)) && 'macos-latest' || 'warp-macos-26-arm64-6x' }}
+    runs-on: ${{ (vars.RUNNERS == 'github' || github.event_name == 'schedule' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork)) && 'macos-latest' || 'warp-macos-26-arm64-6x' }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -237,7 +237,7 @@ jobs:
   windows:
     name: Windows
     if: ${{ github.event_name != 'pull_request' || (!github.event.pull_request.draft && github.event.pull_request.user.login != 'dependabot[bot]') }}
-    runs-on: ${{ (github.event_name == 'schedule' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork)) && 'windows-latest' || 'warp-windows-latest-x64-4x' }}
+    runs-on: ${{ (vars.RUNNERS == 'github' || github.event_name == 'schedule' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork)) && 'windows-latest' || 'warp-windows-latest-x64-4x' }}
     timeout-minutes: 45
     # Every step in bash, which GitHub runs as `bash --noprofile --norc -e
     # -o pipefail`, so a command that fails fails its step.
@@ -294,7 +294,7 @@ jobs:
   fuzz:
     name: Fuzz targets (${{ github.event_name == 'pull_request' && '10' || '60' }} s each)
     if: ${{ github.event_name != 'pull_request' || (!github.event.pull_request.draft && github.event.pull_request.user.login != 'dependabot[bot]') }}
-    runs-on: ${{ (github.event_name == 'schedule' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork)) && 'ubuntu-latest' || 'warp-ubuntu-2604-x64-4x' }}
+    runs-on: ${{ (vars.RUNNERS == 'github' || github.event_name == 'schedule' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork)) && 'ubuntu-latest' || 'warp-ubuntu-2604-x64-4x' }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -332,7 +332,7 @@ jobs:
   sign-off:
     name: Commits are signed off
     if: ${{ github.event_name == 'pull_request' && !github.event.pull_request.draft && github.event.pull_request.user.login != 'dependabot[bot]' }}
-    runs-on: ${{ (github.event_name == 'schedule' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork)) && 'ubuntu-latest' || 'warp-ubuntu-2604-x64-2x' }}
+    runs-on: ${{ (vars.RUNNERS == 'github' || github.event_name == 'schedule' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork)) && 'ubuntu-latest' || 'warp-ubuntu-2604-x64-2x' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -375,7 +375,7 @@ jobs:
   cla:
     name: CLA signatures
     if: ${{ github.event_name == 'pull_request' && !github.event.pull_request.draft && github.event.pull_request.user.login != 'dependabot[bot]' }}
-    runs-on: ${{ (github.event_name == 'schedule' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork)) && 'ubuntu-latest' || 'warp-ubuntu-2604-x64-4x' }}
+    runs-on: ${{ (vars.RUNNERS == 'github' || github.event_name == 'schedule' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork)) && 'ubuntu-latest' || 'warp-ubuntu-2604-x64-4x' }}
     permissions:
       contents: read
       pull-requests: read
@@ -413,7 +413,7 @@ jobs:
   privacy:
     name: Privacy scan and licence notices
     if: ${{ github.event_name != 'pull_request' || (!github.event.pull_request.draft && github.event.pull_request.user.login != 'dependabot[bot]') }}
-    runs-on: ${{ (github.event_name == 'schedule' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork)) && 'ubuntu-latest' || 'warp-ubuntu-2604-x64-4x' }}
+    runs-on: ${{ (vars.RUNNERS == 'github' || github.event_name == 'schedule' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork)) && 'ubuntu-latest' || 'warp-ubuntu-2604-x64-4x' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -459,7 +459,7 @@ jobs:
   msrv:
     name: MSRV
     if: ${{ github.event_name != 'pull_request' || (!github.event.pull_request.draft && github.event.pull_request.user.login != 'dependabot[bot]') }}
-    runs-on: ${{ (github.event_name == 'schedule' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork)) && 'ubuntu-latest' || 'warp-ubuntu-2604-x64-4x' }}
+    runs-on: ${{ (vars.RUNNERS == 'github' || github.event_name == 'schedule' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork)) && 'ubuntu-latest' || 'warp-ubuntu-2604-x64-4x' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -491,7 +491,7 @@ jobs:
   deny:
     name: Dependency audit (cargo-deny)
     if: ${{ github.event_name != 'pull_request' || (!github.event.pull_request.draft && github.event.pull_request.user.login != 'dependabot[bot]') }}
-    runs-on: ${{ (github.event_name == 'schedule' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork)) && 'ubuntu-latest' || 'warp-ubuntu-2604-x64-4x' }}
+    runs-on: ${{ (vars.RUNNERS == 'github' || github.event_name == 'schedule' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork)) && 'ubuntu-latest' || 'warp-ubuntu-2604-x64-4x' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -519,7 +519,7 @@ jobs:
   semver:
     name: Semver
     if: ${{ github.event_name != 'pull_request' || (!github.event.pull_request.draft && github.event.pull_request.user.login != 'dependabot[bot]') }}
-    runs-on: ${{ (github.event_name == 'schedule' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork)) && 'ubuntu-latest' || 'warp-ubuntu-2604-x64-4x' }}
+    runs-on: ${{ (vars.RUNNERS == 'github' || github.event_name == 'schedule' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork)) && 'ubuntu-latest' || 'warp-ubuntu-2604-x64-4x' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -547,7 +547,7 @@ jobs:
     # by an ordinary requirement (not by path, not with `=`), which each
     # does once its switch to Anyway Base has merged.
     if: github.event_name != 'pull_request' && vars.DOWNSTREAM_CHECK == 'on'
-    runs-on: ${{ (github.event_name == 'schedule' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork)) && 'ubuntu-latest' || 'warp-ubuntu-2604-x64-4x' }}
+    runs-on: ${{ (vars.RUNNERS == 'github' || github.event_name == 'schedule' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork)) && 'ubuntu-latest' || 'warp-ubuntu-2604-x64-4x' }}
     # Pinned by digest (the tag is for people; the digest is what is pulled).
     container: fedora:45@sha256:a7d72ba2745b100a3351087472e5ee7b2450af7cf331e7673007e3817612839c
     strategy:
