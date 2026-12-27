@@ -1534,6 +1534,25 @@ fn a_server_silent_about_ipv6_keeps_nobody_out() {
     }
 }
 
+/// Found by the random sites: a server that says nothing about the IPv6
+/// addresses a host does not have was not asked for those of any other host,
+/// where the servers behind it are dead: the one that has some never got them.
+#[test]
+fn a_server_silent_about_what_is_not_there_is_asked_for_what_is() {
+    let mut zone = registries(24, 120).registry("both", "198.51.100.200", 80);
+    let host = zone.0.last().unwrap().name.clone();
+    zone = zone.with(&host.to_string(), 120, address("2001:db8::5"));
+    let mut n = Net::new(&[1, 2]);
+    n.run_late(300_000, 5, &|ask| {
+        let m = zone.answer(&ask.query);
+        let says = ask.server == server(1) && !m.answers.is_empty();
+        says.then(|| m.write().unwrap())
+    });
+    assert_eq!(n.b.services().count(), 25);
+    let both = n.b.services().find(|s| s.instance == "both").unwrap();
+    assert_eq!(both.addresses.len(), 2, "{:?}", both.addresses);
+}
+
 /// Found by a review: with short limits no round was ever whole, and there
 /// were twice as many sockets as questions that may be open.
 #[test]
