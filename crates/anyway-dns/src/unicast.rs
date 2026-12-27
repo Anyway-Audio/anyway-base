@@ -1174,12 +1174,18 @@ impl UnicastBrowser {
         let mut next = left.clone().find(|n| *n >= place);
         // Those behind may be dead, and the one before only have nothing to
         // say about the name that led to them.
-        // (Not for IPv6 addresses beside others: some answer about none.)
+        // (Not for IPv6 addresses beside others: some answer about none. But
+        // of a host that is found, which this holds back no more, whoever gave
+        // the list is asked once: it may be silent only where there are none.)
         let needs = round.needs(&o.question);
+        let found = d.found.iter().any(|f| f.host == o.question.name);
+        let is_mute = |n: usize| !needs && d.v6.contains(&(n, false));
         let back = next.is_none();
         if back {
-            next = left.find(|n| needs || !d.v6.contains(&(*n, false)));
+            let lists = |n: usize| round.list_from == Some(d.servers[n]);
+            next = left.find(|n| !is_mute(*n) || (found && lists(*n)));
         }
+        let once = back && next.is_some_and(is_mute);
         let next = next.map(|n| (n, d.servers[n]));
         let d = &mut self.domains[at];
         if !needs && !d.v6.iter().any(|(n, _)| *n == o.server) {
@@ -1195,7 +1201,8 @@ impl UnicastBrowser {
                 round.server = next;
             }
             (o.server, o.addr, o.back) = (next, addr, back);
-            (o.tries, o.over_tcp, o.plain) = (1, false, false);
+            let tries = if once { self.limits.tries } else { 1 };
+            (o.tries, o.over_tcp, o.plain) = (tries, false, false);
             self.again.push_back(o);
             return;
         }

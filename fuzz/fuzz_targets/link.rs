@@ -92,7 +92,8 @@ impl Net {
             while let Some((length, to)) = self.ends[from].poll(self.now, &mut out, &mut random) {
                 assert!(length <= HELLO_BYTES);
                 sent += 1;
-                assert!(sent <= 3, "it never has more than this to say at once");
+                // An answer, a check of a new address, its state and a call.
+                assert!(sent <= 4, "it never has more than this to say at once");
                 assert_eq!(classify(&out[..length]), Datagram::Link);
                 let to = usize::from(to.port() == 5010);
                 self.air.push((to, self.at[from], out[..length].to_vec()));
