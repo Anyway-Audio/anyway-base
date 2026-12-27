@@ -1290,8 +1290,7 @@ mod tests {
         let length = Message::PathCheck { probe, proof }.write(&mut out);
         let elsewhere = at("127.0.1.2:5011");
         for _ in 0..3 {
-            pair.a
-                .receive(now, at(B), &out[..length], &mut pair.random);
+            pair.a.receive(now, at(B), &out[..length], &mut pair.random);
             pair.a.heard_elsewhere(now, elsewhere, &mut pair.random);
         }
         let mut sent = Vec::new();
