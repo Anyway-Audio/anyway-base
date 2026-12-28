@@ -33,6 +33,8 @@ No bytes on the wire change.
   allowlist (`scripts/check-words-allowlist.txt`) for names that linuxptp and
   other programs fix.
 
+- **Fixed** (`anyway-dns`) browsing through DNS servers: a host's IPv6 addresses could stay unknown beside its IPv4 ones, for as long as the browse ran, where the first server says nothing about addresses a host does not have and the servers behind it are dead. The host was found by its IPv4 address all the same. Of a host that is found, the server that gave the list is now asked for them once a round.
+
 ## 0.1.0-beta.16
 
 Nine crates, at one number; the eight that are published are published

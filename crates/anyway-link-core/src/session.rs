@@ -1276,6 +1276,40 @@ mod tests {
         }
     }
 
+    /// The most an end has to say at one time: an answer, a check of a new
+    /// address, its state, and a call beside a link that has gone quiet.
+    #[test]
+    fn it_has_at_most_four_datagrams_to_send_at_once() {
+        let mut pair = Pair::new();
+        pair.run(1000);
+        let session = pair.a.up.as_ref().unwrap().session;
+        let now = pair.now + RECALL_NS + CALL_SLOWLY_NS;
+        let mut out = [0; MAX_BYTES];
+        let probe = 5;
+        let proof = prove(session, probe, Use::Check);
+        let length = Message::PathCheck { probe, proof }.write(&mut out);
+        let elsewhere = at("127.0.1.2:5011");
+        for _ in 0..3 {
+            pair.a.receive(now, at(B), &out[..length], &mut pair.random);
+            pair.a.heard_elsewhere(now, elsewhere, &mut pair.random);
+        }
+        let mut sent = Vec::new();
+        while let Some((length, to)) = pair.a.poll(now, &mut out, &mut pair.random) {
+            sent.push((Message::read(&out[..length]).unwrap(), to));
+            assert!(sent.len() <= 4);
+        }
+        assert!(matches!(
+            sent[..],
+            [
+                (Message::PathAnswer { .. }, _),
+                (Message::PathCheck { .. }, _),
+                (Message::State { .. }, _),
+                (Message::Hello { .. }, _),
+            ]
+        ));
+        assert_eq!(sent[1].1, elsewhere);
+    }
+
     #[test]
     fn a_state_replayed_from_elsewhere_does_not_move_the_link() {
         let mut pair = Pair::new();
