@@ -904,6 +904,23 @@ mod tests {
         assert_eq!(&b[10..18], &identity.0);
         assert_eq!(DefaultDs::parse(&b), Some(default));
 
+        // Each flag by itself: a clock that only follows says so, whatever its other flag.
+        for (two_step, follow_only, octet) in [
+            (false, false, 0b00),
+            (true, false, 0b01),
+            (false, true, 0b10),
+            (true, true, 0b11),
+        ] {
+            let flags = DefaultDs {
+                two_step,
+                follow_only,
+                ..default
+            };
+            let b = flags.to_bytes();
+            assert_eq!(b[0], octet);
+            assert_eq!(DefaultDs::parse(&b), Some(flags));
+        }
+
         let current = CurrentDs {
             steps_removed: 1,
             offset_from_leader: time_interval(-1500),
