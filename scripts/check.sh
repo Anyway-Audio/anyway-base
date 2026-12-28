@@ -80,6 +80,8 @@ python3 -I scripts/check-doc-links.py
 scripts/check-cla.sh --self-test
 scripts/check-packages.sh
 scripts/check-deprecations.sh
+scripts/check-words.sh --self-test
+scripts/check-words.sh
 python3 -I scripts/workspace-crates.py self-test
 python3 -I scripts/workspace-crates.py direction
 python3 -I scripts/workspace-crates.py order

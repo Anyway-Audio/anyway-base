@@ -1,0 +1,11 @@
+# check-words allowlist: PATH-GLOB <TAB> REGEX <TAB> REASON (see check-words.sh)
+crates/anyway-ptp-servo/tests/data/ptp4l-4.4-free-running-sw.log	.	A recorded log of linuxptp's ptp4l, whose output has this word
+crates/anyway-ptp-servo/src/replay.rs	master offset	linuxptp's ptp4l prints this label; the parser reads it
+crates/anyway-ptp-servo/src/replay.rs	`master`	the label ptp4l prints, named in a comment
+crates/anyway-ptp-servo/src/replay.rs	a\.label, "master"	the label ptp4l prints
+crates/anyway-ptp-servo/src/replay.rs	MASTER_CLOCK_SELECTED	a ptp4l log line, which a test feeds the parser
+crates/anyway-ptp-servo/tests/replay.rs	first\.label, "master"	the label ptp4l prints
+crates/anyway-clock-discipline/src/steerers.rs	timemaster	the name of a linuxptp program
+crates/anyway-conformance/src/registry.rs	\("aes67\.master-ranges"	the old spelling of a renamed row ID, still read from statements people wrote
+CHANGELOG.md	`[^`]*([Mm]aster|MASTER|[Ss]lave|SLAVE)[^`]*`	an Unreleased entry names, in code quotes, the old spelling it replaces
+docs/design/analyzer.md	`master_contested`	the name of the alert in Anyway Route, which is still the old one

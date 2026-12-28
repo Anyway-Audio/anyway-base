@@ -317,8 +317,8 @@ pub fn time_interval(ns: i64) -> i64 {
 pub struct DefaultDs {
     /// TSC: defaultDS.twoStepFlag.
     pub two_step: bool,
-    /// SO: defaultDS.slaveOnly.
-    pub slave_only: bool,
+    /// SO: defaultDS, the flag that says the clock only follows.
+    pub follow_only: bool,
     /// numberPorts.
     pub number_ports: u16,
     /// priority1.
@@ -344,7 +344,7 @@ impl DefaultDs {
     /// The data field.
     pub fn to_bytes(&self) -> [u8; Self::LEN] {
         let mut b = [0u8; Self::LEN];
-        b[0] = u8::from(self.two_step) | u8::from(self.slave_only) << 1;
+        b[0] = u8::from(self.two_step) | u8::from(self.follow_only) << 1;
         b[2..4].copy_from_slice(&self.number_ports.to_be_bytes());
         b[4] = self.priority1;
         b[5] = self.clock_class;
@@ -363,7 +363,7 @@ impl DefaultDs {
         identity.copy_from_slice(&b[10..18]);
         Some(DefaultDs {
             two_step: b[0] & 1 != 0,
-            slave_only: b[0] & 2 != 0,
+            follow_only: b[0] & 2 != 0,
             number_ports: u16::from_be_bytes([b[2], b[3]]),
             priority1: b[4],
             clock_class: b[5],
@@ -382,8 +382,9 @@ impl DefaultDs {
 pub struct CurrentDs {
     /// stepsRemoved.
     pub steps_removed: u16,
-    /// offsetFromMaster, a TimeInterval (ns x 2^16; see [`time_interval`]).
-    pub offset_from_master: i64,
+    /// The offset from the leader (offsetFromTimeTransmitter in 1588g), a
+    /// TimeInterval (ns x 2^16; see [`time_interval`]).
+    pub offset_from_leader: i64,
     /// meanPathDelay (currentDS.meanDelay), a TimeInterval.
     pub mean_path_delay: i64,
 }
@@ -396,7 +397,7 @@ impl CurrentDs {
     pub fn to_bytes(&self) -> [u8; Self::LEN] {
         let mut b = [0u8; Self::LEN];
         b[0..2].copy_from_slice(&self.steps_removed.to_be_bytes());
-        b[2..10].copy_from_slice(&self.offset_from_master.to_be_bytes());
+        b[2..10].copy_from_slice(&self.offset_from_leader.to_be_bytes());
         b[10..18].copy_from_slice(&self.mean_path_delay.to_be_bytes());
         b
     }
@@ -411,7 +412,7 @@ impl CurrentDs {
         };
         Some(CurrentDs {
             steps_removed: u16::from_be_bytes([b[0], b[1]]),
-            offset_from_master: i64_at(2),
+            offset_from_leader: i64_at(2),
             mean_path_delay: i64_at(10),
         })
     }
@@ -530,16 +531,16 @@ pub mod port_state {
     pub const DISABLED: u8 = 3;
     /// LISTENING.
     pub const LISTENING: u8 = 4;
-    /// PRE_MASTER.
-    pub const PRE_MASTER: u8 = 5;
-    /// MASTER.
-    pub const MASTER: u8 = 6;
+    /// PRE_TIME_TRANSMITTER.
+    pub const PRE_TIME_TRANSMITTER: u8 = 5;
+    /// TIME_TRANSMITTER.
+    pub const TIME_TRANSMITTER: u8 = 6;
     /// PASSIVE.
     pub const PASSIVE: u8 = 7;
     /// UNCALIBRATED.
     pub const UNCALIBRATED: u8 = 8;
-    /// SLAVE.
-    pub const SLAVE: u8 = 9;
+    /// TIME_RECEIVER.
+    pub const TIME_RECEIVER: u8 = 9;
 }
 
 /// delayMechanism value for the delay request-response mechanism
@@ -883,7 +884,7 @@ mod tests {
         let identity = ClockIdentity([1, 2, 3, 4, 5, 6, 7, 8]);
         let default = DefaultDs {
             two_step: true,
-            slave_only: false,
+            follow_only: false,
             number_ports: 1,
             priority1: 250,
             clock_class: 248,
@@ -905,7 +906,7 @@ mod tests {
 
         let current = CurrentDs {
             steps_removed: 1,
-            offset_from_master: time_interval(-1500),
+            offset_from_leader: time_interval(-1500),
             mean_path_delay: time_interval(20_000),
         };
         let b = current.to_bytes();
@@ -944,7 +945,7 @@ mod tests {
 
         let port = PortDs {
             identity: source(),
-            state: port_state::SLAVE,
+            state: port_state::TIME_RECEIVER,
             log_min_delay_req_interval: 0,
             mean_link_delay: 0,
             log_announce_interval: 1,

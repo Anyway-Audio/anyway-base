@@ -26,7 +26,7 @@ your own network's addresses, host names and clock identities first.
 
 Out of scope: what the protocols themselves allow anyone on the LAN to
 do. AES67 assumes a trusted network: anyone on it can announce streams,
-send audio and answer as a PTP master. Reports that a crate here bounds
+send audio and answer as a PTP leader. Reports that a crate here bounds
 such a case badly (a table that grows without limit) are in scope. A
 fault in a product that uses these crates is reported to that product's
 repository (Anyway Stream, Anyway Control, Anyway Route, Anyway Clock).

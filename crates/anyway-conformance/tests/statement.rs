@@ -1187,8 +1187,8 @@ fn facts_that_contradict_the_registry_are_refused() {
         ("answer = \"no\"", "needs a departure or a note"),
         ("answer = \"yes\"", "a yes needs evidence"),
         (
-            "answer = \"no\"\ndepartures = [\"aes67.master-ranges\"]",
-            "aes67.master-ranges was retired",
+            "answer = \"no\"\ndepartures = [\"aes67.leader-ranges\"]",
+            "aes67.leader-ranges was retired",
         ),
         (
             "answer = \"no\"\ndepartures = [\"aes70.no-listener\"]",

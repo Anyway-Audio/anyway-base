@@ -12,6 +12,27 @@ repository and are in
 
 ## Unreleased
 
+Clocks are leader and follower in every name and text; where the standard's
+own roles are named, they are time transmitter and time receiver (IEEE 1588g).
+No bytes on the wire change.
+
+- **Breaking** `anyway-stream-proto`: `ptp::management::DefaultDs::slave_only`
+  is now `follow_only`, `CurrentDs::offset_from_master` is
+  `offset_from_leader`, `ptp::quality::CLASS_SLAVE_ONLY` is
+  `CLASS_FOLLOW_ONLY`, and `port_state::{PRE_MASTER, MASTER, SLAVE}` are
+  `PRE_TIME_TRANSMITTER`, `TIME_TRANSMITTER` and `TIME_RECEIVER` (same
+  values).
+- `anyway-conformance`: the row `aes67.master-ranges` is now
+  `aes67.leader-ranges`; `Id::from_name` still reads the old spelling, so a
+  statement written before keeps resolving. The texts of rows that used the old word
+  say "leader".
+- `anyway-analyzer`: the check `ptp_master_contested` is now
+  `ptp_leader_contested` in the report's JSON. Nothing here reads it back;
+  a reader of an older report looks for the old id.
+- `scripts/check-words.sh` fails a tracked line with the old words, with an
+  allowlist (`scripts/check-words-allowlist.txt`) for names that linuxptp and
+  other programs fix.
+
 ## 0.1.0-beta.16
 
 Nine crates, at one number; the eight that are published are published

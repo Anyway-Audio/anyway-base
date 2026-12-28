@@ -167,7 +167,7 @@ fn a_clean_stream_and_leader_pass_every_check() {
         "ptp_sync_interval",
         "ptp_delay_responses",
         "ptp_leader_changes",
-        "ptp_master_contested",
+        "ptp_leader_contested",
         "ptp_time_steps",
         "ptp_dscp",
     ] {
@@ -590,7 +590,7 @@ fn a_port_identity_used_from_two_addresses_is_contested() {
     other.announce(&mut capture, START + 2 * SECOND + MS, 500);
     let report = analyze(&capture, &[]);
     let p = &report.ptp[0];
-    assert_eq!(level(&p.verdicts, "ptp_master_contested"), Level::Fail);
+    assert_eq!(level(&p.verdicts, "ptp_leader_contested"), Level::Fail);
     assert_eq!(p.ports[0].addresses.len(), 2);
 }
 
@@ -1118,7 +1118,7 @@ fn a_bound_that_is_this_tools_own_is_labelled_so() {
         "ptp_excess_traffic",
         "ptp_delay_responses",
         "ptp_leader_changes",
-        "ptp_master_contested",
+        "ptp_leader_contested",
         "ptp_time_steps",
     ] {
         assert!(own.contains(&check), "{check} among {own:?}");

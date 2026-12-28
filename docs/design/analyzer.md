@@ -339,7 +339,7 @@ report says so on the verdict's line ("this tool's own";
 fails), `continuity`, `rtp_timestamp` (−1 ms to 1 s),
 `sdp_sample_rate` (2 %), `ttl`, `ptp_excess_traffic` (1.5 times),
 `ptp_delay_responses`, `ptp_leader_changes` (3 in 10 minutes),
-`ptp_master_contested`, `ptp_time_steps` (1 ms) and
+`ptp_leader_contested`, `ptp_time_steps` (1 ms) and
 `st2022_7_recovery`. Five more checks have levels a clause gives and
 levels the tool gives (`OWN_BOUNDS_IN_PART`), and `own_bound` is set
 on a verdict of these only when its level is the tool's: `packet_time`
@@ -433,7 +433,7 @@ whose rule the check applies to a capture.
 | `ptp_excess_traffic` | Sync rate over each 10 s at most 1.5 times the stated | over | | 1588-2019 9.5.9.2 (own bound; ER 1009 5.9 is about management messages and is not cited) | `ptp_excess_traffic` |
 | `ptp_delay_responses` | every Delay_Req answered | some not | | ER 1009 5.6, 1588-2019 11.3 | (the `delay_resps_missing` counter) |
 | `ptp_leader_changes` | none | one or more | 3 within 10 minutes | ER 1009 5.11, 1588-2019 9.3 | `leader_changed`, `leader_thrashing` |
-| `ptp_master_contested` | each port identity from one address, one port sending Sync | Syncs from a second port while the leader goes on | one port identity from two addresses | ER 1009 5.2 | `master_contested` |
+| `ptp_leader_contested` | each port identity from one address, one port sending Sync | Syncs from a second port while the leader goes on | one port identity from two addresses | ER 1009 5.2 | `master_contested` (Route's alert, still named so) |
 | `ptp_time_steps` | none | one or more | | ER 1009 5.12, 5.13 | `leader_stepped` |
 | `ptp_path_delay` | (info) the figure | | | 1588-2019 11.3, 11.4 | |
 | `ptp_path_delay_jumps` | a requester's path delay kept its level over 16 exchanges or more | its level moved and stayed: of the newest 8 samples, 6 or more lie beyond the median of the 8 before by over 1 µs and over three times their scatter | | 1588-2019 11.3, 11.4 (own bound) | (none yet: Route has the path delay as one figure) |

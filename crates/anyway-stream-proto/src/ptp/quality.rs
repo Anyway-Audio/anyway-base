@@ -35,8 +35,8 @@ pub const CLASS_HOLDOVER: u8 = 7;
 /// clockClass of a clock no other class fits: free running, no traceable
 /// source (Table 4).
 pub const CLASS_DEFAULT: u8 = 248;
-/// clockClass of a slave-only clock (Table 4).
-pub const CLASS_SLAVE_ONLY: u8 = 255;
+/// clockClass of a clock that only follows (Table 4).
+pub const CLASS_FOLLOW_ONLY: u8 = 255;
 
 /// clockAccuracy "Unknown" (Table 5): what a clock states when the
 /// information to bound its error is not available (7.6.2.6).
@@ -200,7 +200,7 @@ pub fn offset_scaled_log_variance(variance_s2: f64) -> u16 {
     scaled_log_variance(variance_s2).map_or(VARIANCE_UNKNOWN, offset_scaled)
 }
 
-/// The three fields of clockQuality the best master clock algorithm
+/// The three fields of clockQuality the best clock algorithm
 /// compares, in the order it compares them (9.3.4, Figure 34, after
 /// priority1): lower is better in each.
 ///

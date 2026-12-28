@@ -1319,7 +1319,7 @@ impl Domain {
         let contested: Vec<&PortReport> =
             r.ports.iter().filter(|p| p.addresses.len() > 1).collect();
         out.push(Verdict::new(
-            "ptp_master_contested",
+            "ptp_leader_contested",
             if !contested.is_empty() {
                 Level::Fail
             } else if r.competing_syncs > 0 {
@@ -1336,7 +1336,7 @@ impl Domain {
                 )
             } else if r.competing_syncs > 0 {
                 format!(
-                    "{} Sync(s) came from a port other than the leader while the leader went on sending (two masters, or a capture point that sees two network segments).",
+                    "{} Sync(s) came from a port other than the leader while the leader went on sending (two leaders, or a capture point that sees two network segments).",
                     r.competing_syncs
                 )
             } else {

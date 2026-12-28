@@ -441,6 +441,10 @@ jobs:
         run: scripts/check-packages.sh
       - name: Every deprecation names its replacement
         run: scripts/check-deprecations.sh
+      - name: Clocks are leader and follower, never the old words
+        run: |
+          scripts/check-words.sh --self-test
+          scripts/check-words.sh
       # The one rule of this repository: the products depend on it, never
       # the other way round. Also that every published crate says how
       # settled its API is, and that they can be put in a publish order.
