@@ -132,7 +132,7 @@ release breaks them (README.md, "Versions and stability"):
 - `scripts/check-words.sh` fails on the old words for clocks. Clocks are
   leader and follower (the standard's own roles: time transmitter and time
   receiver); "grandmaster" stays. A name that a foreign program or schema
-  fixes goes in `scripts/check-words-allow.txt`, with a reason.
+  fixes goes in `scripts/check-words-allowlist.txt`, with a reason.
 
 ## Minimum supported Rust version
 

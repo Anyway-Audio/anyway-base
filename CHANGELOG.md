@@ -30,7 +30,7 @@ No bytes on the wire change.
   `ptp_leader_contested` in the report's JSON. Nothing here reads it back;
   a reader of an older report looks for the old id.
 - `scripts/check-words.sh` fails a tracked line with the old words, with an
-  allowlist (`scripts/check-words-allow.txt`) for names that linuxptp and
+  allowlist (`scripts/check-words-allowlist.txt`) for names that linuxptp and
   other programs fix.
 
 ## 0.1.0-beta.16
