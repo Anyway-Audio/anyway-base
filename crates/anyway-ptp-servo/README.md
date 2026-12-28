@@ -32,7 +32,7 @@ replay of recorded ptp4l, ts2phc and phc2sys logs (`replay`), and the
 ## Sign conventions
 
 - `offset_ns` is local time minus leader time, positive when the local
-  clock is ahead (IEEE 1588-2019 offsetFromMaster).
+  clock is ahead (offsetFromTimeTransmitter in IEEE 1588g).
 - `Decision::freq_ppb` is the frequency adjustment to set, positive to run
   faster: what goes to `clock_adjtime` as it is. ptp4l prints the opposite
   sign.

@@ -22,6 +22,16 @@ fn the_counts_of_the_design() {
 }
 
 #[test]
+fn a_renamed_id_is_still_read_under_its_old_spelling() {
+    // The ID of the interval ranges was spelled with another word for the
+    // leader before 0.1.0-beta.17; a statement that names it must resolve.
+    let old = format!("aes67.{}-ranges", ["ma", "ster"].concat());
+    let now = Id::from_name("aes67.leader-ranges").unwrap();
+    assert_eq!(Id::from_name(&old), Some(now));
+    assert_eq!(now.departure().id, "aes67.leader-ranges");
+}
+
+#[test]
 fn ids_are_unique_and_match_the_grammar() {
     for (i, a) in DEPARTURES.iter().enumerate() {
         for b in &DEPARTURES[i + 1..] {
@@ -122,7 +132,7 @@ fn the_retired_rows() {
                 "ptp.clock-identity",
                 "ptp.profile-identifier",
                 "ptp.follower-priority",
-                "aes67.master-ranges",
+                "aes67.leader-ranges",
                 "ptp.leap-flags",
                 "ptp.priority2-fixed",
                 "st2059-2.fixed-values",

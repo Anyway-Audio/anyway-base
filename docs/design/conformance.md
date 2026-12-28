@@ -223,12 +223,12 @@ Numbers in the "Was" column are the scorecard's 3.2 row labels.
 | ID | Was | Product | Standard, clause | Ours | Standard's | Why | Switch today |
 |---|---|---|---|---|---|---|---|
 | `aes67.priority1` | S1, K2 | Stream, Clock, Route | AES67-2023 A.2.2 | 250: Stream when serving by quality; Clock with an XO | 128 | A computer or an XO gives way to a better grandmaster without set-up | `--aes67-defaults`, `--priority1`; `priority1 =` |
-| `aes67.announce-interval` | S2, K1 | Stream, Clock, Route | A.2.2 | log 0 (1/s) | log 1 | Faster change-over when a master goes | `--aes67-defaults`; `timing = "aes67"` |
+| `aes67.announce-interval` | S2, K1 | Stream, Clock, Route | A.2.2 | log 0 (1/s) | log 1 | Faster change-over when a leader goes | `--aes67-defaults`; `timing = "aes67"` |
 | `aes67.delay-req-interval` | K1 | Clock | A.2.2 | log -3 (8/s) | log 0 | A tighter delay figure | `timing = "aes67"` |
 | `aes67.announce-timeout` | S3 | Stream, Route | A.2.2 | 4, with a 6 s floor | 3 | No false loss on lossy links | `--aes67-defaults` |
-| `ptp.foreign-window-floor` | S4 | Stream, Route | 1588-2019 9.3.2.4.5 | 4 s floor | four announce intervals | Qualifies slow masters the same way as fast ones | `--aes67-defaults` |
-| `ptp.follow-then-take-over` | S5 | Stream, Route | 1588-2019 9.3.3 | A better clock follows the current master, then takes over | State decision applies at once | No time step when a clock joins | **none** |
-| `ptp.serve-hold` | S6 | Stream, Route | 1588-2019 9.2.6.12 | After a better master goes, waits four of its largest recent Announce gaps (each at most 16 s, 6 s at least, 48 s while fewer than two are known; about 6.5 s after the last Announce in the normal case) | Serve when the timeout expires | No two masters when a lost master comes back | **none** |
+| `ptp.foreign-window-floor` | S4 | Stream, Route | 1588-2019 9.3.2.4.5 | 4 s floor | four announce intervals | Qualifies slow leaders the same way as fast ones | `--aes67-defaults` |
+| `ptp.follow-then-take-over` | S5 | Stream, Route | 1588-2019 9.3.3 | A better clock follows the current leader, then takes over | State decision applies at once | No time step when a clock joins | **none** |
+| `ptp.serve-hold` | S6 | Stream, Route | 1588-2019 9.2.6.12 | After a better leader goes, waits four of its largest recent Announce gaps (each at most 16 s, 6 s at least, 48 s while fewer than two are known; about 6.5 s after the last Announce in the normal case) | Serve when the timeout expires | No two leaders when a lost leader comes back | **none** |
 | `ptp.two-worse-announces` | S7 | Stream, Route | 1588-2019 9.3.3 (the reason: ER 1009 5.11) | Takes over at the second worse Announce | At the first | One bad Announce cannot move the network | **none** |
 | `ptp.clock-identity` | S9, K6 | Stream, Clock, Route | 1588-2019 7.5.2.2.1, 7.5.2.2.2.2 | The 2008 EUI-64 form from the MAC (FF-FE in the middle); random with no MAC; on Clock, ptp4l's own | An NUI-48 from an OUI we own, or an NUI-64 | Old form. **Replaced by the local plan (2.3): retired for Stream from 0.1.0-beta.8 and for Route from 0.1.0-beta.4** | `--clock-id` |
 | `ptp.manufacturer-identity` | S11 | Stream, Route | 1588-2019 8.2.5.2 | 00-00-00 | An OUI or CID that the manufacturer owns | None is owned. An Administrator CID is not owned (802-2024 8.4.4.1) | none (stays residual) |
@@ -247,11 +247,11 @@ Numbers in the "Was" column are the scorecard's 3.2 row labels.
 | `st2059-2.sm-tlv-off` | K3 | Clock | ST 2059-2:2021 6.12 (shall) | Off | Sent | linuxptp followers answer each one with a multicast error | `[st2059] sm_tlv` |
 | `ptp.management-filtered` | K5 | Clock | AES67-2023 A.2.3 | The firewall drops PTP management except from `PTP_MANAGERS` | Reachable | ER 1009 hardening | the list |
 | `aes70.lock-managers` | C1 | Control face (so Route) | AES70-2-2024 B.3.1 (row M5; whether it reaches these objects is UNVERIFIED) | Device manager, subscription manager and root not lockable | Lockable | One controller cannot lock the whole device | `FaceOptions::lock_everything` |
-| `ptp.sync-required` | (none) | Stream, Route | 1588-2019 9.3.2.3 (shall); 1588-2019 9.3.3 (shall) | A better master that has qualified is followed at its first Sync, not before; one that announces and sends no Sync is left out for 10 to 60 s while another is known | Every qualified master is weighed, and the state decision applies at once | A master with no Syncs gives no time, and the lock on the one before is kept | `--conformance` (in Stream from 0.1.0-beta.10) |
-| `ptp.records-kept` | (none) | Stream, Route | 1588-2019 9.3.2.3 (shall); 1588-2019 9.5.3 (shall) | Masters weighed and not chosen are remembered, 16 at most and for 64 s; when the master is lost the best of them is followed, and a new one takes the place of the oldest not yet qualified | The records not chosen are deleted, and an Announce from a new master is discarded when the list is full | The next best master is followed with no wait, and a flood of names does not fill the list for good | `--conformance` (Stream, from 0.1.0-beta.11) |
-| `ptp.stated-interval` | (none) | Stream, Route | 1588-2019 I.3.3 (shall); 1588-2019 I.4.3 (shall); 1588-2019 9.2.6.12 (shall) | The receipt timeout and the foreign-master window are counted in the interval the master states: the option of 17.8, always on | The clock's own logAnnounceInterval, and the option off until asked for | A master at another rate is neither dropped early nor kept late | `--conformance` (Stream, from 0.1.0-beta.11) |
-| `ptp.listen-floor` | (none) | Stream, Route | 1588-2019 9.2.6.12 (shall) | A clock that starts listens for 6 s at least before it serves | It serves when its receipt timeout expires | One lost Announce is not enough to serve beside a real master | `--conformance` (Stream, from 0.1.0-beta.11) |
-| `ptp.first-delay-req` | (none) | Stream, Route | 1588-2019 9.5.11.2 (shall) | A Delay_Req every second until a first path delay is held, also to a master that allows fewer | No more often, on average, than the master allows | A lost first answer does not hold the lock up, for 32 s at the slowest | `--conformance` (Stream, from 0.1.0-beta.11) |
+| `ptp.sync-required` | (none) | Stream, Route | 1588-2019 9.3.2.3 (shall); 1588-2019 9.3.3 (shall) | A better leader that has qualified is followed at its first Sync, not before; one that announces and sends no Sync is left out for 10 to 60 s while another is known | Every qualified leader is weighed, and the state decision applies at once | A leader with no Syncs gives no time, and the lock on the one before is kept | `--conformance` (in Stream from 0.1.0-beta.10) |
+| `ptp.records-kept` | (none) | Stream, Route | 1588-2019 9.3.2.3 (shall); 1588-2019 9.5.3 (shall) | Leaders weighed and not chosen are remembered, 16 at most and for 64 s; when the leader is lost the best of them is followed, and a new one takes the place of the oldest not yet qualified | The records not chosen are deleted, and an Announce from a new leader is discarded when the list is full | The next best leader is followed with no wait, and a flood of names does not fill the list for good | `--conformance` (Stream, from 0.1.0-beta.11) |
+| `ptp.stated-interval` | (none) | Stream, Route | 1588-2019 I.3.3 (shall); 1588-2019 I.4.3 (shall); 1588-2019 9.2.6.12 (shall) | The receipt timeout and the foreign-leader window are counted in the interval the leader states: the option of 17.8, always on | The clock's own logAnnounceInterval, and the option off until asked for | A leader at another rate is neither dropped early nor kept late | `--conformance` (Stream, from 0.1.0-beta.11) |
+| `ptp.listen-floor` | (none) | Stream, Route | 1588-2019 9.2.6.12 (shall) | A clock that starts listens for 6 s at least before it serves | It serves when its receipt timeout expires | One lost Announce is not enough to serve beside a real leader | `--conformance` (Stream, from 0.1.0-beta.11) |
+| `ptp.first-delay-req` | (none) | Stream, Route | 1588-2019 9.5.11.2 (shall) | A Delay_Req every second until a first path delay is held, also to a leader that allows fewer | No more often, on average, than the leader allows | A lost first answer does not hold the lock up, for 32 s at the slowest | `--conformance` (Stream, from 0.1.0-beta.11) |
 | `ptp.follower-priority` | (none) | Stream, Route | 1588-2019 I.3.2 (shall); ST 2059-2:2021 6.5.2 (shall); AES67-2023 A.2.2 (shall) | A clock that only follows reports priority1 and priority2 255 | 128 unless set | The value of a clock of last resort; it weighs nothing while the clock does not serve. **Retired for Stream from 0.1.0-beta.10 and for Route from 0.1.0-beta.4**: it reports 128 | none |
 | `ptp.management-read-only` | (none) | Stream, Route | 1588-2019 8.1.4.4 (shall) | Management messages read the data sets and set none of them | What can be configured can be written | ER 1009 5.14 and 5.15: no host on the network changes a clock over PTP | none |
 | `st2110-10.fragments` | (none) | Stream, Route | ST 2110-10 6.3 (shall) | A stream whose packets are larger than its interface takes (a VPN's 1,420 bytes, say) is sent in fragments, with a warning | No fragment leaves a sender | Many receivers put fragments together, and such a stream plays today | `--conformance` (Stream, from 0.1.0-beta.11) |
@@ -269,8 +269,8 @@ Numbers in the "Was" column are the scorecard's 3.2 row labels.
 | ID | Was | Product | Standard, clause | What the flag does | Switch |
 |---|---|---|---|---|---|
 | `ptp.management-off` | S20 | Stream | AES67-2023 A.2.3; ST 2059-2 6.3 | No management answers | `--ptp-management off` |
-| `ptp.step-guard` | S21, R7 | Stream, Route | 1588-2019, following the master (clause to confirm); the reason is ER 1009 | Refuses a time step larger than the limit | `--ptp-max-step` |
-| `ptp.leader-allow-list` | S21 | Stream, Route | 1588-2019 9.3 (BMCA input); 17.5 | Follows only listed grandmasters. Not `strict_ok` (revised after the #157 review): the standard's option, the acceptable master table of 17.5, filters by the sending port, not by grandmaster identity, so the list is refused under strict | allow-list flag |
+| `ptp.step-guard` | S21, R7 | Stream, Route | 1588-2019, following the leader (clause to confirm); the reason is ER 1009 | Refuses a time step larger than the limit | `--ptp-max-step` |
+| `ptp.leader-allow-list` | S21 | Stream, Route | 1588-2019 9.3 (BMCA input); 17.5 | Follows only listed grandmasters. Not `strict_ok` (revised after the #157 review): the standard's option, the acceptable time transmitter table of 17.5, filters by the sending port, not by grandmaster identity, so the list is refused under strict | allow-list flag |
 | `st2110-10.no-traceable` | S22 | Stream | ST 2110-10 8.2 | No traceable line | `--name-grandmaster` |
 | `aes67.delay-mechanism-p2p` | S24 | Stream | AES67-2023 A.2.3 (E2E is the default) | P2P under the media profile. Whether A.2.3 allows it as an option: re-read when the entry is written | `--ptp-delay-mechanism p2p` |
 | `aes70.lock-silence-off` | C5 | Control | AES70-1-2024 26, rule 9 | Never releases a silent controller's locks | `Limits::lock_silence_ms = None` |
@@ -300,8 +300,8 @@ are built.
 
 | ID | Product | Standard, clause or audit row | What is missing |
 |---|---|---|---|
-| `aes67.master-ranges` | Stream, Route | AES67-2023 A.2.2 ranges (S8) | Interval ranges are fixed when serving under the AES67 profiles |
-| `ptp.port-states` | Stream, Route | 1588-2019, audit row A2 | FAULTY and DISABLED; PASSIVE, which only a clock of class 1 to 127 needs (figure 33): no command makes one, a program that uses the library can. PRE_MASTER takes no time in an ordinary clock (9.2.6.11), and UNCALIBRATED is reported |
+| `aes67.leader-ranges` | Stream, Route | AES67-2023 A.2.2 ranges (S8) | Interval ranges are fixed when serving under the AES67 profiles |
+| `ptp.port-states` | Stream, Route | 1588-2019, audit row A2 | FAULTY and DISABLED; PASSIVE, which only a clock of class 1 to 127 needs (figure 33): no command makes one, a program that uses the library can. PRE_TIME_TRANSMITTER takes no time in an ordinary clock (9.2.6.11), and UNCALIBRATED is reported |
 | `ptp.time-source` | Stream, Route | 1588-2019, audit rows A27, A29 | timeSource fixed at 0xA0; currentUtcOffsetValid taken from the NTP-kept clock. Stream reads the system's time once and runs free from then on, so NTP would be wrong too: 0xA0 is our own reading of Table 6 |
 | `aes67.p2p-profile` | Clock | AES67-2023 4.0 (default profile I.4) | ptp4l is rendered E2E only (K4) |
 | `aes67.gmid-eui64` | Stream, Clock, Route | AES67-2023 3.19, 3.20 (definitions) | After 2.3 the grandmaster ID is an ELI-based identity, not an EUI-64. Declared: 4.0 lets the 1588-2019 basis stand |
@@ -311,7 +311,7 @@ are built.
 | `nmos.bcp-003-01` | Route | BCP-003-01 | No TLS |
 | `nmos.is-10` | Route | IS-10 | No authorization |
 | `stream.card-profile` | Stream `card` | (the strict profile is not offered) | `card` refuses `--aes67-defaults` and ST 2059-2 |
-| `ptp.leap-flags` | Stream, Route | 1588-2019 9.4 (shall) | On its own time a clock says leap59 and leap61 FALSE; a leap second the system's time service knows of is not read. Stream from 0.1.0-beta.10 announces that of a master it has lost while it carries its time on. **Retired for Stream from 0.1.0-beta.11** |
+| `ptp.leap-flags` | Stream, Route | 1588-2019 9.4 (shall) | On its own time a clock says leap59 and leap61 FALSE; a leap second the system's time service knows of is not read. Stream from 0.1.0-beta.10 announces that of a leader it has lost while it carries its time on. **Retired for Stream from 0.1.0-beta.11** |
 | `ptp.priority2-fixed` | Stream, Route | 1588-2019 7.6.2.4 (shall) | priority2 is 128 when serving, and cannot be set. **Retired for Stream from 0.1.0-beta.11** |
 | `st2059-2.fixed-values` | Stream | ST 2059-2:2021 6.5.2 (shall) | logAnnounceInterval, logSyncInterval, priority1 and priority2 cannot be set under the profile (announceReceiptTimeout neither, before Stream 0.1.0-beta.10). **Retired for Stream from 0.1.0-beta.11** |
 | `st2059-2.pdelay-interval` | Stream | ST 2059-2:2021 6.5.2 (shall) | With peer delay, a Pdelay_Req every second unless set, and no faster. **Retired for Stream from 0.1.0-beta.11** |
@@ -525,7 +525,7 @@ The phone never runs PTP. It plays packet-timed (owner rule, 12-17).
 | ID | Code needed |
 |---|---|
 | `ptp.follow-then-take-over`, `ptp.serve-hold`, `ptp.two-worse-announces` | A standard BMCA path in Stream (`ordinary_clock.rs`, `follower.rs`): the state decision applies at once; no `ServeGuard` (`follower.rs:1272`), so serving starts when the receipt timeout expires; takeover at the first better Announce. Chosen by the resolution, with today's path kept for `anyway` |
-| `aes67.master-ranges` | Widen `PortIntervals::refusal` (`follower.rs:384`) to the AES67 profiles, with the A.2.2 ranges |
+| `aes67.leader-ranges` | Widen `PortIntervals::refusal` (`follower.rs:384`) to the AES67 profiles, with the A.2.2 ranges |
 | `ptp.clock-identity` | The identity module in `anyway-conformance` (2.3). `ClockIdentity` in `anyway-stream-proto/src/ptp.rs` takes it in place of the MAC form (`ptp.rs:109`). Conflict re-slotting in the duplicate path (`main.rs:1585`). Clock renders `clockIdentity` into the ptp4l config |
 | `aes67.domain-mismatch` | Under strict, the receive session refuses a stream whose domain differs, and says why |
 | `aes67.sync-fallback` | Under strict, the default `--sync-failure` becomes `report` (`main.rs:1622`) |
@@ -608,7 +608,7 @@ The goal: a PICS or statement cannot go stale, because it is produced, not writt
 | Product | Check |
 |---|---|
 | Stream `ptp --conformance strict --grandmaster` | Read with `pmc` and a capture: priority1 128, logAnnounceInterval 1, announceReceiptTimeout 3, domain 0, the A.2.2 Sync and Delay_Req values, profile ID in CLOCK_DESCRIPTION, management answered. clockIdentity octets 0-2 are an Administrator CID with M=0, X=1, Y=0, Z=1 |
-| Stream BMCA, strict | A better clock takes over at the first better Announce. After the master goes, a replacement serves when the receipt timeout expires plus the random part, with no 48-64 s hold. These are today's `ordinary_clock.rs` tests, inverted under strict |
+| Stream BMCA, strict | A better clock takes over at the first better Announce. After the leader goes, a replacement serves when the receipt timeout expires plus the random part, with no 48-64 s hold. These are today's `ordinary_clock.rs` tests, inverted under strict |
 | Stream I.3 and I.4 profiles, strict | Annex I values, as in the existing range test |
 | Stream SAP, strict | Capture: TTL 255, RFC 2974 interval |
 | Stream send, strict | TSMODE and TSDELAY in the SDP |
@@ -628,7 +628,7 @@ No time estimates. Each phase lists what is involved.
 |---|---|---|
 | 0 | owner | Approve this design. Answer Q1-Q4 |
 | 1 | Stream (new crate `anyway-conformance`) | Registry data for the 35 + 4 + 12 rows above, with clauses filled from the owned texts. Spec parser and printer. Resolver and conflict table. Identity module (2.3). The property tests in 6.1. Publish the crate. No change in behaviour |
-| 2 | Stream | `--conformance` on every command. `--aes67-defaults` as an alias. Refusals. Doctor, status and metrics. Connect the existing switches. Then the new code from section 4, in this order: AES67 master ranges; standard BMCA path; local-plan clockIdentity; SAP, TSMODE and fallback defaults; `card` and `ptp sys` under strict; mDNS conflict switch. Wire checks from 6.2 |
+| 2 | Stream | `--conformance` on every command. `--aes67-defaults` as an alias. Refusals. Doctor, status and metrics. Connect the existing switches. Then the new code from section 4, in this order: AES67 leader ranges; standard BMCA path; local-plan clockIdentity; SAP, TSMODE and fallback defaults; `card` and `ptp sys` under strict; mDNS conflict switch. Wire checks from 6.2 |
 | 3 | Control | Section 13. `Limits` and `FaceOptions` from `Resolved`. AnywayDevice v2 members (3.5). R74 refusal. Exception notifications. Client version reading |
 | 4 | Route | Section 12. `conformance.toml`. Pass-through to Stream and Control. Page control through WASM. Status view. NMOS tags. `Host::control_network`. The phone's device screen shows conformance |
 | 5 | Clock | `conformance` key in `clock.toml`. `timing`, SM TLV and priority1 defaults from the resolution. `clockIdentity` rendered. Management firewall under strict. P2P rendering |
@@ -779,7 +779,7 @@ Changed in the crate:
 - **Rows:** Route added to the PTP rows (it runs Stream's PTP service); a new D row
   `ptp.profile-identifier` (the 2008 identifiers reported, against 1588-2019 I.3.1 and I.4.1;
   the fix is phase 2); `st2110-10.tsmode` cites 8.7; `ptp.serve-hold` says what the hold is;
-  `ptp.leader-allow-list` cites 17.5 and is no longer `strict_ok`, since the acceptable master
+  `ptp.leader-allow-list` cites 17.5 and is no longer `strict_ok`, since the acceptable time transmitter
   table filters by port, not grandmaster; the control network row is
   `aes70-2018.control-network-empty`, an E row, since AES70-2024 deprecates
   OcaControlNetwork (AES70-1-2024 Annex H.4).
@@ -811,7 +811,7 @@ What landed in Anyway Stream, and where it differs from the plan above.
 - Retired, for Stream first (Route pinned an older Stream until its 0.1.0-beta.4 and Clock runs ptp4l, so there
   the rows stay live until each carries the change out):
   `ptp.clock-identity` (the local plan, 2.3, in every mode;
-  **Breaking**), `aes67.master-ranges` (the interval flags under the AES67
+  **Breaking**), `aes67.leader-ranges` (the interval flags under the AES67
   profiles, within A.2.2: announce 0 to 4, sync -4 to 1, delay request
   -3 to 5 and the Sync interval's to 5 more, timeout 2 to 10), and
   `ptp.profile-identifier` (1588-2019 I.3.1 and I.4.1 identifiers in
@@ -913,7 +913,7 @@ session, which is closed after three intervals, so about 31 s after the receiver
 AES67-2023 6.3 are met.
 
 When Route pins the Stream release with 160, add `(Product::Route, "<Route's release>")` to the
-`retired` list of `ptp.clock-identity` and `ptp.profile-identifier`. `aes67.master-ranges` stays:
+`retired` list of `ptp.clock-identity` and `ptp.profile-identifier`. `aes67.leader-ranges` stays:
 Route has no interval settings.
 
 ### 12.3 Step 1: the new Stream release, with no setting yet

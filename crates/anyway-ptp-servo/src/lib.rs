@@ -27,8 +27,9 @@
 //!
 //! # Sign conventions
 //!
-//! * `offset_ns` is local time minus leader time (offsetFromMaster, IEEE
-//!   1588-2019 11.2 and 11.3): positive when the local clock is ahead.
+//! * `offset_ns` is local time minus leader time (the offset from the time
+//!   transmitter, IEEE 1588g; 1588-2019 11.2 and 11.3): positive when the
+//!   local clock is ahead.
 //! * [`Decision::freq_ppb`] is the frequency adjustment to **set** on the
 //!   local clock, in parts per billion, positive to make it run faster:
 //!   what goes to `clock_adjtime` (as `freq` in units of 2^-16 ppm) as it

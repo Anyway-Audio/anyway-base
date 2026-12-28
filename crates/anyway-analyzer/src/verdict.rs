@@ -237,7 +237,7 @@ pub const OWN_BOUNDS: [&str; 23] = [
     "ptp_excess_traffic",
     "ptp_delay_responses",
     "ptp_leader_changes",
-    "ptp_master_contested",
+    "ptp_leader_contested",
     "ptp_path_delay_jumps",
     "ptp_time_steps",
     "st2022_7_recovery",

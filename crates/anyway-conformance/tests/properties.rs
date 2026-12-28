@@ -129,7 +129,7 @@ fn residual_snapshot(p: Product) -> DepartureSet {
         // release from before phase 2.
         Product::Route => ids(&[
             "ptp.manufacturer-identity",
-            "aes67.master-ranges",
+            "aes67.leader-ranges",
             "aes67.gmid-eui64",
             "aes70.private-listener",
             "st2110-10.ipv4-only",

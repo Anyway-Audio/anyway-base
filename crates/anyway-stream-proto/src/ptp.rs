@@ -257,7 +257,7 @@ pub struct Announce {
 pub type Rank = (u8, u8, u8, u16, u8, ClockIdentity);
 
 impl Announce {
-    /// Ordering key for the best master clock comparison: lower is better.
+    /// Ordering key for the best clock comparison: lower is better.
     ///
     /// This is the comparison of two different grandmasters only. Not
     /// implemented: the topology comparison for two Announces naming the
@@ -299,7 +299,7 @@ pub enum Message {
     },
     /// A Delay_Resp.
     DelayResp {
-        /// When the master received the Delay_Req, in nanoseconds.
+        /// When the leader received the Delay_Req, in nanoseconds.
         receive_ns: i64,
         /// The port whose Delay_Req this answers.
         requesting: PortIdentity,

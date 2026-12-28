@@ -164,7 +164,7 @@ fn an_opt_in_the_standard_permits_is_allowed_and_declared() {
 }
 
 /// Review finding 9: the grandmaster allow-list is not the acceptable
-/// master table of 1588-2019 17.5 (which filters by sending port), so
+/// time transmitter table of 1588-2019 17.5 (which filters by sending port), so
 /// strict refuses it, citing both clauses.
 #[test]
 fn the_grandmaster_allow_list_is_refused_under_strict() {
@@ -316,7 +316,7 @@ fn retired_rows_are_never_on() {
         for name in [
             "ptp.clock-identity",
             "ptp.profile-identifier",
-            "aes67.master-ranges",
+            "aes67.leader-ranges",
         ] {
             assert!(!r.is_on(id(name)), "{text}: {name}");
         }
@@ -412,7 +412,7 @@ fn a_row_is_retired_only_for_the_product_that_carried_it_out() {
     for (name, still) in [
         ("ptp.clock-identity", &[Product::Clock][..]),
         ("ptp.profile-identifier", &[]),
-        ("aes67.master-ranges", &[Product::Route]),
+        ("aes67.leader-ranges", &[Product::Route]),
     ] {
         assert!(!on(Product::Stream, "anyway", name), "{name}");
         for &p in still {

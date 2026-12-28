@@ -183,6 +183,10 @@ impl Departure {
     }
 }
 
+/// IDs that were renamed, as (old spelling, ID now). [`Id::from_name`]
+/// reads the old spelling; nothing writes it.
+pub const OLD_NAMES: &[(&str, &str)] = &[("aes67.master-ranges", "aes67.leader-ranges")];
+
 /// A departure's ID, as an index into [`DEPARTURES`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Id(u8);
@@ -190,7 +194,15 @@ pub struct Id(u8);
 impl Id {
     /// The ID with this text, if the registry has one (retired IDs
     /// included).
+    ///
+    /// A spelling an earlier release used (see [`OLD_NAMES`]) is read as
+    /// the ID that replaced it, so a statement written before the change
+    /// still resolves.
     pub fn from_name(name: &str) -> Option<Id> {
+        let name = OLD_NAMES
+            .iter()
+            .find(|(old, _)| *old == name)
+            .map_or(name, |(_, new)| new);
         DEPARTURES
             .iter()
             .position(|d| d.id == name)
@@ -474,7 +486,7 @@ pub const DEPARTURES: &[Departure] = &[
         &[cl(St::Aes67, AES67, "A.2.2", Shall)],
         "logAnnounceInterval 0 (1/s)",
         "logAnnounceInterval 1",
-        "A faster change-over when a master goes",
+        "A faster change-over when a leader goes",
         Some(
             "--conformance (with aes67.priority1 and aes67.announce-timeout); Clock: timing = \"aes67\"",
         ),
@@ -507,9 +519,9 @@ pub const DEPARTURES: &[Departure] = &[
         Kind::D,
         STREAM.with(ROUTE),
         &[cl(St::Ptp, PTP, "9.3.2.4.5", Shall)],
-        "a 4 s floor on the foreign-master window",
+        "a 4 s floor on the foreign-leader window",
         "four announce intervals",
-        "Slow masters qualify the same way as fast ones",
+        "Slow leaders qualify the same way as fast ones",
         Some("--conformance"),
     ),
     d(
@@ -518,7 +530,7 @@ pub const DEPARTURES: &[Departure] = &[
         Kind::D,
         STREAM.with(ROUTE),
         &[cl(St::Ptp, PTP, "9.3.3", Shall)],
-        "a better clock follows the current master, then takes over",
+        "a better clock follows the current leader, then takes over",
         "the state decision applies at once",
         "No time step when a clock joins",
         Some("--conformance (each election row on its own)"),
@@ -529,10 +541,10 @@ pub const DEPARTURES: &[Departure] = &[
         Kind::D,
         STREAM.with(ROUTE),
         &[cl(St::Ptp, PTP, "9.2.6.12", Shall)],
-        "after a better master goes, waits four of its largest recent Announce gaps \
+        "after a better leader goes, waits four of its largest recent Announce gaps \
          (each at most 16 s; 6 s at least; 48 s while fewer than two are known) before serving",
         "serves when the receipt timeout expires",
-        "No two masters when a lost master comes back",
+        "No two leaders when a lost leader comes back",
         Some("--conformance (each election row on its own)"),
     ),
     d(
@@ -775,9 +787,9 @@ pub const DEPARTURES: &[Departure] = &[
                 cl(St::Ptp, PTP, "9.3.2.3", Shall),
                 cl(St::Ptp, PTP, "9.3.3", Shall),
             ],
-            "a better master that has qualified is followed at its first Sync, not before; one that announces and sends no Sync is left out for 10 to 60 s while another is known",
-            "every qualified master is weighed, and the state decision applies at once",
-            "A master with no Syncs gives no time, and the lock on the one before is kept",
+            "a better leader that has qualified is followed at its first Sync, not before; one that announces and sends no Sync is left out for 10 to 60 s while another is known",
+            "every qualified leader is weighed, and the state decision applies at once",
+            "A leader with no Syncs gives no time, and the lock on the one before is kept",
             Some("--conformance"),
         ),
         "Off under strict in Stream from 0.1.0-beta.10",
@@ -792,9 +804,9 @@ pub const DEPARTURES: &[Departure] = &[
                 cl(St::Ptp, PTP, "9.3.2.3", Shall),
                 cl(St::Ptp, PTP, "9.5.3", Shall),
             ],
-            "masters weighed and not chosen are remembered, 16 at most and for 64 s; when the master is lost the best of them is followed, and a new one takes the place of the oldest not yet qualified",
-            "the records not chosen are deleted, and an Announce from a new master is discarded when the list is full",
-            "The next best master is followed with no wait, and a flood of names does not fill the list for good",
+            "leaders weighed and not chosen are remembered, 16 at most and for 64 s; when the leader is lost the best of them is followed, and a new one takes the place of the oldest not yet qualified",
+            "the records not chosen are deleted, and an Announce from a new leader is discarded when the list is full",
+            "The next best leader is followed with no wait, and a flood of names does not fill the list for good",
             Some("--conformance"),
         ),
         "Off under strict in Stream from 0.1.0-beta.11",
@@ -810,9 +822,9 @@ pub const DEPARTURES: &[Departure] = &[
                 cl(St::Ptp, PTP, "I.4.3", Shall),
                 cl(St::Ptp, PTP, "9.2.6.12", Shall),
             ],
-            "the receipt timeout and the foreign-master window are counted in the interval the master states: the option of 17.8, always on",
+            "the receipt timeout and the foreign-leader window are counted in the interval the leader states: the option of 17.8, always on",
             "the clock's own logAnnounceInterval, and the option off until asked for",
-            "A master at another rate is neither dropped early nor kept late",
+            "A leader at another rate is neither dropped early nor kept late",
             Some("--conformance"),
         ),
         "Off under strict in Stream from 0.1.0-beta.11",
@@ -826,7 +838,7 @@ pub const DEPARTURES: &[Departure] = &[
             &[cl(St::Ptp, PTP, "9.2.6.12", Shall)],
             "a clock that starts listens for 6 s at least before it serves",
             "it serves when its receipt timeout expires",
-            "One lost Announce is not enough to serve beside a real master",
+            "One lost Announce is not enough to serve beside a real leader",
             Some("--conformance"),
         ),
         "Off under strict in Stream from 0.1.0-beta.11",
@@ -838,8 +850,8 @@ pub const DEPARTURES: &[Departure] = &[
             Kind::D,
             STREAM.with(ROUTE),
             &[cl(St::Ptp, PTP, "9.5.11.2", Shall)],
-            "a Delay_Req every second until a first path delay is held, also to a master that allows fewer",
-            "no more often, on average, than the master allows",
+            "a Delay_Req every second until a first path delay is held, also to a leader that allows fewer",
+            "no more often, on average, than the leader allows",
             "A lost first answer does not hold the lock up, for 32 s at the slowest",
             Some("--conformance"),
         ),
@@ -1055,11 +1067,11 @@ pub const DEPARTURES: &[Departure] = &[
             STREAM.with(ROUTE),
             &[cl(St::Ptp, PTP, "11.2", Unrated)],
             "refuses a time step larger than the limit",
-            "follows the master's time",
-            "ER 1009 hardening against a false master",
+            "follows the leader's time",
+            "ER 1009 hardening against a false leader",
             Some("--ptp-max-step"),
         ),
-        "The clause is our reading (following the master's offset); to confirm",
+        "The clause is our reading (following the leader's offset); to confirm",
     ),
     d(
         "ptp.leader-allow-list",
@@ -1071,8 +1083,8 @@ pub const DEPARTURES: &[Departure] = &[
             cl(St::Ptp, PTP, "17.5", May),
         ],
         "follows only listed grandmasters",
-        "follows the master the BMCA picks",
-        "An operator's list. The standard's own option, the acceptable master table (17.5), \
+        "follows the leader the BMCA picks",
+        "An operator's list. The standard's own option, the acceptable time transmitter table (17.5), \
          filters by the sending port, not by grandmaster identity, so this is not it: \
          refused under strict",
         Some("PtpConfig::allowed_grandmasters"),
@@ -1248,7 +1260,7 @@ pub const DEPARTURES: &[Departure] = &[
     ),
     // --- Shortfalls (G): 19, one of them retired for Stream ---
     retired(d(
-        "aes67.master-ranges",
+        "aes67.leader-ranges",
         "S8",
         Kind::G,
         STREAM.with(ROUTE),
@@ -1407,8 +1419,8 @@ pub const DEPARTURES: &[Departure] = &[
                 "Not built",
                 None,
             ),
-            "Stream from 0.1.0-beta.10 announces the leap second of a master it has lost while it \
-         carries that master's time on; before, none in any case",
+            "Stream from 0.1.0-beta.10 announces the leap second of a leader it has lost while it \
+         carries that leader's time on; before, none in any case",
         )
     },
     Departure {
