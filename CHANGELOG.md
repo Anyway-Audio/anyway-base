@@ -12,6 +12,12 @@ repository and are in
 
 ## Unreleased
 
+- `anyway-stream-proto`: a description can carry keywords and channel names, as
+  a Dante device writes them (`a=keywds:Dante`, `i=2 channels: Amp L, Amp R`):
+  `sdp::Words`, written by `StreamInfo::write_sdp_described` and
+  `Duplicates::write_sdp_described` (no words: byte for byte what the other
+  writers write), and read by `Sdp::keywords`; `sdp::check_channel_name` says whether a name may be one.
+
 ## 0.1.0-beta.16
 
 Nine crates, at one number; the eight that are published are published
