@@ -1081,6 +1081,12 @@ impl StreamInfo {
     }
 }
 
+/// The most bytes of a channel name (Dante's limit for one).
+pub const MAX_CHANNEL_NAME_LEN: usize = 31;
+
+/// The most bytes of the session's keywords.
+pub const MAX_KEYWORDS_LEN: usize = 64;
+
 /// The words a description may carry besides the stream's format: what
 /// Dante writes as `a=keywds:Dante` and `i=2 channels: Amp L, Amp R`.
 /// `Words::default()` has none, and then a description is written as it
@@ -1089,12 +1095,16 @@ impl StreamInfo {
 #[non_exhaustive]
 pub struct Words<'a> {
     /// The session's keywords: one `a=keywds:` line at session level (RFC
-    /// 8866 clause 6.1). A NUL, CR or LF in it is written as a space.
+    /// 8866 clause 6.1). At most [`MAX_KEYWORDS_LEN`] bytes
+    /// ([`check_keywords`] asks); a NUL, CR or LF in it is written as a
+    /// space, as a last guard.
     pub keywords: Option<&'a str>,
     /// The channels' names: written as the media `i=` line, `i=<n>
     /// channels: <name>, <name>`, only when there are exactly as many as
-    /// the stream has channels (else no line). A comma, NUL, CR or LF in a
-    /// name is written as a space.
+    /// the stream has channels (else no line). Each is 1 to
+    /// [`MAX_CHANNEL_NAME_LEN`] bytes ([`check_channel_name`] asks); a
+    /// comma, NUL, CR or LF in a name is written as a space, as a last
+    /// guard.
     pub channel_names: &'a [String],
 }
 
@@ -1121,13 +1131,35 @@ impl Words<'_> {
     }
 }
 
-/// Whether `name` can be one of [`Words::channel_names`] as written: a
-/// comma ends a name in the `i=` line, and NUL, CR and LF end the line.
-/// (The writer puts a space for each of them; a caller that would rather
-/// refuse the name asks first.)
+/// Whether `name` can be one of [`Words::channel_names`] as written: 1 to
+/// [`MAX_CHANNEL_NAME_LEN`] bytes, with no comma (which ends a name in the
+/// `i=` line) and no NUL, CR or LF (which end the line). (The writer puts
+/// a space for each of those; a caller that would rather refuse the name
+/// asks first.)
 pub fn check_channel_name(name: &str) -> Result<(), SdpError> {
+    if name.is_empty() || name.len() > MAX_CHANNEL_NAME_LEN {
+        return err(format!(
+            "a channel name is 1 to {MAX_CHANNEL_NAME_LEN} bytes, this is {}",
+            name.len()
+        ));
+    }
     if name.contains([',', '\0', '\r', '\n']) {
         return err("a channel name has a comma, NUL, CR or LF");
+    }
+    Ok(())
+}
+
+/// Whether `text` can be [`Words::keywords`] as written: at most
+/// [`MAX_KEYWORDS_LEN`] bytes, with no NUL, CR or LF.
+pub fn check_keywords(text: &str) -> Result<(), SdpError> {
+    if text.len() > MAX_KEYWORDS_LEN {
+        return err(format!(
+            "keywords are at most {MAX_KEYWORDS_LEN} bytes, these are {}",
+            text.len()
+        ));
+    }
+    if text.contains(['\0', '\r', '\n']) {
+        return err("keywords have a NUL, CR or LF");
     }
     Ok(())
 }
@@ -2051,9 +2083,54 @@ mod tests {
     fn a_description_without_keywords_has_none() {
         assert_eq!(Sdp::parse(RAVENNA).unwrap().keywords(), None);
         assert!(check_channel_name("Amp L").is_ok());
-        for bad in ["a,b", "a\nb", "a\rb", "a\0b"] {
-            assert!(check_channel_name(bad).is_err());
+        assert!(check_channel_name(&"x".repeat(MAX_CHANNEL_NAME_LEN)).is_ok());
+        for bad in ["a,b", "a\nb", "a\rb", "a\0b", ""] {
+            assert!(check_channel_name(bad).is_err(), "{bad:?}");
         }
+        assert!(check_channel_name(&"x".repeat(MAX_CHANNEL_NAME_LEN + 1)).is_err());
+        assert!(check_keywords("Anyway Dante out").is_ok());
+        assert!(check_keywords(&"k".repeat(MAX_KEYWORDS_LEN)).is_ok());
+        assert!(check_keywords(&"k".repeat(MAX_KEYWORDS_LEN + 1)).is_err());
+        for bad in ["a\nb", "a\rb", "a\0b"] {
+            assert!(check_keywords(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn two_legs_carry_the_words_and_are_as_before_without() {
+        let stream = Sdp::parse(DANTE).unwrap().streams().remove(0);
+        let mut second = stream.clone();
+        second.destination = Ipv4Addr::new(239, 69, 1, 2);
+        let legs = Duplicates::new(vec!["a".into(), "b".into()], vec![stream, second]).unwrap();
+        let parameters = FormatParameters::default();
+        for traceable in [false, true] {
+            let mut none = String::new();
+            legs.write_sdp_described(&mut none, &parameters, traceable, &Words::default())
+                .unwrap();
+            let mut before = String::new();
+            if traceable {
+                legs.write_sdp_traceable(&mut before, &parameters).unwrap();
+            } else {
+                legs.write_sdp_with(&mut before, &parameters).unwrap();
+            }
+            assert_eq!(none, before);
+        }
+        let names = ["Amp L".to_string(), "Amp R".to_string()];
+        let words = Words {
+            keywords: Some("Anyway Dante out"),
+            channel_names: &names,
+        };
+        let mut text = String::new();
+        legs.write_sdp_described(&mut text, &parameters, true, &words)
+            .unwrap();
+        assert_eq!(text.matches("a=keywds:").count(), 1);
+        assert!(text.find("a=keywds:").unwrap() < text.find("m=").unwrap());
+        assert_eq!(text.matches("i=2 channels: Amp L, Amp R\r\n").count(), 2);
+        let first_m = text.find("m=audio").unwrap();
+        assert!(text[first_m..].contains("RTP/AVP 97\r\ni=2 channels: Amp L, Amp R\r\nc="));
+        let read = Sdp::parse(&text).unwrap();
+        assert_eq!(read.keywords(), Some("Anyway Dante out"));
+        assert_eq!(read.duplicates().remove(0).unwrap(), legs);
     }
 
     #[test]

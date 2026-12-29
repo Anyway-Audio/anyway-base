@@ -16,7 +16,9 @@ repository and are in
   a Dante device writes them (`a=keywds:Dante`, `i=2 channels: Amp L, Amp R`):
   `sdp::Words`, written by `StreamInfo::write_sdp_described` and
   `Duplicates::write_sdp_described` (no words: byte for byte what the other
-  writers write), and read by `Sdp::keywords`; `sdp::check_channel_name` says whether a name may be one.
+  writers write), and read by `Sdp::keywords`. `sdp::check_channel_name` (1 to
+  31 bytes, no comma, NUL, CR or LF) and `sdp::check_keywords` (at most 64 bytes,
+  no NUL, CR or LF) say whether a word may be written.
 
 Clocks are leader and follower in every name and text; where the standard's
 own roles are named, they are time transmitter and time receiver (IEEE 1588g).
