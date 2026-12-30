@@ -12,6 +12,14 @@ repository and are in
 
 ## Unreleased
 
+## 0.1.0-beta.17
+
+Nine crates, at one number; the eight that are published are published
+with this release, by the "Publish" run. `anyway-analyzer` stays for the
+owner to publish by hand. Only `anyway-stream-proto` carries a change of its
+own; the others change their number only. Moving from 0.1.0-beta.16,
+nothing breaks.
+
 - `anyway-stream-proto`: a description can carry keywords and channel names, as
   a Dante device writes them (`a=keywds:Dante`, `i=2 channels: Amp L, Amp R`):
   `sdp::Words`, written by `StreamInfo::write_sdp_described` and
