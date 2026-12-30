@@ -967,6 +967,21 @@ impl StreamInfo {
         self.write_sdp_profile(out, "RTP/AVP", Some(parameters), true)
     }
 
+    /// [`StreamInfo::write_sdp_traceable`] (or, with `traceable` false,
+    /// [`StreamInfo::write_sdp_with`]) with the description's words
+    /// ([`Words`]) added: a session-level `a=keywds:` line after `t=0 0`,
+    /// and a media `i=` line right after `m=`. With no words it writes
+    /// those two byte for byte. No allocation.
+    pub fn write_sdp_described(
+        &self,
+        out: &mut dyn fmt::Write,
+        parameters: &FormatParameters,
+        traceable: bool,
+        words: &Words<'_>,
+    ) -> fmt::Result {
+        self.write_sdp_words(out, "RTP/AVP", Some(parameters), traceable, words)
+    }
+
     /// The stream's `a=ts-refclk` lines: its clock, and after a named PTP
     /// grandmaster traceable time when `traceable`.
     fn write_ref_clock(&self, out: &mut dyn fmt::Write, traceable: bool) -> fmt::Result {
@@ -1002,6 +1017,17 @@ impl StreamInfo {
         parameters: Option<&FormatParameters>,
         traceable: bool,
     ) -> fmt::Result {
+        self.write_sdp_words(out, profile, parameters, traceable, &Words::default())
+    }
+
+    fn write_sdp_words(
+        &self,
+        out: &mut dyn fmt::Write,
+        profile: &str,
+        parameters: Option<&FormatParameters>,
+        traceable: bool,
+        words: &Words<'_>,
+    ) -> fmt::Result {
         write!(out, "v=0\r\n")?;
         write!(
             out,
@@ -1011,11 +1037,13 @@ impl StreamInfo {
         write!(out, "s={}\r\n", SessionName(&self.name))?;
         write!(out, "c=IN IP4 {}/{}\r\n", self.destination, self.ttl)?;
         write!(out, "t=0 0\r\n")?;
+        words.write_keywords(out)?;
         write!(
             out,
             "m=audio {} {profile} {}\r\n",
             self.port, self.payload_type
         )?;
+        words.write_channel_names(out, self.channels)?;
         // The connection again at media level, where it governs (RFC 8866
         // clause 5.7) and where ST 2110-10 clause 8 shows it next to the
         // source filter; the session-level line above stays for receivers
@@ -1050,6 +1078,106 @@ impl StreamInfo {
             )?;
         }
         Ok(())
+    }
+}
+
+/// The most bytes of a channel name (Dante's limit for one).
+pub const MAX_CHANNEL_NAME_LEN: usize = 31;
+
+/// The most bytes of the session's keywords.
+pub const MAX_KEYWORDS_LEN: usize = 64;
+
+/// The words a description may carry besides the stream's format: what
+/// Dante writes as `a=keywds:Dante` and `i=2 channels: Amp L, Amp R`.
+/// `Words::default()` has none, and then a description is written as it
+/// was before.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Words<'a> {
+    /// The session's keywords: one `a=keywds:` line at session level (RFC
+    /// 8866 clause 6.1). At most [`MAX_KEYWORDS_LEN`] bytes
+    /// ([`check_keywords`] asks); a NUL, CR or LF in it is written as a
+    /// space, as a last guard.
+    pub keywords: Option<&'a str>,
+    /// The channels' names: written as the media `i=` line, `i=<n>
+    /// channels: <name>, <name>`, only when there are exactly as many as
+    /// the stream has channels (else no line). Each is 1 to
+    /// [`MAX_CHANNEL_NAME_LEN`] bytes ([`check_channel_name`] asks); a
+    /// comma, NUL, CR or LF in a name is written as a space, as a last
+    /// guard.
+    pub channel_names: &'a [String],
+}
+
+impl Words<'_> {
+    fn write_keywords(&self, out: &mut dyn fmt::Write) -> fmt::Result {
+        match self.keywords {
+            Some(text) => write!(out, "a=keywds:{}\r\n", Cleaned(text, false)),
+            None => Ok(()),
+        }
+    }
+
+    fn write_channel_names(&self, out: &mut dyn fmt::Write, channels: u16) -> fmt::Result {
+        if self.channel_names.is_empty() || self.channel_names.len() != usize::from(channels) {
+            return Ok(());
+        }
+        write!(out, "i={channels} channels: ")?;
+        for (n, name) in self.channel_names.iter().enumerate() {
+            if n > 0 {
+                out.write_str(", ")?;
+            }
+            write!(out, "{}", Cleaned(name, true))?;
+        }
+        out.write_str("\r\n")
+    }
+}
+
+/// Whether `name` can be one of [`Words::channel_names`] as written: 1 to
+/// [`MAX_CHANNEL_NAME_LEN`] bytes, with no comma (which ends a name in the
+/// `i=` line) and no NUL, CR or LF (which end the line). (The writer puts
+/// a space for each of those; a caller that would rather refuse the name
+/// asks first.)
+pub fn check_channel_name(name: &str) -> Result<(), SdpError> {
+    if name.is_empty() || name.len() > MAX_CHANNEL_NAME_LEN {
+        return err(format!(
+            "a channel name is 1 to {MAX_CHANNEL_NAME_LEN} bytes, this is {}",
+            name.len()
+        ));
+    }
+    if name.contains([',', '\0', '\r', '\n']) {
+        return err("a channel name has a comma, NUL, CR or LF");
+    }
+    Ok(())
+}
+
+/// Whether `text` can be [`Words::keywords`] as written: at most
+/// [`MAX_KEYWORDS_LEN`] bytes, with no NUL, CR or LF.
+pub fn check_keywords(text: &str) -> Result<(), SdpError> {
+    if text.len() > MAX_KEYWORDS_LEN {
+        return err(format!(
+            "keywords are at most {MAX_KEYWORDS_LEN} bytes, these are {}",
+            text.len()
+        ));
+    }
+    if text.contains(['\0', '\r', '\n']) {
+        return err("keywords have a NUL, CR or LF");
+    }
+    Ok(())
+}
+
+/// Text for one line: NUL, CR and LF (and a comma when `commas`) as spaces.
+struct Cleaned<'a>(&'a str, bool);
+
+impl fmt::Display for Cleaned<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut rest = self.0;
+        while let Some(at) =
+            rest.find(|c: char| matches!(c, '\0' | '\r' | '\n') || (self.1 && c == ','))
+        {
+            f.write_str(&rest[..at])?;
+            f.write_str(" ")?;
+            rest = &rest[at + 1..];
+        }
+        f.write_str(rest)
     }
 }
 
@@ -1634,11 +1762,35 @@ impl Duplicates {
         self.write_legs(out, Some(parameters), true)
     }
 
+    /// [`Duplicates::write_sdp_traceable`] (or, with `traceable` false,
+    /// [`Duplicates::write_sdp_with`]) with the description's words
+    /// ([`Words`]): `a=keywds:` at session level after the group line, and
+    /// each leg's `i=` after its `m=`. No allocation.
+    pub fn write_sdp_described(
+        &self,
+        out: &mut dyn fmt::Write,
+        parameters: &FormatParameters,
+        traceable: bool,
+        words: &Words<'_>,
+    ) -> fmt::Result {
+        self.write_legs_words(out, Some(parameters), traceable, words)
+    }
+
     fn write_legs(
         &self,
         out: &mut dyn fmt::Write,
         parameters: Option<&FormatParameters>,
         traceable: bool,
+    ) -> fmt::Result {
+        self.write_legs_words(out, parameters, traceable, &Words::default())
+    }
+
+    fn write_legs_words(
+        &self,
+        out: &mut dyn fmt::Write,
+        parameters: Option<&FormatParameters>,
+        traceable: bool,
+        words: &Words<'_>,
     ) -> fmt::Result {
         let first = &self.streams[0];
         write!(out, "v=0\r\n")?;
@@ -1654,8 +1806,10 @@ impl Duplicates {
             write!(out, " {mid}")?;
         }
         write!(out, "\r\n")?;
+        words.write_keywords(out)?;
         for (mid, s) in self.mids.iter().zip(&self.streams) {
             write!(out, "m=audio {} RTP/AVP {}\r\n", s.port, s.payload_type)?;
+            words.write_channel_names(out, s.channels)?;
             write!(out, "c=IN IP4 {}/{}\r\n", s.destination, s.ttl)?;
             write!(
                 out,
@@ -1770,6 +1924,12 @@ impl Sdp {
             .collect()
     }
 
+    /// The session's keywords: the value of its first session-level
+    /// `a=keywds:` line (RFC 8866 clause 6.1), if it has one.
+    pub fn keywords(&self) -> Option<&str> {
+        find(&self.attributes, "keywds").and_then(|a| a.value.as_deref())
+    }
+
     /// The value of the attribute `name` that applies to `stream`: the
     /// first in its media section, else the first at session level. `None`
     /// when neither has it, or the line has no value.
@@ -1846,6 +2006,148 @@ impl StreamInfo {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keywords_are_written_once_at_session_level_and_read_back() {
+        assert_eq!(Sdp::parse(DANTE).unwrap().keywords(), Some("Dante"));
+        let stream = Sdp::parse(DANTE).unwrap().streams().remove(0);
+        let words = Words {
+            keywords: Some("Anyway Dante out"),
+            ..Words::default()
+        };
+        let mut text = String::new();
+        stream
+            .write_sdp_described(&mut text, &FormatParameters::default(), false, &words)
+            .unwrap();
+        assert_eq!(text.matches("a=keywds:").count(), 1);
+        assert!(text.find("a=keywds:Anyway Dante out\r\n").unwrap() < text.find("m=").unwrap());
+        assert_eq!(
+            Sdp::parse(&text).unwrap().keywords(),
+            Some("Anyway Dante out")
+        );
+    }
+
+    #[test]
+    fn channel_names_are_written_as_a_dante_device_writes_them() {
+        let stream = Sdp::parse(DANTE).unwrap().streams().remove(0);
+        let names = ["Amp L".to_string(), "Amp R".to_string()];
+        let words = Words {
+            channel_names: &names,
+            ..Words::default()
+        };
+        let mut text = String::new();
+        stream
+            .write_sdp_described(&mut text, &FormatParameters::default(), true, &words)
+            .unwrap();
+        assert!(text.contains("m=audio 5004 RTP/AVP 97\r\ni=2 channels: Amp L, Amp R\r\nc="));
+        let back = Sdp::parse(&text).unwrap();
+        assert_eq!(
+            back.media[0].info.as_deref(),
+            Some("2 channels: Amp L, Amp R")
+        );
+        // A count other than the stream's writes no line.
+        let one = ["Amp L".to_string()];
+        let mut text = String::new();
+        let words = Words {
+            channel_names: &one,
+            ..Words::default()
+        };
+        stream
+            .write_sdp_described(&mut text, &FormatParameters::default(), false, &words)
+            .unwrap();
+        assert!(!text.contains("i="));
+    }
+
+    #[test]
+    fn without_words_the_description_is_byte_for_byte_as_before() {
+        let stream = Sdp::parse(DANTE).unwrap().streams().remove(0);
+        let parameters = FormatParameters::default();
+        for traceable in [false, true] {
+            let mut described = String::new();
+            stream
+                .write_sdp_described(&mut described, &parameters, traceable, &Words::default())
+                .unwrap();
+            let mut before = String::new();
+            if traceable {
+                stream
+                    .write_sdp_traceable(&mut before, &parameters)
+                    .unwrap();
+            } else {
+                stream.write_sdp_with(&mut before, &parameters).unwrap();
+            }
+            assert_eq!(described, before);
+        }
+    }
+
+    #[test]
+    fn a_description_without_keywords_has_none() {
+        assert_eq!(Sdp::parse(RAVENNA).unwrap().keywords(), None);
+        assert!(check_channel_name("Amp L").is_ok());
+        assert!(check_channel_name(&"x".repeat(MAX_CHANNEL_NAME_LEN)).is_ok());
+        for bad in ["a,b", "a\nb", "a\rb", "a\0b", ""] {
+            assert!(check_channel_name(bad).is_err(), "{bad:?}");
+        }
+        assert!(check_channel_name(&"x".repeat(MAX_CHANNEL_NAME_LEN + 1)).is_err());
+        assert!(check_keywords("Anyway Dante out").is_ok());
+        assert!(check_keywords(&"k".repeat(MAX_KEYWORDS_LEN)).is_ok());
+        assert!(check_keywords(&"k".repeat(MAX_KEYWORDS_LEN + 1)).is_err());
+        for bad in ["a\nb", "a\rb", "a\0b"] {
+            assert!(check_keywords(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn two_legs_carry_the_words_and_are_as_before_without() {
+        let stream = Sdp::parse(DANTE).unwrap().streams().remove(0);
+        let mut second = stream.clone();
+        second.destination = Ipv4Addr::new(239, 69, 1, 2);
+        let legs = Duplicates::new(vec!["a".into(), "b".into()], vec![stream, second]).unwrap();
+        let parameters = FormatParameters::default();
+        for traceable in [false, true] {
+            let mut none = String::new();
+            legs.write_sdp_described(&mut none, &parameters, traceable, &Words::default())
+                .unwrap();
+            let mut before = String::new();
+            if traceable {
+                legs.write_sdp_traceable(&mut before, &parameters).unwrap();
+            } else {
+                legs.write_sdp_with(&mut before, &parameters).unwrap();
+            }
+            assert_eq!(none, before);
+        }
+        let names = ["Amp L".to_string(), "Amp R".to_string()];
+        let words = Words {
+            keywords: Some("Anyway Dante out"),
+            channel_names: &names,
+        };
+        let mut text = String::new();
+        legs.write_sdp_described(&mut text, &parameters, true, &words)
+            .unwrap();
+        assert_eq!(text.matches("a=keywds:").count(), 1);
+        assert!(text.find("a=keywds:").unwrap() < text.find("m=").unwrap());
+        assert_eq!(text.matches("i=2 channels: Amp L, Amp R\r\n").count(), 2);
+        let first_m = text.find("m=audio").unwrap();
+        assert!(text[first_m..].contains("RTP/AVP 97\r\ni=2 channels: Amp L, Amp R\r\nc="));
+        let read = Sdp::parse(&text).unwrap();
+        assert_eq!(read.keywords(), Some("Anyway Dante out"));
+        assert_eq!(read.duplicates().remove(0).unwrap(), legs);
+    }
+
+    #[test]
+    fn words_cannot_add_lines_or_names() {
+        let stream = Sdp::parse(DANTE).unwrap().streams().remove(0);
+        let names = ["A,\r\nx".to_string(), "B".to_string()];
+        let words = Words {
+            keywords: Some("k\r\na=evil"),
+            channel_names: &names,
+        };
+        let mut text = String::new();
+        stream
+            .write_sdp_described(&mut text, &FormatParameters::default(), false, &words)
+            .unwrap();
+        assert!(!text.contains("\r\na=evil"));
+        assert!(text.contains("i=2 channels: A   x, B\r\n"));
+    }
 
     #[test]
     fn a_new_grandmaster_makes_a_new_version_of_the_session() {

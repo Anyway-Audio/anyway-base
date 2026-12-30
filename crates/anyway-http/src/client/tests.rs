@@ -496,6 +496,7 @@ async fn what_waits_in_the_system_is_seen_before_a_connection_is_used_again() {
     ] {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let at = listener.local_addr().unwrap();
+        let (came, has_come) = std::sync::mpsc::channel();
         let server = std::thread::spawn(move || {
             use std::io::{Read, Write};
             let mut some = [0; 4096];
@@ -507,6 +508,7 @@ async fn what_waits_in_the_system_is_seen_before_a_connection_is_used_again() {
             if more.is_empty() {
                 one.shutdown(std::net::Shutdown::Write).unwrap();
             }
+            came.send(()).unwrap();
             let (mut two, _) = listener.accept().unwrap();
             let _ = two.read(&mut some).unwrap();
             two.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\ntrue")
@@ -516,6 +518,9 @@ async fn what_waits_in_the_system_is_seen_before_a_connection_is_used_again() {
         let url = Url::at(Scheme::Http, at, "/").unwrap();
         let mut s = Session::new(client(), url.clone());
         s.send(Request::get(url.clone())).await.unwrap();
+        // Without a yield, and however late a busy machine lets the server
+        // write; then the time the system takes to hand it over.
+        has_come.recv().unwrap();
         std::thread::sleep(ms(100));
         let answer = s.send(Request::get(url).within(ms(2_000))).await.unwrap();
         assert_eq!(answer.body, b"true", "{more}");
