@@ -35,6 +35,22 @@ No bytes on the wire change.
 
 - **Fixed** (`anyway-dns`) browsing through DNS servers: a host's IPv6 addresses could stay unknown beside its IPv4 ones, for as long as the browse ran, where the first server says nothing about addresses a host does not have and the servers behind it are dead. The host was found by its IPv4 address all the same. Of a host that is found, the server that gave the list is now asked for them once a round.
 
+## 0.1.0-beta.17
+
+Nine crates, at one number; the eight that are published are published
+with this release, by the "Publish" run. `anyway-analyzer` stays for the
+owner to publish by hand. Only `anyway-stream-proto` carries a change of its
+own; the others change their number only. Moving from 0.1.0-beta.16,
+nothing breaks.
+
+- `anyway-stream-proto`: a description can carry keywords and channel names, as
+  a Dante device writes them (`a=keywds:Dante`, `i=2 channels: Amp L, Amp R`):
+  `sdp::Words`, written by `StreamInfo::write_sdp_described` and
+  `Duplicates::write_sdp_described` (no words: byte for byte what the other
+  writers write), and read by `Sdp::keywords`. `sdp::check_channel_name` (1 to
+  31 bytes, no comma, NUL, CR or LF) and `sdp::check_keywords` (at most 64 bytes,
+  no NUL, CR or LF) say whether a word may be written.
+
 ## 0.1.0-beta.16
 
 Nine crates, at one number; the eight that are published are published
