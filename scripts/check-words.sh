@@ -21,8 +21,9 @@
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
-# The two words, in a file path or a line, unless part of "grandmaster".
-WORDS='(?i)(?<!grand)(master|slave)'
+# The two words, in a file path or a line, unless part of "grandmaster": an
+# extended expression, spelt out, as a Mac's grep has no -P (look-behind).
+WORDS='slave|(^|[^d])master|(^|[^n])dmaster|(^|[^a])ndmaster|(^|[^r])andmaster|(^|[^g])randmaster'
 ALLOW=scripts/check-words-allowlist.txt
 SELF=scripts/check-words.sh
 
@@ -60,14 +61,14 @@ check() {
     while IFS= read -r -d '' f; do
         [ "$f" = "$SELF" ] && continue
         [ "$root/$f" = "$allow" ] && continue
-        if printf '%s\n' "$f" | grep -q -P -- "$WORDS"; then
+        if printf '%s\n' "$f" | grep -q -i -E -- "$WORDS"; then
             if ! allowed "$f" "$f"; then
                 echo "check-words: file name: $f" >&2
                 status=1
             fi
         fi
         [ -f "$root/$f" ] || continue
-        hits=$(grep -I -n -P -- "$WORDS" "$root/$f" 2>/dev/null || true)
+        hits=$(grep -I -n -i -E -- "$WORDS" "$root/$f" 2>/dev/null || true)
         [ -n "$hits" ] || continue
         local n line limit=999999999
         case "$f" in
