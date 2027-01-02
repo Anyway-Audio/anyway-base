@@ -34,6 +34,7 @@ No bytes on the wire change.
   other programs fix.
 
 - **Fixed** (`anyway-dns`) browsing through DNS servers: a host's IPv6 addresses could stay unknown beside its IPv4 ones, for as long as the browse ran, where the first server says nothing about addresses a host does not have and the servers behind it are dead. The host was found by its IPv4 address all the same. Of a host that is found, the server that gave the list is now asked for them once a round.
+- **Fixed** (`anyway-dns`) browsing through DNS servers in several domains: where a domain's records live so shortly that its list was due again before all in it were asked about, the domains after it had next to no turns, and a service there was found only after many minutes. They take turns then too.
 
 ## 0.1.0-beta.17
 

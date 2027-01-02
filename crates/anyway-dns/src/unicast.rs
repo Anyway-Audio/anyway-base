@@ -530,9 +530,11 @@ impl Domain {
     }
 
     /// Whether it is due, or being asked about, for longer than one answer
-    /// may take.
+    /// may take; or the list was due again before all were asked about, as
+    /// each round after that is a young one.
     fn is_late(&self, now: u64, within: u64) -> bool {
         let at = match &self.round {
+            Some(round) if round.cut => now,
             Some(round) => round.tell_at,
             None => self.next_at.saturating_add(within),
         };

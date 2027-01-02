@@ -4,6 +4,7 @@
 //! Browsing through DNS servers against scripted ones: honest, silent,
 //! broken and lying.
 
+use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::net::{IpAddr, SocketAddr};
 
@@ -1619,6 +1620,45 @@ fn a_domain_full_of_dead_names_does_not_keep_the_next_one_waiting() {
     n.b.set_network(0, &network(&[server(1)], &domains));
     let events = n.run(15_000, &|ask| zone.or_silence(&ask.query));
     assert_eq!(words(&events), ["found hall at [198.51.100.3]:80"]);
+}
+
+/// Found by the random sites: where the list is due again before all were
+/// asked about, each round was young, so the domains took no turns, and the
+/// first had nearly all of them.
+#[test]
+fn a_domain_whose_list_is_soon_due_does_not_keep_the_next_one_waiting() {
+    let mut zone = registries(30, 0);
+    let mut other = registries(30, 0);
+    for r in &mut other.0 {
+        let there = |n: &Name| name(&n.to_string().replace("example.com", "example.org"));
+        r.name = there(&r.name);
+        if let RecordData::Ptr(to) | RecordData::Srv { target: to, .. } = &mut r.data {
+            *to = there(to);
+        }
+    }
+    zone.0.extend(other.0);
+    let mut limits = UnicastLimits::default();
+    limits.soonest = 100;
+    let mut n = Net::new(&[]);
+    n.b = UnicastBrowser::new(SERVICE, limits).unwrap();
+    let domains = [name("example.com"), name("example.org")];
+    n.b.set_network(0, &network(&[server(1), server(2)], &domains));
+    // (The second is dead, and the first says nothing about IPv6.)
+    let asked = [Cell::new(0), Cell::new(0)];
+    n.run_late(120_000, 5, &|ask| {
+        let m = zone.answer(&ask.query);
+        let question = &m.questions[0];
+        let to_first = ask.server == server(1);
+        if to_first && question.record_type == TYPE_SRV {
+            let of = usize::from(question.name.to_string().contains("example.org"));
+            asked[of].set(asked[of].get() + 1);
+        }
+        let says = to_first && question.record_type != TYPE_AAAA;
+        says.then(|| m.write().unwrap())
+    });
+    let [first, second] = asked.map(Cell::into_inner);
+    assert!(second * 2 >= first, "asked {first} times, and {second}");
+    assert_eq!(n.b.services().count(), 60);
 }
 
 /// A server that says nothing about IPv4 addresses, or not when there are
