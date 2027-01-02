@@ -1,6 +1,6 @@
 [package]
 name = "anyway-ptp-servo"
-description = "PTP clock servos (a PI like linuxptp's and a Kalman filter) behind one trait, with a simulator and a replay harness for linuxptp logs. No I/O."
+description = "PTP clock servos (a PI with linuxptp's documented gains and a Kalman filter) behind one trait, with a simulator and a replay harness for linuxptp logs. No I/O."
 # 2021, as it came from Anyway Stream (see the workspace manifest).
 edition = "2021"
 license.workspace = true

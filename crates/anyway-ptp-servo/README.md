@@ -16,10 +16,11 @@ use it.
 - `KalmanServo`: the default. A two-state (offset, frequency) Kalman
   filter that estimates its noise online, gates outliers, and gives a
   bound on its error that grows in holdover.
-- `PiServo`: a proportional-integral servo. It is meant to behave as
-  linuxptp's `pi` servo does with its defaults. It is written from that
-  servo's documented options (ptp4l(8)), not from its code, and is the
-  control for A-B-A comparisons.
+- `PiServo`: a proportional-integral servo with the gains and defaults
+  that linuxptp documents for its `pi` servo (ptp4l(8)). It is the control
+  for A-B-A comparisons. It does not behave the same in every case, so a
+  result against it is not a result against linuxptp. Where it comes from:
+  [Provenance](#provenance-of-the-pi-servo).
 - `DelayFilter` and `Exchange`: from the four timestamps of IEEE 1588-2019
   11.3 to a `Sample`, through a moving median of the path delay.
 
@@ -43,6 +44,34 @@ replay of recorded ptp4l, ts2phc and phc2sys logs (`replay`), and the
 [RESULTS.md](https://github.com/Anyway-Audio/anyway-stream/blob/main/crates/anyway-ptp-servo/RESULTS.md)
 compares the two servos on simulated clocks and networks. Those figures
 are simulated, not measured.
+
+## Provenance of the PI servo
+
+The first version of `src/pi.rs` (2026-12-20) was replaced 56 minutes
+after it was committed. A review had found that it followed linuxptp's
+`pi.c`, which is GPL-2.0, too closely in structure and names. A later
+comparison with `pi.c` agreed.
+
+- **Where the first version is.** In the git history of this repository
+  (`c872f279`, `db2696e0`) and of Anyway Stream (`256f023d`, `bef6e75b`).
+  No release tag's files and no version on crates.io contain it.
+- **What its commit message says.** That it was written from ptp4l(8) and
+  our own study, not from linuxptp's code. The record does not support all
+  of that: no opening of ptp4l(8) is recorded, and the two do not contain
+  every detail in the file. No opening of `pi.c` by its author is recorded
+  either. The study before it had searched linuxptp's source and seen
+  single lines, among them seven constants of `pi.c`.
+- **Where those details came from** is not established. The file was
+  written by an AI model, which may have reproduced public code it was
+  trained on. We cannot show that it did or did not.
+- **The version in use** was written again from ptp4l(8), textbook PI
+  control and ptp4l's log output. Its author, the same AI model, opened no
+  linuxptp source and not the body of the first version. It was given a
+  list of that version's structure and names, as things to avoid, and kept
+  its settings block. In structure it differs from `pi.c`.
+
+Session logs on one computer were searched for this; other computers were
+not. The crate's other files were not compared with linuxptp.
 
 ## Licence
 

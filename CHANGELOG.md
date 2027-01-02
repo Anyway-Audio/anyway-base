@@ -12,6 +12,13 @@ repository and are in
 
 ## Unreleased
 
+- `anyway-ptp-servo`: the documentation says where the PI servo comes from.
+  Its first version (2026-12-20, in the git history only, in no release)
+  followed linuxptp's `pi.c` too closely and was replaced the same day; the
+  README has the record. It also no longer says that `PiServo` behaves as
+  linuxptp's servo does: it has the documented gains and defaults, and
+  differs in some cases. No code changes.
+
 ## 0.1.0-beta.17
 
 Nine crates, at one number; the eight that are published are published

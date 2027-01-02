@@ -11,7 +11,12 @@
 //! `step_threshold` and `max_frequency` options and their defaults), from
 //! textbook PI control with conditional-integration anti-windup, and from
 //! the behaviour seen in real ptp4l logs (the state printed on each line,
-//! `s0` then `s1` or `s2`). No linuxptp source was read or used.
+//! `s0` then `s1` or `s2`). Its author opened no linuxptp source.
+//!
+//! It replaced a first version that followed linuxptp's `pi.c` too closely.
+//! Its author did not open that version's body, but was given a list of its
+//! structure and names, as things to avoid, and kept its settings block.
+//! The README's "Provenance" section has the whole record.
 //!
 //! # How it works
 //!

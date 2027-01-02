@@ -8,10 +8,11 @@
 //! * [`Servo`]: the one trait. A sample in ([`Sample`]: when, the offset
 //!   from the leader, the path delay, which kind of clock made the stamps),
 //!   a [`Decision`] out (a frequency to set, in ppb, and whether to step).
-//! * [`PiServo`]: a proportional-integral servo that behaves as linuxptp's
-//!   `pi` servo does with its default settings, kept as the control for A-B-A
-//!   comparisons. Written from the documented algorithm (ptp4l(8): `pi_*`
-//!   options, `step_threshold`, `first_step_threshold`), not from its code.
+//! * [`PiServo`]: a proportional-integral servo with the gains and defaults
+//!   that ptp4l(8) documents (`pi_*` options, `step_threshold`,
+//!   `first_step_threshold`), kept as the control for A-B-A comparisons. It
+//!   does not behave as linuxptp's `pi` servo in every case. Its first
+//!   version was replaced: see "Provenance" in the README.
 //! * [`KalmanServo`]: the default. A two-state (offset, frequency) Kalman
 //!   filter with measurement noise and process noise estimated online,
 //!   outlier gating, and an uncertainty that grows honestly in holdover.
@@ -241,8 +242,7 @@ pub trait Servo {
     /// Takes one sample and says what to do to the local clock.
     fn sample(&mut self, sample: &Sample) -> Decision;
     /// The Sync (or pulse) interval, seconds: called before the first
-    /// sample and whenever the leader's logSyncInterval changes (as
-    /// linuxptp's `servo_sync_interval`).
+    /// sample and whenever the leader's logSyncInterval changes.
     fn set_interval(&mut self, interval_s: f64);
     /// How noisy the samples are, one standard deviation in ns, when the
     /// caller has measured it (an NTP client's burst). It is where
